@@ -236,11 +236,12 @@ const PORT = Number(process.env.PORT) || 3000;
 
 declare const __EMBEDDED_DIST_INDEX_HTML__: string | undefined;
 
+const RAW_EMBEDDED_DIST_INDEX_HTML =
+  typeof __EMBEDDED_DIST_INDEX_HTML__ === 'string' ? __EMBEDDED_DIST_INDEX_HTML__ : '';
 const EMBEDDED_DIST_INDEX_HTML =
-  typeof __EMBEDDED_DIST_INDEX_HTML__ === 'string' &&
-  __EMBEDDED_DIST_INDEX_HTML__.includes('/assets/') &&
-  !__EMBEDDED_DIST_INDEX_HTML__.includes('/src/main.tsx')
-    ? __EMBEDDED_DIST_INDEX_HTML__
+  RAW_EMBEDDED_DIST_INDEX_HTML.includes('/assets/') &&
+  !RAW_EMBEDDED_DIST_INDEX_HTML.includes('/src/main.tsx')
+    ? RAW_EMBEDDED_DIST_INDEX_HTML
     : '';
 
 // Resolve application root reliably across Hostinger/LiteSpeed/Passenger, Vercel, and local dev
@@ -330,9 +331,25 @@ const PUBLIC_DIR = fs.existsSync(path.join(PUBLIC_ROOT, 'public', 'favicon.svg')
   : DIST_DIR;
 const ROOT_INDEX_HTML = path.join(resolveRuntimeRoot('index.html'), 'index.html');
 
+const IS_RUNNING_DEV_TS = Boolean(
+  (process.argv[1] && /\.tsx?$/i.test(process.argv[1])) ||
+    process.env.npm_lifecycle_event === 'dev'
+);
+const IS_PRODUCTION_RUNTIME =
+  process.env.NODE_ENV === 'production' ||
+  Boolean(process.env.VERCEL) ||
+  (!IS_RUNNING_DEV_TS && (HAS_DISK_BUILT_INDEX || Boolean(EMBEDDED_DIST_INDEX_HTML)));
+
 // Health check endpoints for deployment probes & container health checks
 app.get(['/api/health', '/health', '/_health'], (req: Request, res: Response) => {
-  res.status(200).json({ status: 'ok', time: new Date().toISOString() });
+  res.status(200).json({
+    status: 'ok',
+    time: new Date().toISOString(),
+    buildTag: '2026-11-23-spa-v2',
+    mode: IS_PRODUCTION_RUNTIME ? 'production' : 'development',
+    hasDiskHtml: HAS_DISK_BUILT_INDEX,
+    hasEmbeddedHtml: Boolean(EMBEDDED_DIST_INDEX_HTML),
+  });
 });
 
 // Initialize Razorpay instance with configured keys (Strictly environment-driven, fail closed)
@@ -7344,15 +7361,6 @@ app.get('/robots.txt', (req: Request, res: Response) => {
   res.sendFile(robotsPath);
 });
 
-const IS_RUNNING_DEV_TS = Boolean(
-  (process.argv[1] && /\.tsx?$/i.test(process.argv[1])) ||
-    process.env.npm_lifecycle_event === 'dev'
-);
-const IS_PRODUCTION_RUNTIME =
-  process.env.NODE_ENV === 'production' ||
-  Boolean(process.env.VERCEL) ||
-  (!IS_RUNNING_DEV_TS && (HAS_DISK_BUILT_INDEX || Boolean(EMBEDDED_DIST_INDEX_HTML)));
-
 // Explicitly serve static public assets like favicons with sensible cache lifetimes (never auto-serve index.html for /)
 app.use(
   express.static(PUBLIC_DIR, {
@@ -7410,6 +7418,11 @@ if (IS_PRODUCTION_RUNTIME) {
     app.use('/assets', express.static(DIST_ASSETS_DIR, { index: false, maxAge: '365d', immutable: true }));
   }
 
+  // Never serve server bundles via Express static middleware
+  app.get(['/server.js', '/server.cjs', '/server.js.map', '/server.cjs.map'], (_req: Request, res: Response) => {
+    res.status(404).type('text/plain; charset=utf-8').send('Not Found');
+  });
+
   if (fs.existsSync(DIST_DIR)) {
     app.use(
       express.static(DIST_DIR, {
@@ -7436,32 +7449,56 @@ if (IS_PRODUCTION_RUNTIME) {
       return next();
     }
 
-    try {
-      let indexHtml: string | null = null;
-      let htmlSource: 'disk' | 'embedded' | 'root' | 'none' = 'none';
-      if (HAS_DISK_BUILT_INDEX && fs.existsSync(DIST_INDEX_HTML)) {
-        indexHtml = fs.readFileSync(DIST_INDEX_HTML, 'utf-8');
-        htmlSource = 'disk';
-      } else if (EMBEDDED_DIST_INDEX_HTML) {
-        indexHtml = EMBEDDED_DIST_INDEX_HTML;
-        htmlSource = 'embedded';
-      } else if (fs.existsSync(ROOT_INDEX_HTML)) {
-        indexHtml = fs.readFileSync(ROOT_INDEX_HTML, 'utf-8');
-        htmlSource = 'root';
+    let indexHtml: string | null = null;
+    let htmlSource: 'disk' | 'embedded' | 'root' | 'none' = 'none';
+
+    if (HAS_DISK_BUILT_INDEX) {
+      try {
+        if (fs.existsSync(DIST_INDEX_HTML)) {
+          const diskHtml = fs.readFileSync(DIST_INDEX_HTML, 'utf-8');
+          if (diskHtml.includes('/assets/') && !diskHtml.includes('/src/main.tsx')) {
+            indexHtml = diskHtml;
+            htmlSource = 'disk';
+          }
+        }
+      } catch (diskErr) {
+        console.error('Disk index.html read failed, falling back to embedded HTML:', diskErr);
       }
-      if (indexHtml) {
+    }
+
+    if (!indexHtml && EMBEDDED_DIST_INDEX_HTML) {
+      indexHtml = EMBEDDED_DIST_INDEX_HTML;
+      htmlSource = 'embedded';
+    }
+
+    if (!indexHtml) {
+      try {
+        if (fs.existsSync(ROOT_INDEX_HTML)) {
+          indexHtml = fs.readFileSync(ROOT_INDEX_HTML, 'utf-8');
+          htmlSource = 'root';
+        }
+      } catch (rootErr) {
+        console.error('Root index.html read failed:', rootErr);
+      }
+    }
+
+    if (indexHtml) {
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+      res.setHeader('X-CSC-Html-Source', htmlSource);
+      try {
         const { html: dynamicHtml, isNotFound } = renderDynamicMetaHtml(indexHtml, req);
-        res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
-        res.setHeader('X-CSC-Html-Source', htmlSource);
         if (isNotFound) {
           return res.status(404).send(dynamicHtml);
         }
         return res.send(dynamicHtml);
+      } catch (metaErr) {
+        console.error('renderDynamicMetaHtml error, serving compiled indexHtml directly:', metaErr);
+        res.setHeader('X-CSC-Meta-Fallback', '1');
+        return res.status(200).send(indexHtml);
       }
-    } catch (err) {
-      console.error('Error serving index.html:', err);
     }
+
     return res.status(404).send('Not Found');
   });
 }

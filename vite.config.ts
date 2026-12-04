@@ -42,20 +42,15 @@ function buildExpressServerPlugin(): Plugin {
         },
       };
 
-      const targets = Array.from(
-        new Set([
-          path.join(rootDir, 'server.js'),
-          path.join(outDir, 'server.js'),
-        ])
-      );
-
+      const rootServerPath = path.join(rootDir, 'server.js');
+      const distServerPath = path.join(outDir, 'server.js');
       await Promise.all([
-        ...targets.map((outfile) => esbuild({...sharedOptions, format: 'esm', outfile})),
-        esbuild({...sharedOptions, format: 'cjs', outfile: path.join(outDir, 'server.cjs')}),
+        esbuild({...sharedOptions, format: 'esm', sourcemap: true, outfile: rootServerPath}),
+        esbuild({...sharedOptions, format: 'esm', sourcemap: false, outfile: distServerPath}),
       ]);
 
       console.log(
-        `[build-express-server] Bundled Express entry files with embedded ${path.relative(rootDir, distIndexPath)}`
+        `[build-express-server] Bundled server.js and ${path.relative(rootDir, distServerPath)} with embedded ${path.relative(rootDir, distIndexPath)}`
       );
     },
   };
