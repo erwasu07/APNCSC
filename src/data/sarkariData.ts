@@ -248,6 +248,147 @@ export function parseSarkariDateSortValue(dateStr?: string): number {
 }
 
 const RAW_SARKARI_DATA: SarkariItem[] = [
+  // 🏦 JAMMU & KASHMIR BANK APPRENTICESHIP ENGAGEMENT 2026 (Ref. No. JKB/HR/Rectt/2026-523, Dated 02-12-2026 — Published 05/12/2026)
+  {
+    id: 'jk-bank-apprentice-recruitment-2026',
+    title: 'J&K Bank Apprentice 2026: 614 Vacancies (J&K & Ladakh)',
+    category: 'banking_jobs',
+    org: 'J&K Bank',
+    institution: 'Jammu & Kashmir Bank Ltd.',
+    department: 'Human Resources, Corporate Headquarters, M.A. Road, Srinagar (J&K Bank)',
+    postType: 'Job',
+    noticeType: 'recruitment',
+    stage: 'recruitment',
+    status: 'Upcoming',
+    publicationStatus: 'published',
+    isNew: true,
+    postDate: '05/12/2026',
+    documentDate: '02/12/2026',
+    startDate: '07/12/2026',
+    lastDate: '26/12/2026',
+    advertisementNo: 'Ref. No.: JKB/HR/Rectt/2026-523 (Dated: 02-12-2026)',
+    recruitmentYear: '2026',
+    jkDomicile: true,
+    shortInfo: 'J&K Bank invites online applications for 614 NAPS Apprentices across J&K (579) and Ladakh (35) from 07 Dec to 26 Dec 2026. Stipend Rs 12,300/month.',
+    summary:
+      'Jammu & Kashmir Bank has issued Notification Ref. No. JKB/HR/Rectt/2026-523 (dated 02-12-2026) for engaging 614 Apprentices for a 1-year On-the-Job Training period under the Apprentices Act, 1961 and NAPS across UT of J&K (579 seats) and UT of Ladakh (35 seats).\n\n' +
+      'Applications follow a mandatory two-step window: Step A registration on the NAPS portal (apprenticeshipindia.gov.in) runs from 07/12/2026 to 21/12/2026, followed by Step B submission of the Additional Application Form (link emailed to Step A applicants) from 22/12/2026 to 26/12/2026.\n\n' +
+      'Selected graduates receive Rs. 12,300/- monthly stipend (Rs. 10,800/- Bank Share + Rs. 1,500/- Govt DBT share) plus up to Rs. 1,250/- monthly conveyance on self-declaration basis. Successful apprentices also earn 1-year age relaxation and 2.5% bonus marks in future J&K Bank Banking Associate online written tests.\n\n' +
+      'Source and last verified: Official J&K Bank HR Notification (Ref. No. JKB/HR/Rectt/2026-523, dated 02-12-2026), https://jkb.bank.in and https://apprenticeshipindia.gov.in — verified on 05 Dec 2026.\n' +
+      'Independent-portal notice: cscdost.com is an independent information and CSC assistance portal and is not affiliated with Jammu & Kashmir Bank or NAPS; always verify final updates on https://jkb.bank.in.',
+    totalPosts: '614 Vacancies (UT of J&K: 579 across 20 Districts | UT of Ladakh: 35 across Kargil & Leh)',
+    ageLimit: 'Minimum 20 years and Maximum 28 years as on 01/10/2026 (Upper age relaxation for SC/ST/OBC/PwBD as per Govt. guidelines, capped at 35 years maximum as on NAPS contract generation date).',
+    ageRelaxationDetails: 'Relaxation in upper age limit for SC/ST/OBC/PwBD etc. as per Government guidelines; however, maximum age including any relaxation shall not exceed 35 years on the date of contract generation on the NAPS portal (DBT eligibility requirement).',
+    eligibility: 'Domicile of UT of J&K or UT of Ladakh (candidates must apply only for their domicile district) with Graduation in any discipline from a recognized University/Institute as on the date of application. Candidates who have already undergone/pursued NAPS apprenticeship, were previously terminated for misconduct, or hold 1 year or more of post-qualification training/job experience are NOT eligible.',
+    qualification: 'Graduation in any discipline from a University/Institute recognized by Govt. of India or its regulatory bodies as on date of application.',
+    whoShouldApplyLead: 'Graduates domiciled in UT of J&K or UT of Ladakh (aged 20–28 years as on 01/10/2026) with less than 1 year of post-graduation job experience and no prior NAPS apprenticeship.',
+    officialLink: 'https://jkb.bank.in',
+    officialNotificationUrl: 'https://jkb.bank.in',
+    officialApplicationUrl: 'https://www.apprenticeshipindia.gov.in/candidate-login',
+    fees: {
+      genObc: 'Not stated in the notice',
+      scSt: 'Not stated in the notice'
+    },
+    fee: {
+      genObc: 'Not stated in the notice',
+      scSt: 'Not stated in the notice',
+      note: 'Application fee is not stated in Notification Ref. No. JKB/HR/Rectt/2026-523. Monthly stipend is Rs. 12,300/- (Rs. 10,800/- Bank Share + Rs. 1,500/- Govt DBT Share) plus conveyance up to Rs. 1,250/- per month on self-declaration basis.'
+    },
+    paymentInstructions: 'Application fee is not stated in the notice. Stipend (Rs. 10,800/- Bank Share + Rs. 1,500/- Govt DBT Share) requires candidate Mobile, Aadhaar, and Bank Account to be inter-linked with DBT enabled and Beneficiary ID generated on NAPS.',
+    applicationMode: 'online',
+    departmentBreakdown: [
+      { department: 'UT of J&K', postName: 'Apprentice — Srinagar District', posts: 98, qualification: 'Graduation in any discipline + Domicile of Srinagar District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Anantnag District', posts: 55, qualification: 'Graduation in any discipline + Domicile of Anantnag District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Pulwama District', posts: 42, qualification: 'Graduation in any discipline + Domicile of Pulwama District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Baramulla District', posts: 38, qualification: 'Graduation in any discipline + Domicile of Baramulla District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Budgam District', posts: 35, qualification: 'Graduation in any discipline + Domicile of Budgam District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Doda District', posts: 32, qualification: 'Graduation in any discipline + Domicile of Doda District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Rajouri District', posts: 29, qualification: 'Graduation in any discipline + Domicile of Rajouri District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Kathua District', posts: 28, qualification: 'Graduation in any discipline + Domicile of Kathua District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Kupwara District', posts: 26, qualification: 'Graduation in any discipline + Domicile of Kupwara District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Poonch District', posts: 23, qualification: 'Graduation in any discipline + Domicile of Poonch District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Jammu District', posts: 22, qualification: 'Graduation in any discipline + Domicile of Jammu District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Reasi District', posts: 22, qualification: 'Graduation in any discipline + Domicile of Reasi District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Udhampur District', posts: 20, qualification: 'Graduation in any discipline + Domicile of Udhampur District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Kulgam District', posts: 18, qualification: 'Graduation in any discipline + Domicile of Kulgam District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Samba District', posts: 18, qualification: 'Graduation in any discipline + Domicile of Samba District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Kishtwar District', posts: 17, qualification: 'Graduation in any discipline + Domicile of Kishtwar District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Ganderbal District', posts: 16, qualification: 'Graduation in any discipline + Domicile of Ganderbal District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Shopian District', posts: 15, qualification: 'Graduation in any discipline + Domicile of Shopian District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Bandipora District', posts: 13, qualification: 'Graduation in any discipline + Domicile of Bandipora District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of J&K', postName: 'Apprentice — Ramban District', posts: 12, qualification: 'Graduation in any discipline + Domicile of Ramban District', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of Ladakh', postName: 'Apprentice — Leh Cluster', posts: 20, qualification: 'Graduation in any discipline + Domicile of UT of Ladakh (Leh)', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' },
+      { department: 'UT of Ladakh', postName: 'Apprentice — Kargil Cluster', posts: 15, qualification: 'Graduation in any discipline + Domicile of UT of Ladakh (Kargil)', fee: 'Stipend ₹12,300/mo + up to ₹1,250 conveyance' }
+    ],
+    selectionProcess: [
+      'District-Wise Merit List: Shortlisting under NAPS is prepared district-wise in descending order of Graduation percentage (up to two decimal places). If percentages tie, the elder candidate is preferred.',
+      'CGPA / OGPA Conversion: Where grades are awarded, candidates must convert CGPA/OGPA to percentage in the NAPS portal and produce an official Board/University conversion formula certificate.',
+      'In-Person Document Verification: Shortlisted candidates are notified solely via their registered Email ID to appear in person at designated J&K Bank offices with original documents.',
+      'Medical Fitness & Digital Contract: Final engagement requires medical fitness certification and digital acceptance of the Apprenticeship Contract on the NAPS portal within the stipulated deadline.',
+      'Wait List & Certification: A 50% Wait List is maintained for 1 year (or until the next engagement exercise, whichever is earlier). Apprenticeship certificate is awarded after completing 12 months of On-the-Job Training (10 AM–5 PM; 12 casual leaves) and assessment.',
+      'Banking Associate Weightage: Apprentices who complete the training and earn the completion certificate receive 1-year upper age relaxation across all categories plus 2.5% additional bonus marks (2.5 marks out of 100) in J&K Bank Banking Associate online written tests.'
+    ],
+    documentsRequired: [
+      'Mandatory NAPS Portal Uploads: Graduation Consolidated Mark Sheet / all semester or year mark sheets (with percentage entered on NAPS; attach University CGPA-to-percentage rule if applicable).',
+      'Mandatory NAPS Portal Uploads: SSLC / Class 10th Certificate (Proof of Date of Birth).',
+      'Mandatory NAPS Portal Uploads: Domicile Certificate (UT of J&K or UT of Ladakh) and Category Certificate (if applicable) uploaded together as a single PDF under the Supporting Document Tab.',
+      'Inter-Linked DBT Prerequisites: Mobile Number, Aadhaar, and Bank Account must be inter-linked with DBT enabled, 100% completed NAPS profile, and active Beneficiary ID on NAPS.',
+      'Originals + Self-Attested Photocopies at Engagement: System-generated online application printout, SSLC/10th DOB certificate, Photo ID proof matching application name, Aadhaar and PAN Card, Graduation Certificate, two recent passport-size photographs, Domicile Certificate, other qualification certificates (if any), valid EWS/SEBC/Category certificate (valid till NAPS contract generation), and District Medical Board PCP/Disability certificate (for PwBD).'
+    ],
+    howToApply: [
+      'Step A — NAPS Portal Registration (07/12/2026 to 21/12/2026): Register as a candidate at https://www.apprenticeshipindia.gov.in/candidate-login, log in, complete 100% of your profile (including Aadhaar/Bank DBT linking and Beneficiary ID), and enter your exact Graduation percentage.',
+      'Search & Apply on NAPS: Open "Apprenticeship Opportunities", search Establishment Name "JAMMU AND KASHMIR BANK LIMITED", and apply for the opportunity "Customer Service Associate - Financial Services v2.0".',
+      'Upload Mandatory NAPS Certificates: Upload Graduation Consolidated Mark Sheets, SSLC/10th certificate, and a single combined PDF containing your Domicile Certificate and Category Certificate (if applicable) under the Supporting Document Tab.',
+      'Step B — Mandatory Additional Application Form (22/12/2026 to 26/12/2026): Check your registered email ID for the Additional Application Form link sent by J&K Bank to Step A applicants and submit it using the exact same email ID and mobile number.',
+      'Both Step A and Step B are compulsory for candidature. Apply strictly for your domicile district and keep a printed copy of the submitted application. For queries, email apprenticeship@jkbmail.com or check https://jkb.bank.in.'
+    ],
+    timelineSteps: [
+      { label: 'Notification Issued (Ref. JKB/HR/Rectt/2026-523)', date: '02/12/2026', status: 'done' },
+      { label: 'Step A: NAPS Portal Registration Opens', date: '07/12/2026', status: 'upcoming' },
+      { label: 'Step A: NAPS Portal Registration Closes', date: '21/12/2026', status: 'upcoming' },
+      { label: 'Step B: Additional Application Form Window', date: '22/12/2026 – 26/12/2026', status: 'upcoming' },
+      { label: 'Final Closing Date for Registration', date: '26/12/2026', status: 'upcoming' }
+    ],
+    faq: [
+      {
+        question: 'What are the exact dates for J&K Bank Apprentice 2026 registration?',
+        answer: 'Online registration runs in two mandatory steps: Step A on the NAPS portal (apprenticeshipindia.gov.in) is open from 07/12/2026 to 21/12/2026, and Step B (Additional Application Form sent to Step A applicants via registered email) is open from 22/12/2026 to 26/12/2026.'
+      },
+      {
+        question: 'How much monthly stipend do J&K Bank Apprentices receive?',
+        answer: 'Apprentices receive Rs. 12,300/- per month (Rs. 10,800/- Bank Share + Rs. 1,500/- Govt DBT Share) plus conveyance up to Rs. 1,250/- per month on a self-declaration basis during the 12-month training period.'
+      },
+      {
+        question: 'Is there any written exam for J&K Bank Apprentice 2026 selection?',
+        answer: 'No written exam is stated in the notice. Shortlisting is carried out district-wise in descending order of Graduation percentage (elder candidate preferred in case of a tie), followed by in-person Document Verification and Medical Fitness.'
+      },
+      {
+        question: 'Does J&K Bank Apprenticeship help in Banking Associate recruitment?',
+        answer: 'Yes. Candidates who successfully complete the 12-month apprenticeship and receive the completion certificate get 1 year of age relaxation across all categories plus 2.5% additional marks (2.5 out of 100) in the J&K Bank Banking Associate online written test, subject to recruitment norms.'
+      },
+      {
+        question: 'Can I apply for any district in J&K or Ladakh?',
+        answer: 'No. Candidates must apply only for their domicile district in UT of J&K or UT of Ladakh, though J&K Bank reserves the right to allot a training seat in any district based on administrative requirements.'
+      }
+    ],
+    updatedAt: '05/12/2026',
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '05/12/2026',
+      lastVerified: '05/12/2026',
+      officialNotificationUrl: 'https://jkb.bank.in',
+      officialApplicationUrl: 'https://www.apprenticeshipindia.gov.in/candidate-login',
+      advertisementNo: 'JKB/HR/Rectt/2026-523',
+      recruitmentYear: '2026',
+      verifiedOpeningDate: '07/12/2026',
+      verifiedClosingDate: '26/12/2026',
+      sourceHistory: [
+        'Verified from official 7-page J&K Bank HR Notification Ref. No. JKB/HR/Rectt/2026-523 dated 02-12-2026 (Corporate Headquarters, M.A. Road, Srinagar) on 05/12/2026: 614 vacancies (UT of J&K: 579; UT of Ladakh: 35), Step A NAPS 07-12-2026 to 21-12-2026, Step B Additional Form 22-12-2026 to 26-12-2026, Helpdesk apprenticeship@jkbmail.com.'
+      ]
+    }
+  },
   // 📰 DAILY OFFICIAL UPDATE VERIFIED 04/12/2026 IST (Approved & Published — 16 Official Notices)
   {
     "id": "jkssb-advt-12-of-2026-178-posts",
