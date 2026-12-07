@@ -5,7 +5,7 @@ import fs from 'fs';
 import Razorpay from 'razorpay';
 import crypto from 'crypto';
 import zlib from 'zlib';
-import sharp from 'sharp';
+import { loadSharp } from './src/lib/loadSharp';
 import {
   SarkariItem,
   SARKARI_DATA,
@@ -232,7 +232,8 @@ import {
 
 const app = express();
 app.set('trust proxy', 1);
-const PORT = Number(process.env.PORT) || 3000;
+const RAW_PORT = (process.env.PORT || '').trim();
+const PORT: number | string = RAW_PORT && !/^\d+$/.test(RAW_PORT) ? RAW_PORT : Number(RAW_PORT) || 3000;
 
 declare const __EMBEDDED_DIST_INDEX_HTML__: string | undefined;
 
@@ -6317,6 +6318,7 @@ app.post('/api/thumbnails/save', async (req: Request, res: Response) => {
         ? body.customImageDataUrl.split(',')[1]
         : body.customImageDataUrl;
       const rawBuf = Buffer.from(base64Part, 'base64');
+      const sharp = await loadSharp();
       // Normalize any custom upload to exact 2048 x 677 px
       let pipeline = sharp(rawBuf).resize(THUMBNAIL_WIDTH, THUMBNAIL_HEIGHT, {
         fit: 'cover',
@@ -7545,9 +7547,17 @@ async function startServer() {
 
   if (!process.env.VERCEL) {
     startNoticeMonitorScheduler();
-    app.listen(PORT, '0.0.0.0', () => {
+    const onListen = () => {
       const distStatus = HAS_DISK_BUILT_INDEX ? 'ready(disk)' : EMBEDDED_DIST_INDEX_HTML ? 'ready(embedded)' : 'missing';
-      console.log(`🚀 CSC DOST Server successfully started on http://0.0.0.0:${PORT} (mode=${IS_PRODUCTION_RUNTIME ? 'production' : 'development'}, dist=${distStatus})`);
+      const listenTarget = typeof PORT === 'string' ? PORT : `http://0.0.0.0:${PORT}`;
+      console.log(`🚀 CSC DOST Server successfully started on ${listenTarget} (mode=${IS_PRODUCTION_RUNTIME ? 'production' : 'development'}, dist=${distStatus})`);
+    };
+    const httpServer =
+      typeof PORT === 'string'
+        ? app.listen(PORT, onListen)
+        : app.listen(PORT, '0.0.0.0', onListen);
+    httpServer.on('error', (err) => {
+      console.error('[CSC DOST] HTTP server listen error:', err);
     });
   }
 }

@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import sharp from 'sharp';
+import { loadSharp } from './lib/loadSharp';
 import { GoogleGenAI, Type } from '@google/genai';
 import { SarkariItem, SARKARI_CATEGORIES } from './data/sarkariData';
 import { fileURLToPath } from 'url';
@@ -794,6 +794,7 @@ export async function renderMasterThumbnailBuffer(
   spec: ThumbnailSpec,
   format: 'png' | 'webp' = 'png'
 ): Promise<Buffer> {
+  const sharp = await loadSharp();
   // If custom uploaded image is provided, use it directly (resize to exact 1200x630)
   if (spec.customThumbnailUrl && spec.customThumbnailUrl.startsWith('data:image')) {
     const base64Data = spec.customThumbnailUrl.split(',')[1] || spec.customThumbnailUrl;

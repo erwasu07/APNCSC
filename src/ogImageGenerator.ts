@@ -1,4 +1,4 @@
-import sharp from 'sharp';
+import { loadSharp } from './lib/loadSharp';
 import type { SarkariItem } from './data/sarkariData';
 import type { ServiceItem } from './servicesData';
 import {
@@ -457,6 +457,7 @@ export async function generatePostThumbnailBuffer(
     svg = generatePortalOgBannerSvg();
   }
 
+  const sharp = await loadSharp();
   try {
     let pipeline = sharp(Buffer.from(svg));
     if (size === 'card') {
@@ -535,6 +536,7 @@ export async function generateServiceOgPng(
   const size = options.size === 'card' ? 'card' : 'social';
   const format = options.format === 'webp' ? 'webp' : 'png';
 
+  const sharp = await loadSharp();
   let pipeline = sharp(Buffer.from(svgString));
   if (size === 'card') {
     pipeline = pipeline.resize(CARD_THUMB_WIDTH, CARD_THUMB_HEIGHT, { kernel: sharp.kernel.lanczos3 });
