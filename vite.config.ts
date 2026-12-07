@@ -43,10 +43,10 @@ function buildExpressServerPlugin(): Plugin {
       };
 
       const rootServerPath = path.join(rootDir, 'server.js');
-      await esbuild({...sharedOptions, format: 'esm', sourcemap: true, outfile: rootServerPath});
+      await esbuild({...sharedOptions, format: 'cjs', sourcemap: true, outfile: rootServerPath});
 
       console.log(
-        `[build-express-server] Bundled ${path.relative(rootDir, rootServerPath)} with embedded ${path.relative(rootDir, distIndexPath)}`
+        `[build-express-server] Bundled CJS ${path.relative(rootDir, rootServerPath)} with embedded ${path.relative(rootDir, distIndexPath)}`
       );
     },
   };

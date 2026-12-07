@@ -7552,10 +7552,7 @@ async function startServer() {
       const listenTarget = typeof PORT === 'string' ? PORT : `http://0.0.0.0:${PORT}`;
       console.log(`🚀 CSC DOST Server successfully started on ${listenTarget} (mode=${IS_PRODUCTION_RUNTIME ? 'production' : 'development'}, dist=${distStatus})`);
     };
-    const httpServer =
-      typeof PORT === 'string'
-        ? app.listen(PORT, onListen)
-        : app.listen(PORT, '0.0.0.0', onListen);
+    const httpServer = app.listen(PORT, onListen);
     httpServer.on('error', (err) => {
       console.error('[CSC DOST] HTTP server listen error:', err);
     });
