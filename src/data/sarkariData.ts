@@ -248,6 +248,1140 @@ export function parseSarkariDateSortValue(dateStr?: string): number {
 }
 
 const RAW_SARKARI_DATA: SarkariItem[] = [
+  // 📰 DAILY OFFICIAL UPDATE VERIFIED 11/12/2026 IST (Approved & Published — 12 Official Notices)
+  {
+    "id": "upsc-epfo-apfc-admit-card-2026",
+    "title": "UPSC EPFO APFC 2026 e-Admit Card & Exam Time Table",
+    "category": "admit_cards",
+    "org": "UPSC",
+    "institution": "Union Public Service Commission (UPSC)",
+    "department": "Employees’ Provident Fund Organisation (EPFO), Ministry of Labour and Employment",
+    "postType": "Job",
+    "noticeType": "admit_card",
+    "stage": "admit_card",
+    "status": "Open",
+    "publicationStatus": "published",
+    "isNew": true,
+    "postDate": "11/12/2026",
+    "documentDate": "11/12/2026",
+    "startDate": "11/12/2026",
+    "lastDate": "20/12/2026",
+    "closingTime": "11:00 IST (Venue entry closes 30 mins prior)",
+    "eventDate": "20/12/2026",
+    "eventLabel": "UPSC EPFO APFC Pen & Paper OMR Recruitment Test (11:30 AM – 01:30 PM)",
+    "advertisementNo": "Advt. No. 52/2026 | Vacancy No. 26085201722 | F.1/117(18)/2026-R.IV/SPC-II",
+    "recruitmentYear": "2026",
+    "shortInfo": "UPSC released e-Admit Cards & Time Table for 80 EPFO APFC posts (Advt 52/2026). OMR test on 20 Dec 2026 (11:30 AM–1:30 PM); download at upsconline.nic.in.",
+    "summary": "The Union Public Service Commission (UPSC) has uploaded e-Admit Cards and the official Time Table for the Pen and Paper OMR-based Recruitment Test for 80 vacancies of Assistant Provident Fund Commissioner (APFC) in EPFO (Advt. No. 52/2026, Vacancy No. 26085201722).\n\nThe 2-hour General Ability Test (Code 01, 300 marks, 1/3rd negative marking) will be conducted on Sunday, 20 December 2026 from 11:30 AM to 01:30 PM across 84 centres nationwide. Reporting time is 90 minutes prior, and venue entry closes at 11:00 AM.\n\nNo paper admit card will be mailed; admitted candidates must download and print their e-Admit Card from https://upsconline.nic.in and carry valid original photo ID. Final selection carries 75:25 weightage for Recruitment Test and Interview.\n\nSource and last verified: https://www.upsc.gov.in/uploads/2026/12/e-ACNotice-80-AFPC-EPFO-Engl-111226.pdf and https://www.upsc.gov.in/uploads/2026/12/RT-TT-80-APFC-EPFO-Engl-10122026R.pdf — verified on 11 Dec 2026.\nIndependent-portal notice: cscdost.com is an independent information and CSC assistance portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
+    "totalPosts": "80 Vacancies (UR-29, EWS-08, OBC-18, SC-15, ST-10; PwBD-03*)",
+    "ageLimit": "Not stated in the notice",
+    "eligibility": "Admitted candidates who applied under Advt. No. 52/2026 (Vacancy No. 26085201722); admission to the Recruitment Test is purely provisional subject to document scrutiny against original advertisement eligibility.",
+    "qualification": "Not stated in the notice (as prescribed in Advt. No. 52/2026)",
+    "officialLink": "https://www.upsc.gov.in/recruitment-tests/notice/",
+    "officialNotificationUrl": "https://www.upsc.gov.in/uploads/2026/12/e-ACNotice-80-AFPC-EPFO-Engl-111226.pdf",
+    "officialApplicationUrl": "https://upsconline.nic.in",
+    "fees": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice"
+    },
+    "fee": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice",
+      "note": "e-Admit Card & Time Table notice; no fee required to download."
+    },
+    "selectionProcess": [
+      "Stage 1: Pen and Paper OMR-based Recruitment Test (General Ability Test, Code 01, 2 hours, 300 marks, English & Hindi medium, 1/3rd negative marking per wrong answer) on 20/12/2026.",
+      "Stage 2: Document scrutiny of uploaded Online Application records for RT-shortlisted candidates.",
+      "Stage 3: Interview for eligible shortlisted candidates; final merit weightage is 75% Recruitment Test and 25% Interview."
+    ],
+    "documentsRequired": [
+      "Printed hard copy of the e-Admit Card downloaded from https://upsconline.nic.in",
+      "Original Photo Identity Proof (Aadhaar Card, Driving License, Passport, Voter ID, etc.)",
+      "Two passport-size photographs with an undertaking (mandatory if the photograph on the e-Admit Card is unclear)",
+      "Pen and only items expressly permitted in the e-Admit Card instructions"
+    ],
+    "howToApply": [
+      "Open the official UPSC portal at https://upsconline.nic.in and log in to access the e-Admit Card link for EPFO APFC (Advt. No. 52/2026).",
+      "Download the e-Admit Card and verify all personal details, photograph clarity, and allotted test venue immediately.",
+      "Print a clear hard copy of the e-Admit Card and carry it with original Photo ID to the allotted centre 90 minutes before 11:30 AM (entry closes at 11:00 AM sharp).",
+      "For any discrepancy or assistance, contact UPSC Helpdesk at 011-24041001 / 011-40303444 (09:00 AM to 08:00 PM)."
+    ],
+    "timelineSteps": [
+      {
+        "label": "Time Table & Instructions Issued",
+        "date": "10/12/2026",
+        "status": "done"
+      },
+      {
+        "label": "e-Admit Card Notice Released",
+        "date": "11/12/2026",
+        "status": "active"
+      },
+      {
+        "label": "OMR Recruitment Test (11:30 AM – 01:30 PM)",
+        "date": "20/12/2026",
+        "status": "upcoming"
+      }
+    ],
+    "faq": [
+      {
+        "question": "When is the UPSC EPFO APFC 2026 Recruitment Test scheduled?",
+        "answer": "The Pen and Paper OMR-based Recruitment Test is scheduled on Sunday, 20 December 2026 from 11:30 AM to 01:30 PM across 84 centres nationwide."
+      },
+      {
+        "question": "What is the reporting and gate closing time for UPSC EPFO APFC?",
+        "answer": "Candidates must report 90 minutes before the test (10:00 AM). Entry into the test venue closes strictly 30 minutes prior, at 11:00 AM."
+      },
+      {
+        "question": "Is there negative marking in the UPSC EPFO APFC test?",
+        "answer": "Yes. The 300-mark objective test deducts one-third of the marks assigned to a question for every wrong answer, with no penalty for unanswered questions."
+      },
+      {
+        "question": "Where can I download the UPSC EPFO APFC e-Admit Card?",
+        "answer": "Download directly from https://upsconline.nic.in. Verify official notice PDF at https://www.upsc.gov.in/uploads/2026/12/e-ACNotice-80-AFPC-EPFO-Engl-111226.pdf (verified 11 Dec 2026)."
+      }
+    ],
+    "updatedAt": "11/12/2026",
+    "verificationStatus": "verified",
+    "verification": {
+      "status": "verified",
+      "verificationStatus": "verified",
+      "verifiedAt": "11/12/2026",
+      "lastVerified": "11/12/2026",
+      "officialNotificationUrl": "https://www.upsc.gov.in/uploads/2026/12/e-ACNotice-80-AFPC-EPFO-Engl-111226.pdf",
+      "amendmentUrls": [
+        "https://www.upsc.gov.in/uploads/2026/12/RT-TT-80-APFC-EPFO-Engl-10122026R.pdf"
+      ],
+      "officialApplicationUrl": "https://upsconline.nic.in",
+      "advertisementNo": "Advt. No. 52/2026 | Vacancy No. 26085201722",
+      "recruitmentYear": "2026",
+      "sourceHistory": [
+        "e-Admit Card Notice PDF (Page 1/1): \"Recruitment to Eighty (80) vacancies for the post of Assistant Provident Fund Commissioner (APFC) in Employees’ Provident Fund Organization (EPFO), Ministry of Labour and Employment. [Adv. No. 52/2026, Vacancy No. 26085201722]... on 20.12.2026 from 11.30 A.M. to 01.30 P.M. at Eighty Four centres all over India.\"",
+        "Time Table PDF (Page 1/12): \"UR-29, EWS-08, OBC-18, SC-15, ST-10) (PwBD-03*)... ENTRY INTO THE TEST VENUE WILL BE CLOSED 30 MINUTES BEFORE... I.E. 11.00 A.M... maximum of 300 marks... deduction of one-third of the marks.\"",
+        "Time Table PDF (Page 2/12): \"RT and the Interview shall carry a weightage of 75:25 respectively.\""
+      ]
+    },
+    "editorialNotes": "Verified from e-ACNotice-80-AFPC-EPFO-Engl-111226.pdf (p.1) & RT-TT-80-APFC-EPFO-Engl-10122026R.pdf (pp.1-3). High confidence."
+  },
+  {
+    "id": "jkssb-agriculture-dept-final-selection-list-2026",
+    "title": "JKSSB Agriculture Dept Final Selection List 2026 (21)",
+    "category": "jkssb",
+    "org": "JKSSB",
+    "institution": "Jammu & Kashmir Services Selection Board (JKSSB)",
+    "department": "Agriculture Production and Farmer’s Welfare Department, J&K",
+    "postType": "Result",
+    "noticeType": "result",
+    "stage": "result",
+    "status": "Result",
+    "publicationStatus": "published",
+    "isNew": true,
+    "postDate": "09/12/2026",
+    "documentDate": "09/12/2026",
+    "startDate": "09/12/2026",
+    "lastDate": "Informational",
+    "advertisementNo": "Notification No. 39-Selection of 2026 | No. JKSSB-Scry/1/2026-03 (E-7829838)",
+    "recruitmentYear": "2026",
+    "jkDomicile": true,
+    "shortInfo": "JKSSB released Final Selection List (No. 39-Selection of 2026) for 21 Agriculture Dept posts (Field Asst-II, PPO, Draftsman) under Advt 07/2020 & 04/2022.",
+    "summary": "The Jammu and Kashmir Services Selection Board (JKSSB) has issued Notification No. 39-Selection of 2026 (dated 09/12/2026) publishing the Final Selection List for 21 Divisional Cadre Jammu posts in the Agriculture Production and Farmer’s Welfare Department.\n\nThe list covers Field Assistant-II / Lab Assistant (Item 125, Advt. 04 of 2022), Plant Protection Operator (Item 126, Advt. 04 of 2022), and Draftsman Soil Conservation (Item 238, Advt. 07 of 2020), approved in JKSSB’s 371st Board Meeting held on 17/11/2026.\n\nCandidates who appeared in the OMR written test (22/06/2025) and Main/Supplementary Document Verification (03/10/2025 & 13/10/2025) can verify their final selection status in Annexure-A of the official PDF on jkssb.nic.in.\n\nSource and last verified: https://jkssb.nic.in/Pdf/Final_Selection_List_APD_09122026.pdf — verified on 11 Dec 2026.\nIndependent-portal notice: cscdost.com is an independent information and CSC assistance portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
+    "totalPosts": "21 Posts (Divisional Cadre Jammu across Item Nos. 125, 126 & 238)",
+    "ageLimit": "Not stated in the notice",
+    "eligibility": "Field Assistant-II / Lab Assistant & Plant Protection Operator: 10+2 with Science subject with one-year Basic Agri. Training Course (BAT). Draftsman (Soil Conservation): Two years Draftsman Training Course Certificate from a recognized Institute.",
+    "qualification": "10+2 with Science + 1-year BAT Course (Items 125 & 126) / 2-year Draftsman Training Course Certificate (Item 238).",
+    "officialLink": "https://jkssb.nic.in/WhatsNew.html",
+    "officialNotificationUrl": "https://jkssb.nic.in/Pdf/Final_Selection_List_APD_09122026.pdf",
+    "fees": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice"
+    },
+    "fee": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice",
+      "note": "Final selection list notification; no application fee applies."
+    },
+    "selectionProcess": [
+      "OMR-based Written Examination (held on 22/06/2025 for Items 125 & 126; Result declared 04/08/2025).",
+      "Main Document Verification (03/10/2025) and Supplementary DV (13/10/2025).",
+      "Provisional Selection List issued on 28/04/2026 (10-day grievance window via jkssbagriculture27@gmail.com).",
+      "Final Selection List approved in 371st Board Meeting (17/11/2026) and notified on 09/12/2026; formal recommendations forwarded separately to the indenting department."
+    ],
+    "documentsRequired": [
+      "Original self-declared educational, category, and domicile certificates submitted during DV (selection is liable to cancellation if any document is found false/invalid at any stage)."
+    ],
+    "howToApply": [
+      "Visit https://jkssb.nic.in and open Whats New to download Final_Selection_List_APD_09122026.pdf (Notification No. 39-Selection of 2026).",
+      "Check Annexure-A (Pages 4–6 of the official PDF) for selected candidate names, roll numbers, categories, and remarks.",
+      "Await formal recommendation and appointment communication from the Agriculture Production and Farmer’s Welfare Department."
+    ],
+    "timelineSteps": [
+      {
+        "label": "OMR Written Examination",
+        "date": "22/06/2025",
+        "status": "done"
+      },
+      {
+        "label": "Main & Supplementary DV",
+        "date": "03/10/2025 – 13/10/2025",
+        "status": "done"
+      },
+      {
+        "label": "Provisional Selection List",
+        "date": "28/04/2026",
+        "status": "done"
+      },
+      {
+        "label": "Final Selection List Notified",
+        "date": "09/12/2026",
+        "status": "active"
+      }
+    ],
+    "faq": [
+      {
+        "question": "Which posts are covered in JKSSB Notification No. 39-Selection of 2026?",
+        "answer": "It covers 21 Divisional Cadre Jammu posts in Agriculture Production & Farmer’s Welfare Department: Field Assistant-II/Lab Assistant (Item 125), Plant Protection Operator (Item 126), and Draftsman Soil Conservation (Item 238)."
+      },
+      {
+        "question": "Are waiting list candidates also included in this order?",
+        "answer": "Page 3 of the notice states that for the combined selection list, the waiting list shall be notified and forwarded on the request of the Indenting Department against non-joining candidates, if any."
+      },
+      {
+        "question": "Where can I verify the official JKSSB selection list PDF?",
+        "answer": "Verify directly at https://jkssb.nic.in/Pdf/Final_Selection_List_APD_09122026.pdf (last verified 11 Dec 2026)."
+      }
+    ],
+    "updatedAt": "11/12/2026",
+    "verificationStatus": "verified",
+    "verification": {
+      "status": "verified",
+      "verificationStatus": "verified",
+      "verifiedAt": "11/12/2026",
+      "lastVerified": "11/12/2026",
+      "officialNotificationUrl": "https://jkssb.nic.in/Pdf/Final_Selection_List_APD_09122026.pdf",
+      "advertisementNo": "Notification No. 39-Selection of 2026 | Advt 07/2020 & 04/2022",
+      "recruitmentYear": "2026",
+      "sourceHistory": [
+        "Page 1/6: \"Notification No: 39 -Selection of 2026... received 21 posts from Agriculture Production and Farmer’s Welfare Department, which were advertised through Notification No. 07 of 2020 Dated 31.12.2020 and No. 04 of 2022 Dated 27.07.2022\"",
+        "Page 2/6: \"Exam Date 22.06.2025... Result Date 04.08.2025... Main DV 03.10.2025... Suppl DV 13.10.2025... 371st Board Meeting held on 17.11.2026\"",
+        "Page 3/6: \"No. JKSSB-Scry/1/2026-03 (E-7829838)... Dated: 09.12.2026\""
+      ]
+    },
+    "editorialNotes": "Verified Pages 1-3 text; Pages 4-6 (Annexure-A merit list) are scanned images. Per-item breakdown table on Page 1 has minor OCR column-shift so total 21 posts is stated verbatim; recommend quick visual check of Page 1 table before publishing."
+  },
+  {
+    "id": "upsc-ladakh-dental-surgeon-scrutiny-list-2026",
+    "title": "UPSC Ladakh Dental Surgeon Scrutiny & Objection 2026",
+    "category": "jobs",
+    "org": "UPSC",
+    "institution": "Union Public Service Commission (UPSC)",
+    "department": "Health and Medical Education Department, Administration of UT of Ladakh",
+    "postType": "Result",
+    "noticeType": "document_verification",
+    "stage": "document_verification",
+    "status": "Open",
+    "publicationStatus": "published",
+    "isNew": true,
+    "postDate": "09/12/2026",
+    "documentDate": "09/12/2026",
+    "startDate": "09/12/2026",
+    "lastDate": "19/12/2026",
+    "advertisementNo": "Advt. No. 06/2026 | Vacancy No. 26060677113 | F.No. F.1/62(09)/2026/R-I",
+    "recruitmentYear": "2026",
+    "shortInfo": "UPSC released scrutiny details for 15 Dental Surgeon posts in UT of Ladakh (Advt 06/2026). Rejected applicants can email objections by 19 Dec 2026.",
+    "summary": "The Union Public Service Commission (UPSC) has released the scrutiny and shortlisting details on 09/12/2026 for 15 permanent Group-B Gazetted vacancies (EWS-01, ST-14) of Dental Surgeon under the Health and Medical Education Department, Administration of UT of Ladakh (Advt. No. 06/2026, Vacancy No. 26060677113).\n\nCandidates who wish to submit representations against rejection must send substantive grounds by email to teams-rect@gov.in on or before 19 December 2026. Late emails will not be opened.\n\nRepresentations must clearly specify the Post Name, File Number (F.1/62(09)/2026/R-I), Vacancy Number (26060677113), and Roll Number, and are examined solely against claims already made in the Online Recruitment Application (ORA).\n\nSource and last verified: https://www.upsc.gov.in/uploads/2026/12/Scrty-15-DntlSrgn-Ladakh-Engl-091226.pdf — verified on 11 Dec 2026.\nIndependent-portal notice: cscdost.com is an independent information and CSC assistance portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
+    "totalPosts": "15 Vacancies (EWS-01, ST-14 — Permanent Group-B Gazetted, Non-Ministerial)",
+    "ageLimit": "Not stated in the notice",
+    "eligibility": "Essential Qualifications (Page 1): (i) Bachelor’s Degree in Dental Surgery included in Part I or Part II of the schedule to the Dentists Act, 1948 (16 of 1948); (ii) Registration with Dental Council of India or State Dental Council. Desirable Qualifications: Nil.",
+    "qualification": "BDS Degree under Dentists Act, 1948 + Registration with Dental Council of India / State Dental Council.",
+    "officialLink": "https://www.upsc.gov.in/status-of-recruitment-cases-advertisement-wise/scrutiny/",
+    "officialNotificationUrl": "https://www.upsc.gov.in/uploads/2026/12/Scrty-15-DntlSrgn-Ladakh-Engl-091226.pdf",
+    "fees": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice"
+    },
+    "fee": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice",
+      "note": "Representation against rejection is submitted via email to teams-rect@gov.in; no fee is mentioned in the notice."
+    },
+    "selectionProcess": [
+      "Scrutiny of Online Recruitment Applications (ORA) and uploaded supporting documents against Essential Qualifications and Recruitment Rules.",
+      "Review of rejection representations submitted by 19/12/2026 and publication of revised scrutiny list (if any change occurs).",
+      "Interview of finally shortlisted candidates (interview schedule not stated in this notice)."
+    ],
+    "documentsRequired": [
+      "Bachelor’s Degree in Dental Surgery (BDS) certificate & Dental Council registration certificate (as claimed in ORA)",
+      "Experience certificates in prescribed proforma (Circular No. F.8/84/2010-R(C&P) dated 23.12.2010) specifying nature of duties, if experience was claimed",
+      "Email representation citing Post Name, File Number (F.1/62(09)/2026/R-I), Vacancy Number (26060677113), and Roll Number"
+    ],
+    "howToApply": [
+      "Download the official scrutiny PDF from https://www.upsc.gov.in/uploads/2026/12/Scrty-15-DntlSrgn-Ladakh-Engl-091226.pdf and check your Roll Number.",
+      "If rejected and you hold valid grounds matching your ORA claims, draft a representation clearly stating Post Name, File Number, Vacancy Number, and Roll Number.",
+      "Email the representation with supporting grounds to teams-rect@gov.in on or before 19/12/2026 (no individual email replies will be sent)."
+    ],
+    "timelineSteps": [
+      {
+        "label": "Scrutiny & Shortlist Notice Uploaded",
+        "date": "09/12/2026",
+        "status": "done"
+      },
+      {
+        "label": "Last Date for Rejection Representations",
+        "date": "19/12/2026",
+        "status": "active"
+      },
+      {
+        "label": "Interview Date",
+        "date": "Not stated in the notice",
+        "status": "upcoming"
+      }
+    ],
+    "faq": [
+      {
+        "question": "What is the last date to challenge rejection for UPSC Ladakh Dental Surgeon?",
+        "answer": "Rejected candidates must email their representation to teams-rect@gov.in by 19/12/2026. Emails received after this date will not be opened."
+      },
+      {
+        "question": "How many Dental Surgeon vacancies are in UT of Ladakh under Advt. 06/2026?",
+        "answer": "There are 15 permanent Group-B Gazetted vacancies (EWS: 01, ST: 14) under the Health and Medical Education Department, Administration of UT of Ladakh."
+      },
+      {
+        "question": "Where can I check the official UPSC scrutiny notice PDF?",
+        "answer": "Verify directly at https://www.upsc.gov.in/uploads/2026/12/Scrty-15-DntlSrgn-Ladakh-Engl-091226.pdf (verified 11 Dec 2026)."
+      }
+    ],
+    "updatedAt": "11/12/2026",
+    "verificationStatus": "verified",
+    "verification": {
+      "status": "verified",
+      "verificationStatus": "verified",
+      "verifiedAt": "11/12/2026",
+      "lastVerified": "11/12/2026",
+      "officialNotificationUrl": "https://www.upsc.gov.in/uploads/2026/12/Scrty-15-DntlSrgn-Ladakh-Engl-091226.pdf",
+      "advertisementNo": "Advt. No. 06/2026 | Vacancy No. 26060677113",
+      "recruitmentYear": "2026",
+      "sourceHistory": [
+        "Page 1/4: \"F.No. F.1 /62(09)/2026/R-I... 15 (Fifteen) (EWS-01, ST-14) vacancies for the permanent General Central Service Group-‘B’ Gazetted, Non-Ministerial post of Dental Surgeon in Health and Medical Education Department, Administration of Union Territory of Ladakh. Advertisement No. 06/2026 Vacancy No. 26060677113... submit the same with substantive ground(s)/reason(s) to teams-rect@gov.in by 19/12/2026.\""
+      ]
+    },
+    "editorialNotes": "Verified directly from Scrty-15-DntlSrgn-Ladakh-Engl-091226.pdf (Pages 1-2). High confidence; directly relevant to UT of Ladakh candidates."
+  },
+  {
+    "id": "upsc-training-officer-mmv-final-result-2026",
+    "title": "UPSC Training Officer (MMV) Final Result 2026 Out",
+    "category": "results",
+    "org": "UPSC",
+    "institution": "Union Public Service Commission (UPSC)",
+    "department": "Directorate General of Training, Ministry of Skill Development and Entrepreneurship",
+    "postType": "Result",
+    "noticeType": "result",
+    "stage": "result",
+    "status": "Result",
+    "publicationStatus": "published",
+    "isNew": true,
+    "postDate": "11/12/2026",
+    "documentDate": "11/12/2026",
+    "startDate": "11/12/2026",
+    "lastDate": "Informational",
+    "advertisementNo": "Advt. No. 06/2025 (25050653524) & Corrigendum 54/2025 (25085453524) | F.1/106(15)/2025-R.V",
+    "recruitmentYear": "2026",
+    "shortInfo": "UPSC declared Final Result for 06 Training Officer (MMV) posts under DGT (Advt 06/2025 & 54/2025). Check recommended candidates and marks online.",
+    "summary": "The Union Public Service Commission (UPSC) has declared the Final Result on 11/12/2026 for recruitment to 06 posts of Training Officer (Except Women Training) (Mechanic Motor Vehicle) under the Directorate General of Training, Ministry of Skill Development and Entrepreneurship.\n\nInterviews for this recruitment (Advt. No. 06/2025 & Corrigendum Advt. No. 54/2025) were conducted from 30/11/2026 to 04/12/2026. The result PDF lists recommended candidates with roll numbers, categories, and marks obtained.\n\nRemaining candidates who attended the interview can view their individual marks under Recruitment > Status of Recruitment Cases > Marks Information on www.upsc.gov.in for 45 days starting 11/12/2026.\n\nSource and last verified: https://www.upsc.gov.in/uploads/2026/06/06_TrgOffi_ExcWmnTrg_MechMotrVeh_FR_Eng_11122026.pdf — verified on 11 Dec 2026.\nIndependent-portal notice: cscdost.com is an independent information and CSC assistance portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
+    "totalPosts": "06 Posts advertised (05 recommended candidates listed in the 11/12/2026 result PDF)",
+    "ageLimit": "Not stated in the notice",
+    "eligibility": "Not stated in the notice (candidates who qualified for interview held 30/11/2026 to 04/12/2026 under Advt. No. 06/2025 & Corrigendum 54/2025).",
+    "qualification": "Not stated in the notice",
+    "officialLink": "https://www.upsc.gov.in/status-of-recruitment-cases-advertisement-wise/results/",
+    "officialNotificationUrl": "https://www.upsc.gov.in/uploads/2026/06/06_TrgOffi_ExcWmnTrg_MechMotrVeh_FR_Eng_11122026.pdf",
+    "fees": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice"
+    },
+    "fee": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice",
+      "note": "Final result notification; no fee required."
+    },
+    "selectionProcess": [
+      "Interview conducted by UPSC from 30/11/2026 to 04/12/2026.",
+      "Final recommendation list published on 11/12/2026; non-recommended interviewed candidates can check marks for 45 days from 11/12/2026."
+    ],
+    "documentsRequired": [
+      "Roll Number / UPSC portal login credentials to check Marks Information (available for 45 days from 11/12/2026)."
+    ],
+    "howToApply": [
+      "Open the official UPSC final result PDF at https://www.upsc.gov.in/uploads/2026/06/06_TrgOffi_ExcWmnTrg_MechMotrVeh_FR_Eng_11122026.pdf.",
+      "Verify recommended Roll Numbers, Categories, and Marks directly in the merit table.",
+      "Interviewed candidates not on the list can view their marks via www.upsc.gov.in > Recruitment > Status of Recruitment Cases (Advertisement-wise) > Marks Information within 45 days from 11/12/2026."
+    ],
+    "timelineSteps": [
+      {
+        "label": "Interviews Conducted",
+        "date": "30/11/2026 – 04/12/2026",
+        "status": "done"
+      },
+      {
+        "label": "Final Result Declared",
+        "date": "11/12/2026",
+        "status": "active"
+      },
+      {
+        "label": "Marks Portal Window (45 Days)",
+        "date": "11/12/2026 – 25/01/2027",
+        "status": "active"
+      }
+    ],
+    "faq": [
+      {
+        "question": "How long are marks available for non-recommended candidates?",
+        "answer": "UPSC states on Page 1 of the notice that marks for remaining candidates who attended the interview will remain available on www.upsc.gov.in for 45 days with effect from 11/12/2026."
+      },
+      {
+        "question": "When were the UPSC Training Officer (MMV) interviews held?",
+        "answer": "Interviews were conducted from 30/11/2026 to 04/12/2026."
+      }
+    ],
+    "updatedAt": "11/12/2026",
+    "verificationStatus": "verified",
+    "verification": {
+      "status": "verified",
+      "verificationStatus": "verified",
+      "verifiedAt": "11/12/2026",
+      "lastVerified": "11/12/2026",
+      "officialNotificationUrl": "https://www.upsc.gov.in/uploads/2026/06/06_TrgOffi_ExcWmnTrg_MechMotrVeh_FR_Eng_11122026.pdf",
+      "advertisementNo": "Advt. No. 06/2025 & Corrigendum 54/2025",
+      "recruitmentYear": "2026",
+      "sourceHistory": [
+        "Page 1/1: \"F.1/106(15)/2025-R.V... Recruitment to 06 (Six) posts of Training Officer (Except Women Training) (Mechanic Motor Vehicle)... Date of Interview 30.11.2026 to 04.12.2026... available for 45 days with effect from 11.12.2026.\""
+      ]
+    },
+    "editorialNotes": "Verified Page 1/1 verbatim. Note: Notice header states 06 posts advertised while table lists 5 recommended candidates (flagged in Section D for review)."
+  },
+  {
+    "id": "cus-result-493-ig-10th-sem-reeval-2026",
+    "title": "CUS Re-evaluation Result 493: I.G. 10th Sem 2026",
+    "category": "cluster_univ",
+    "org": "Cluster University Srinagar",
+    "institution": "Cluster University Srinagar",
+    "department": "Office of the Controller of Examinations, Cluster University Srinagar",
+    "postType": "Result",
+    "noticeType": "result",
+    "stage": "result",
+    "status": "Result",
+    "publicationStatus": "published",
+    "isNew": true,
+    "postDate": "11/12/2026",
+    "documentDate": "11/12/2026",
+    "startDate": "11/12/2026",
+    "lastDate": "Informational",
+    "advertisementNo": "No.: CUS/Result/Re/2/X/26/493 (Dated: 11-12-2026)",
+    "recruitmentYear": "2026",
+    "jkDomicile": true,
+    "shortInfo": "Cluster University Srinagar declared Re-evaluation Result No. 493 for I.G. 10th Semester Regular Batch 2021 & Backlog batches on cusrinagar.edu.in.",
+    "summary": "Cluster University Srinagar has declared Re-evaluation Result Notification No. 493 (No. CUS/Result/Re/2/X/26/493, dated 11/12/2026) for Integrated (I.G.) 10th Semester Regular Batch 2021 and previous backlog batches.\n\nCandidates who had applied for re-evaluation of their 10th Semester answer scripts can now check their updated result directly on the official university website www.cusrinagar.edu.in.\n\nStudents are advised to verify their updated marks card status through the Cluster University Srinagar result portal and contact their constituent/affiliated college in case of any discrepancy.\n\nSource and last verified: https://www.cusrinagar.edu.in/foldermanager/notification/db3433eaa4a047578022521761a1194a.pdf — verified on 11 Dec 2026.\nIndependent-portal notice: cscdost.com is an independent information and CSC assistance portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
+    "totalPosts": "Not stated in the notice",
+    "ageLimit": "Not stated in the notice",
+    "eligibility": "Students of Integrated (I.G.) 10th Semester Regular Batch 2021 and previous backlog batches who applied for re-evaluation.",
+    "qualification": "Not stated in the notice",
+    "officialLink": "https://www.cusrinagar.edu.in/Result/ResultNotification?Program=IH",
+    "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/db3433eaa4a047578022521761a1194a.pdf",
+    "fees": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice"
+    },
+    "fee": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice",
+      "note": "Result notification; no fee applies."
+    },
+    "selectionProcess": [
+      "Re-evaluation result declared online on www.cusrinagar.edu.in."
+    ],
+    "documentsRequired": [
+      "University Registration Number / Roll Number to search the online result."
+    ],
+    "howToApply": [
+      "Visit https://www.cusrinagar.edu.in and open the Result Notification section.",
+      "Select Re-evaluation Result Notification No. 493 for I.G. 10th Semester (Batch 2021 & Backlog).",
+      "Enter your University Roll Number / Registration Number to view and save your updated result."
+    ],
+    "timelineSteps": [
+      {
+        "label": "Re-evaluation Result No. 493 Declared",
+        "date": "11/12/2026",
+        "status": "active"
+      }
+    ],
+    "faq": [
+      {
+        "question": "Which batches are covered in CUS Result Notification No. 493?",
+        "answer": "Regular Batch 2021 and previous backlog batches of Integrated (I.G.) 10th Semester who applied for re-evaluation."
+      },
+      {
+        "question": "Where can I check CUS Re-evaluation Result 493?",
+        "answer": "Check directly on www.cusrinagar.edu.in or view the official PDF at https://www.cusrinagar.edu.in/foldermanager/notification/db3433eaa4a047578022521761a1194a.pdf."
+      }
+    ],
+    "updatedAt": "11/12/2026",
+    "verificationStatus": "verified",
+    "verification": {
+      "status": "verified",
+      "verificationStatus": "verified",
+      "verifiedAt": "11/12/2026",
+      "lastVerified": "11/12/2026",
+      "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/db3433eaa4a047578022521761a1194a.pdf",
+      "advertisementNo": "No.: CUS/Result/Re/2/X/26/493",
+      "recruitmentYear": "2026",
+      "sourceHistory": [
+        "Page 1/1: \"Re-evaluation Result Notification No. 493 / I.G. 10th Semester Regular Batch 2021 & Backlog Previous Batches... No.: CUS/Result/Re/2/X/26/493 Dated: 11-12-2026\""
+      ]
+    },
+    "editorialNotes": "Verified Page 1/1 verbatim from official CUS PDF. High confidence."
+  },
+  {
+    "id": "cus-result-492-ug-4th-sem-regular-2026",
+    "title": "CUS Result 492: UG 4th Sem NEP Batch 2024 Out",
+    "category": "cluster_univ",
+    "org": "Cluster University Srinagar",
+    "institution": "Cluster University Srinagar",
+    "department": "Office of the Controller of Examinations, Cluster University Srinagar",
+    "postType": "Result",
+    "noticeType": "result",
+    "stage": "result",
+    "status": "Result",
+    "publicationStatus": "published",
+    "isNew": true,
+    "postDate": "11/12/2026",
+    "documentDate": "11/12/2026",
+    "startDate": "11/12/2026",
+    "lastDate": "26/12/2026",
+    "advertisementNo": "No.: CUS/Result/1/IV/492/26 (Dated: 11-12-2026)",
+    "recruitmentYear": "2026",
+    "jkDomicile": true,
+    "shortInfo": "Cluster University Srinagar declared Result No. 492 for UG 4th Semester Regular Batch 2024 (FYUP NEP-2020). Report LO/NA discrepancies within 15 days.",
+    "summary": "Cluster University Srinagar has declared Result Notification No. 492 (No. CUS/Result/1/IV/492/26, dated 11/12/2026) for UG 4th Semester Regular Batch 2024 under the Four-Year Undergraduate Programme (FYUP) of NEP-2020.\n\nCandidates can view their semester result on the official university website www.cusrinagar.edu.in using their Roll Number or Registration Number.\n\nStudents whose result shows ‘LO’ or ‘NA’ status and is not updated within 15 days of publication must report to the university for rectification; no representation is entertained after one year from the result notification date.\n\nSource and last verified: https://www.cusrinagar.edu.in/foldermanager/notification/8ba960c3169d4a3099183a61f8fb735b.pdf — verified on 11 Dec 2026.\nIndependent-portal notice: cscdost.com is an independent information and CSC assistance portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
+    "totalPosts": "Not stated in the notice",
+    "ageLimit": "Not stated in the notice",
+    "eligibility": "Students of UG 4th Semester Regular Batch 2024 under FYUP of NEP-2020 enrolled in constituent and affiliated colleges of Cluster University Srinagar.",
+    "qualification": "Not stated in the notice",
+    "officialLink": "https://www.cusrinagar.edu.in/",
+    "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/8ba960c3169d4a3099183a61f8fb735b.pdf",
+    "fees": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice"
+    },
+    "fee": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice",
+      "note": "Result notification; no fee applies."
+    },
+    "selectionProcess": [
+      "Result published online on www.cusrinagar.edu.in.",
+      "LO/NA rectification: report to the university if not updated within 15 days of 11/12/2026; strict 1-year representation cap."
+    ],
+    "documentsRequired": [
+      "University Registration Number / Roll Number to check result online.",
+      "College attendance / exam proof if reporting an ‘LO’ or ‘NA’ status."
+    ],
+    "howToApply": [
+      "Visit https://www.cusrinagar.edu.in and open Result Notification No. 492 (UG 4th Semester Regular Batch 2024).",
+      "Check your subject-wise result status carefully.",
+      "If ‘LO’ or ‘NA’ appears and is not auto-updated within 15 days of publication, report to Cluster University Srinagar for rectification."
+    ],
+    "timelineSteps": [
+      {
+        "label": "Result Notification No. 492 Declared",
+        "date": "11/12/2026",
+        "status": "active"
+      },
+      {
+        "label": "15-Day LO/NA Status Check Milestone",
+        "date": "26/12/2026",
+        "status": "upcoming"
+      }
+    ],
+    "faq": [
+      {
+        "question": "What should UG 4th Semester Batch 2024 students do if their result shows LO or NA?",
+        "answer": "As per the official notice, students with ‘LO’ or ‘NA’ status whose results are not updated within 15 days of publication (11/12/2026) must report to Cluster University Srinagar for rectification."
+      },
+      {
+        "question": "Is there a final deadline for result representations at CUS?",
+        "answer": "Yes. No representation will be entertained once one year has elapsed from the date of the result notification (11/12/2026)."
+      }
+    ],
+    "updatedAt": "11/12/2026",
+    "verificationStatus": "verified",
+    "verification": {
+      "status": "verified",
+      "verificationStatus": "verified",
+      "verifiedAt": "11/12/2026",
+      "lastVerified": "11/12/2026",
+      "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/8ba960c3169d4a3099183a61f8fb735b.pdf",
+      "advertisementNo": "No.: CUS/Result/1/IV/492/26",
+      "recruitmentYear": "2026",
+      "sourceHistory": [
+        "Page 1/1: \"Result Notification No. 492 / U.G. 4th Semester Regular Batch 2024... under FYUP of NEP – 2020... Students with an 'LO' or 'NA' status whose results are not updated within 15 days of publication are required to report to the university for rectification... No.: CUS/Result/1/IV/492/26 Dated: 11-12-2026\""
+      ]
+    },
+    "editorialNotes": "Verified Page 1/1 verbatim from official CUS PDF. High confidence."
+  },
+  {
+    "id": "cus-result-491-btech-8th-sem-2026",
+    "title": "CUS Result 491: B.Tech 8th Sem Batch 2022 Out",
+    "category": "cluster_univ",
+    "org": "Cluster University Srinagar",
+    "institution": "Cluster University Srinagar",
+    "department": "Office of the Controller of Examinations, Cluster University Srinagar",
+    "postType": "Result",
+    "noticeType": "result",
+    "stage": "result",
+    "status": "Result",
+    "publicationStatus": "published",
+    "isNew": true,
+    "postDate": "11/12/2026",
+    "documentDate": "11/12/2026",
+    "startDate": "11/12/2026",
+    "lastDate": "Informational",
+    "advertisementNo": "No.: CUS/Result/5/VIII/491/26 (Dated: 11-12-2026)",
+    "recruitmentYear": "2026",
+    "jkDomicile": true,
+    "shortInfo": "Cluster University Srinagar declared Result No. 491 for B.Tech 8th Semester Regular Batch 2022 & Backlog batches on www.cusrinagar.edu.in.",
+    "summary": "Cluster University Srinagar has declared Result Notification No. 491 (No. CUS/Result/5/VIII/491/26, dated 11/12/2026) for B.Tech. 8th Semester Regular Batch 2022 and previous backlog batches.\n\nThis result follows the B.Tech. 8th Semester examination schedule (Related notice: cus-btech-8th-sem-datesheet-batch-2022-nov-2026). Candidates can check their marks directly on www.cusrinagar.edu.in.\n\nStudents are advised to download and preserve a copy of their online result summary for provisional records until official transcripts are issued by the university.\n\nSource and last verified: https://www.cusrinagar.edu.in/foldermanager/notification/40068633046f42ae977e0170e29bded2.pdf — verified on 11 Dec 2026.\nIndependent-portal notice: cscdost.com is an independent information and CSC assistance portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
+    "totalPosts": "Not stated in the notice",
+    "ageLimit": "Not stated in the notice",
+    "eligibility": "Students of B.Tech. 8th Semester Regular Batch 2022 and previous backlog batches.",
+    "qualification": "Not stated in the notice",
+    "officialLink": "https://www.cusrinagar.edu.in/",
+    "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/40068633046f42ae977e0170e29bded2.pdf",
+    "fees": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice"
+    },
+    "fee": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice",
+      "note": "Result notification; no fee applies."
+    },
+    "selectionProcess": [
+      "Result published online on www.cusrinagar.edu.in."
+    ],
+    "documentsRequired": [
+      "University Roll Number / Registration Number to view the online result."
+    ],
+    "howToApply": [
+      "Visit https://www.cusrinagar.edu.in and navigate to the Results portal.",
+      "Open Result Notification No. 491 for B.Tech. 8th Semester Regular Batch 2022 & Backlog.",
+      "Search using your Roll Number or Registration Number and save a copy."
+    ],
+    "timelineSteps": [
+      {
+        "label": "B.Tech 8th Sem Result No. 491 Declared",
+        "date": "11/12/2026",
+        "status": "active"
+      }
+    ],
+    "faq": [
+      {
+        "question": "Who is covered under CUS Result Notification No. 491?",
+        "answer": "Regular Batch 2022 and previous backlog batch students of B.Tech. 8th Semester at Cluster University Srinagar."
+      },
+      {
+        "question": "Where is the official CUS Result 491 PDF hosted?",
+        "answer": "Verify at https://www.cusrinagar.edu.in/foldermanager/notification/40068633046f42ae977e0170e29bded2.pdf (verified 11 Dec 2026)."
+      }
+    ],
+    "updatedAt": "11/12/2026",
+    "verificationStatus": "verified",
+    "verification": {
+      "status": "verified",
+      "verificationStatus": "verified",
+      "verifiedAt": "11/12/2026",
+      "lastVerified": "11/12/2026",
+      "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/40068633046f42ae977e0170e29bded2.pdf",
+      "advertisementNo": "No.: CUS/Result/5/VIII/491/26",
+      "recruitmentYear": "2026",
+      "sourceHistory": [
+        "Page 1/1: \"Result Notification No. 491 / B.Tech. 8th Semester Regular Batch 2022 & Backlog Previous Batches... No.: CUS/Result/5/VIII/491/26 Dated: 11-12-2026\""
+      ]
+    },
+    "editorialNotes": "Verified Page 1/1 verbatim. Related notice: cus-btech-8th-sem-datesheet-batch-2022-nov-2026 (different stage: Result). High confidence."
+  },
+  {
+    "id": "cus-result-490-pg-2nd-sem-2026",
+    "title": "CUS Result 490: PG 2nd Sem Batch 2025 Out",
+    "category": "cluster_univ",
+    "org": "Cluster University Srinagar",
+    "institution": "Cluster University Srinagar",
+    "department": "Office of the Controller of Examinations, Cluster University Srinagar",
+    "postType": "Result",
+    "noticeType": "result",
+    "stage": "result",
+    "status": "Result",
+    "publicationStatus": "published",
+    "isNew": true,
+    "postDate": "10/12/2026",
+    "documentDate": "10/12/2026",
+    "startDate": "10/12/2026",
+    "lastDate": "Informational",
+    "advertisementNo": "No.: CUS/Result/3/II/26/490 (Dated: 10-12-2026)",
+    "recruitmentYear": "2026",
+    "jkDomicile": true,
+    "shortInfo": "Cluster University Srinagar declared Result No. 490 for PG 2nd Semester Regular Batch 2025 & Backlog batches on www.cusrinagar.edu.in.",
+    "summary": "Cluster University Srinagar has declared Result Notification No. 490 (No. CUS/Result/3/II/26/490, dated 10/12/2026) for Post-Graduate (P.G.) 2nd Semester Regular Batch 2025 and previous backlog batches.\n\nAll concerned PG students of constituent and affiliated colleges and university schools can check their result on www.cusrinagar.edu.in.\n\nKeep a printed or PDF record of your online result and monitor the official CUS website for any subsequent Xerox or re-evaluation notice.\n\nSource and last verified: https://www.cusrinagar.edu.in/foldermanager/notification/1cd0e06f0fcf4428943cd0c813aa7e3b.pdf — verified on 11 Dec 2026.\nIndependent-portal notice: cscdost.com is an independent information and CSC assistance portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
+    "totalPosts": "Not stated in the notice",
+    "ageLimit": "Not stated in the notice",
+    "eligibility": "Students of P.G. 2nd Semester Regular Batch 2025 and previous backlog batches.",
+    "qualification": "Not stated in the notice",
+    "officialLink": "https://www.cusrinagar.edu.in/",
+    "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/1cd0e06f0fcf4428943cd0c813aa7e3b.pdf",
+    "fees": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice"
+    },
+    "fee": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice",
+      "note": "Result notification; no fee applies."
+    },
+    "selectionProcess": [
+      "Result published online on www.cusrinagar.edu.in."
+    ],
+    "documentsRequired": [
+      "University Roll Number / Registration Number to check result online."
+    ],
+    "howToApply": [
+      "Open https://www.cusrinagar.edu.in and navigate to PG Result Notifications.",
+      "Select Result Notification No. 490 for P.G. 2nd Semester Regular Batch 2025 & Backlog.",
+      "Enter your Roll Number or Registration Number to check your marks."
+    ],
+    "timelineSteps": [
+      {
+        "label": "PG 2nd Sem Result No. 490 Declared",
+        "date": "10/12/2026",
+        "status": "active"
+      }
+    ],
+    "faq": [
+      {
+        "question": "Which students can check CUS Result Notification No. 490?",
+        "answer": "P.G. 2nd Semester Regular Batch 2025 and previous backlog batch students of Cluster University Srinagar."
+      },
+      {
+        "question": "Where can I view the official CUS Result 490 notice?",
+        "answer": "Verify at https://www.cusrinagar.edu.in/foldermanager/notification/1cd0e06f0fcf4428943cd0c813aa7e3b.pdf (verified 11 Dec 2026)."
+      }
+    ],
+    "updatedAt": "11/12/2026",
+    "verificationStatus": "verified",
+    "verification": {
+      "status": "verified",
+      "verificationStatus": "verified",
+      "verifiedAt": "11/12/2026",
+      "lastVerified": "11/12/2026",
+      "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/1cd0e06f0fcf4428943cd0c813aa7e3b.pdf",
+      "advertisementNo": "No.: CUS/Result/3/II/26/490",
+      "recruitmentYear": "2026",
+      "sourceHistory": [
+        "Page 1/1: \"Result Notification No. 490 / P.G. 2nd Semester Regular Batch 2025 & Backlog Previous Batches... No.: CUS/Result/3/II/26/490 Dated: 10-12-2026\""
+      ]
+    },
+    "editorialNotes": "Verified Page 1/1 verbatim from official CUS PDF. High confidence."
+  },
+  {
+    "id": "cus-bed-2nd-sem-datesheet-dec-2026",
+    "title": "CUS B.Ed 2nd Sem Regular & Backlog Date Sheet",
+    "category": "cluster_univ",
+    "org": "Cluster University Srinagar",
+    "institution": "Cluster University Srinagar",
+    "department": "Office of the Controller of Examinations, Cluster University Srinagar",
+    "postType": "Admission",
+    "noticeType": "date_sheet",
+    "stage": "date_sheet",
+    "status": "Open",
+    "publicationStatus": "published",
+    "isNew": true,
+    "postDate": "10/12/2026",
+    "documentDate": "10/12/2026",
+    "startDate": "17/12/2026",
+    "lastDate": "26/12/2026",
+    "eventDate": "17/12/2026",
+    "eventLabel": "B.Ed 2nd Semester Examinations (17–26 Dec 2026, 11:00 AM)",
+    "advertisementNo": "No.: CUS/Exam/DS/26/2047-50 (Dated: 10-12-2026)",
+    "recruitmentYear": "2026",
+    "jkDomicile": true,
+    "shortInfo": "CUS released B.Ed 2nd Sem (Batch 2026 & Backlog) Date Sheet for Dec 2026. Exams run 17–26 Dec 2026 at 11:00 AM; download admit cards online.",
+    "summary": "Cluster University Srinagar has issued the official Date Sheet (No. CUS/Exam/DS/26/2047-50, dated 10/12/2026) for B.Ed. 2nd Semester Regular Batch 2026 and previous backlog batches (Session December 2026).\n\nExaminations will be held at 11:00 AM on 17/12/2026 (Educational Guidance and Counselling), 19/12/2026 (Teacher Education), 21/12/2026 (Development of Education System in India), 23/12/2026 (Essentials of Instructional Technology), and 26/12/2026 (Teaching of English / Urdu / Hindi).\n\nCandidates must download their Admit Cards through student login on www.cusrinagar.edu.in and bring both valid ID and Admit Card daily; electronic or communicative devices are prohibited.\n\nSource and last verified: https://www.cusrinagar.edu.in/foldermanager/notification/4aafe2e6bfdb479ca7577a4445eee8fa.pdf — verified on 11 Dec 2026.\nIndependent-portal notice: cscdost.com is an independent information and CSC assistance portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
+    "totalPosts": "Not stated in the notice",
+    "ageLimit": "Not stated in the notice",
+    "eligibility": "Students of B.Ed. Semester 2nd Regular Batch 2026 and previous backlog batches (IASE College, M.A. Road Srinagar / CUS).",
+    "qualification": "Not stated in the notice",
+    "officialLink": "https://www.cusrinagar.edu.in/",
+    "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/4aafe2e6bfdb479ca7577a4445eee8fa.pdf",
+    "fees": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice"
+    },
+    "fee": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice",
+      "note": "Examination date sheet notice; no fee stated."
+    },
+    "selectionProcess": [
+      "17/12/2026 (11:00 AM): Educational Guidance and Counselling",
+      "19/12/2026 (11:00 AM): Teacher Education",
+      "21/12/2026 (11:00 AM): Development of Education System in India",
+      "23/12/2026 (11:00 AM): Essentials of Instructional Technology",
+      "26/12/2026 (11:00 AM): Teaching of English / Teaching of Urdu / Teaching of Hindi"
+    ],
+    "documentsRequired": [
+      "Printed Admit Card downloaded via Student Login on www.cusrinagar.edu.in",
+      "Valid Identity Card (mandatory on each day of examination)"
+    ],
+    "howToApply": [
+      "Log in to Student Login on https://www.cusrinagar.edu.in to download your B.Ed. 2nd Semester Admit Card.",
+      "Verify your subject dates from No. CUS/Exam/DS/26/2047-50 (17 Dec to 26 Dec 2026, 11:00 AM).",
+      "Report to the examination centre with valid ID and Admit Card; do not carry mobile phones or electronic devices."
+    ],
+    "timelineSteps": [
+      {
+        "label": "Date Sheet Issued",
+        "date": "10/12/2026",
+        "status": "done"
+      },
+      {
+        "label": "First Paper (Educational Guidance & Counselling)",
+        "date": "17/12/2026",
+        "status": "upcoming"
+      },
+      {
+        "label": "Final Paper (Teaching of English / Urdu / Hindi)",
+        "date": "26/12/2026",
+        "status": "upcoming"
+      }
+    ],
+    "faq": [
+      {
+        "question": "What are the exam dates and timing for CUS B.Ed 2nd Semester Dec 2026?",
+        "answer": "Exams are scheduled on 17, 19, 21, 23, and 26 December 2026 at 11:00 AM."
+      },
+      {
+        "question": "How do candidates get their B.Ed 2nd Semester Admit Cards?",
+        "answer": "Candidates can download their Admit Cards directly from www.cusrinagar.edu.in through student login."
+      }
+    ],
+    "updatedAt": "11/12/2026",
+    "verificationStatus": "verified",
+    "verification": {
+      "status": "verified",
+      "verificationStatus": "verified",
+      "verifiedAt": "11/12/2026",
+      "lastVerified": "11/12/2026",
+      "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/4aafe2e6bfdb479ca7577a4445eee8fa.pdf",
+      "advertisementNo": "No.: CUS/Exam/DS/26/2047-50",
+      "recruitmentYear": "2026",
+      "sourceHistory": [
+        "Page 1/1: \"Date Sheet for B.Ed. Semester 2nd Regular Batch 2026 & Previous Backlog Batches Session: December-2026 Examination Time: 11:00 AM... 17-12-2026 to 26-12-2026... No : CUS/Exam/DS/26/2047-50 Dated : 10-12-2026\""
+      ]
+    },
+    "editorialNotes": "Verified Page 1/1 verbatim from official CUS PDF. High confidence."
+  },
+  {
+    "id": "cus-bed-4th-sem-backlog-datesheet-dec-2026",
+    "title": "CUS B.Ed 4th Sem Backlog (2017-24) Date Sheet 2026",
+    "category": "cluster_univ",
+    "org": "Cluster University Srinagar",
+    "institution": "Cluster University Srinagar",
+    "department": "Office of the Controller of Examinations, Cluster University Srinagar",
+    "postType": "Admission",
+    "noticeType": "date_sheet",
+    "stage": "date_sheet",
+    "status": "Open",
+    "publicationStatus": "published",
+    "isNew": true,
+    "postDate": "10/12/2026",
+    "documentDate": "10/12/2026",
+    "startDate": "22/12/2026",
+    "lastDate": "28/12/2026",
+    "eventDate": "22/12/2026",
+    "eventLabel": "B.Ed 4th Sem Backlog Exams (22–28 Dec 2026, 11:00 AM)",
+    "advertisementNo": "No.: CUS/Exam/DS/26/2051-55 (Dated: 10-12-2026)",
+    "recruitmentYear": "2026",
+    "jkDomicile": true,
+    "shortInfo": "CUS released B.Ed 4th Sem Backlog (2017–2024) Date Sheet for Dec 2026. Exams on 22, 24 & 28 Dec 2026 at 11:00 AM; admit cards after centre notice.",
+    "summary": "Cluster University Srinagar has notified the Date Sheet (No. CUS/Exam/DS/26/2051-55, dated 10/12/2026) for B.Ed. 4th Semester Backlog candidates of Batch 2017–2024 for Session December 2026.\n\nAll papers begin at 11:00 AM: 22/12/2026 (Language Competence & Communication Skills), 24/12/2026 (Peace and Value Education), and 28/12/2026 (Physical & Health Education / Creativity & Education / Elementary Computer Education / Curriculum Development).\n\nAdmit Cards will be downloadable from www.cusrinagar.edu.in via student login once the detailed centre notice is issued. Valid ID and Admit Card are mandatory daily, and mobile/electronic devices are strictly barred.\n\nSource and last verified: https://www.cusrinagar.edu.in/foldermanager/notification/80908f33313c4245bd58088f5353d54f.pdf — verified on 11 Dec 2026.\nIndependent-portal notice: cscdost.com is an independent information and CSC assistance portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
+    "totalPosts": "Not stated in the notice",
+    "ageLimit": "Not stated in the notice",
+    "eligibility": "B.Ed. 4th Semester Backlog candidates belonging to Batch 2017–2024 (IASE, M.A. Road Srinagar / CUS).",
+    "qualification": "Not stated in the notice",
+    "officialLink": "https://www.cusrinagar.edu.in/",
+    "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/80908f33313c4245bd58088f5353d54f.pdf",
+    "fees": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice"
+    },
+    "fee": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice",
+      "note": "Examination date sheet notice; no fee stated."
+    },
+    "selectionProcess": [
+      "22/12/2026 (11:00 AM): Language Competence & Communication Skills",
+      "24/12/2026 (11:00 AM): Peace and Value Education",
+      "28/12/2026 (11:00 AM): 1) Physical and Health Education, 2) Creativity and Education, 3) Elementary Computer Education, 4) Curriculum Development"
+    ],
+    "documentsRequired": [
+      "Admit Card downloaded via student login on www.cusrinagar.edu.in after the detailed centre notice is issued",
+      "Valid Identity Card (mandatory on each exam day)"
+    ],
+    "howToApply": [
+      "Check your backlog subject date in Notice No. CUS/Exam/DS/26/2051-55 (22, 24, and 28 Dec 2026 at 11:00 AM).",
+      "Wait for the detailed centre notice on www.cusrinagar.edu.in, then download your Admit Card via Student Login.",
+      "Carry valid ID and Admit Card on each exam day without any electronic or communicative devices."
+    ],
+    "timelineSteps": [
+      {
+        "label": "Date Sheet Issued",
+        "date": "10/12/2026",
+        "status": "done"
+      },
+      {
+        "label": "First Backlog Exam (11:00 AM)",
+        "date": "22/12/2026",
+        "status": "upcoming"
+      },
+      {
+        "label": "Final Backlog Exam (11:00 AM)",
+        "date": "28/12/2026",
+        "status": "upcoming"
+      }
+    ],
+    "faq": [
+      {
+        "question": "When are CUS B.Ed 4th Semester Backlog (2017–2024) exams scheduled?",
+        "answer": "Exams are scheduled on 22/12/2026, 24/12/2026, and 28/12/2026 at 11:00 AM."
+      },
+      {
+        "question": "When can candidates download Admit Cards for this exam?",
+        "answer": "Per Note 1 of the official PDF, candidates can download their Admit Cards from www.cusrinagar.edu.in via student login after the detailed centre notice is issued."
+      }
+    ],
+    "updatedAt": "11/12/2026",
+    "verificationStatus": "verified",
+    "verification": {
+      "status": "verified",
+      "verificationStatus": "verified",
+      "verifiedAt": "11/12/2026",
+      "lastVerified": "11/12/2026",
+      "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/80908f33313c4245bd58088f5353d54f.pdf",
+      "advertisementNo": "No.: CUS/Exam/DS/26/2051-55",
+      "recruitmentYear": "2026",
+      "sourceHistory": [
+        "Page 1/1: \"Date Sheet for B.Ed. Semester 4th Backlog Batch-2017-2024 Session: December-2026 Examination Time: 11:00 AM... 22-12-2026, 24-12-2026, 28-12-2026... No : CUS/Exam/DS/26/ 2051-55 Dated : 10-12-2026\""
+      ]
+    },
+    "editorialNotes": "Verified Page 1/1 verbatim from official CUS PDF. High confidence."
+  },
+  {
+    "id": "cus-btech-1st-6th-sem-exam-form-dec-2026",
+    "title": "CUS B.Tech 1st & 6th Sem Online Exam Forms 2026",
+    "category": "cluster_univ",
+    "org": "Cluster University Srinagar",
+    "institution": "Cluster University Srinagar",
+    "department": "Office of the Controller of Examinations, Cluster University Srinagar",
+    "postType": "Admission",
+    "noticeType": "exam_form",
+    "stage": "exam_form",
+    "status": "Open",
+    "publicationStatus": "published",
+    "isNew": true,
+    "postDate": "10/12/2026",
+    "documentDate": "10/12/2026",
+    "startDate": "11/12/2026",
+    "lastDate": "15/12/2026",
+    "advertisementNo": "No. CUS/Exam/26/2056-60 (Dated: 10-12-2026)",
+    "recruitmentYear": "2026",
+    "jkDomicile": true,
+    "shortInfo": "CUS opened online exam forms for B.Tech 1st Sem (11–14 Dec 2026) and B.Tech 6th Sem (11–15 Dec 2026) via student login at cusrinagar.edu.in.",
+    "summary": "Cluster University Srinagar has opened online examination form submission (Notice No. CUS/Exam/26/2056-60, dated 10/12/2026) for B.Tech. 1st Semester (Batch 2026 & Backlog) and B.Tech. 6th Semester (Batch 2023 & Backlog) students.\n\nThe online portal opens on 11 December 2026 and closes on 14 December 2026 for B.Tech. 1st Semester and on 15 December 2026 for B.Tech. 6th Semester on www.cusrinagar.edu.in through student login.\n\nOnly students who have successfully cleared their internal assessments are eligible to appear in external examinations, and no form will be accepted after the stipulated closing dates.\n\nSource and last verified: https://www.cusrinagar.edu.in/foldermanager/notification/2c9a70a080544e6dbce3c28389c6d45b.pdf — verified on 11 Dec 2026.\nIndependent-portal notice: cscdost.com is an independent information and CSC assistance portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
+    "totalPosts": "Not stated in the notice",
+    "ageLimit": "Not stated in the notice",
+    "eligibility": "B.Tech. 1st Semester (Batch 2026 & Backlog) and B.Tech. 6th Semester (Batch 2023 & Backlog) students (GCET Safapora, Ganderbal / CUS) who have successfully cleared their internal assessments.",
+    "qualification": "Enrolled B.Tech. 1st / 6th Semester students who have cleared internal assessments.",
+    "officialLink": "https://www.cusrinagar.edu.in/",
+    "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/2c9a70a080544e6dbce3c28389c6d45b.pdf",
+    "officialApplicationUrl": "https://www.cusrinagar.edu.in/",
+    "fees": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice"
+    },
+    "fee": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice",
+      "note": "Prescribed examination fee payable via student login; exact amount not stated in the notice."
+    },
+    "selectionProcess": [
+      "Online submission of examination form and prescribed fee via student login before deadline.",
+      "Eligibility strictly requires clearing internal assessments."
+    ],
+    "documentsRequired": [
+      "Cluster University Srinagar Student Login credentials (Registration/Form Number)",
+      "Online fee payment method for prescribed examination fee"
+    ],
+    "howToApply": [
+      "Visit https://www.cusrinagar.edu.in and log in through the Student Login portal starting 11/12/2026.",
+      "Select your B.Tech. 1st Semester (last date 14/12/2026) or B.Tech. 6th Semester (last date 15/12/2026) examination form.",
+      "Verify subjects and internal assessment clearance, pay the prescribed fee online, and save the confirmation receipt."
+    ],
+    "timelineSteps": [
+      {
+        "label": "Notice Issued",
+        "date": "10/12/2026",
+        "status": "done"
+      },
+      {
+        "label": "Online Form Opens (1st & 6th Sem)",
+        "date": "11/12/2026",
+        "status": "active"
+      },
+      {
+        "label": "Last Date — B.Tech 1st Semester",
+        "date": "14/12/2026",
+        "status": "upcoming"
+      },
+      {
+        "label": "Last Date — B.Tech 6th Semester",
+        "date": "15/12/2026",
+        "status": "upcoming"
+      }
+    ],
+    "faq": [
+      {
+        "question": "What are the last dates for CUS B.Tech 1st and 6th Semester exam forms?",
+        "answer": "B.Tech. 1st Semester (Batch 2026 & Backlog): 11/12/2026 to 14/12/2026. B.Tech. 6th Semester (Batch 2023 & Backlog): 11/12/2026 to 15/12/2026."
+      },
+      {
+        "question": "Can students with uncleared internal assessments apply?",
+        "answer": "No. The notice explicitly states that students who have not successfully cleared their internal assessments shall be deemed ineligible for external examinations."
+      }
+    ],
+    "updatedAt": "11/12/2026",
+    "verificationStatus": "verified",
+    "verification": {
+      "status": "verified",
+      "verificationStatus": "verified",
+      "verifiedAt": "11/12/2026",
+      "lastVerified": "11/12/2026",
+      "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/2c9a70a080544e6dbce3c28389c6d45b.pdf",
+      "officialApplicationUrl": "https://www.cusrinagar.edu.in/",
+      "advertisementNo": "No. CUS/Exam/26/2056-60",
+      "recruitmentYear": "2026",
+      "verifiedOpeningDate": "11/12/2026",
+      "verifiedClosingDate": "15/12/2026",
+      "sourceHistory": [
+        "Page 1/1: \"1 B.Tech. 1st Semester 2026 & Backlog 11-12-2026 14-12-2026 | 2 B.Tech. 6th Semester 2023 & Backlog 11-12-2026 15-12-2026... No. CUS/Exam/26/2056-60 Dated: 10-12-2026\""
+      ]
+    },
+    "editorialNotes": "Verified Page 1/1 verbatim from official CUS PDF. High confidence."
+  },
+  {
+    "id": "cus-bed-1st-sem-xerox-reeval-dec-2026",
+    "title": "CUS B.Ed 1st Sem Xerox & Re-evaluation Form 2026",
+    "category": "cluster_univ",
+    "org": "Cluster University Srinagar",
+    "institution": "Cluster University Srinagar",
+    "department": "Office of the Controller of Examinations, Cluster University Srinagar",
+    "postType": "Admission",
+    "noticeType": "exam_form",
+    "stage": "exam_form",
+    "status": "Open",
+    "publicationStatus": "published",
+    "isNew": true,
+    "postDate": "09/12/2026",
+    "documentDate": "09/12/2026",
+    "startDate": "10/12/2026",
+    "lastDate": "31/12/2026",
+    "advertisementNo": "No.: CUS/Exam/RS/417-20/26 (Dated: 09-12-2026)",
+    "recruitmentYear": "2026",
+    "jkDomicile": true,
+    "shortInfo": "CUS opened Xerox (10–13 Dec) & Re-evaluation (28–31 Dec 2026) registration for B.Ed 1st Sem Batch 2026 & Backlog (result declared 09 Nov 2026).",
+    "summary": "Cluster University Srinagar has issued Notice No. CUS/Exam/RS/417-20/26 (dated 09/12/2026) inviting online applications for Xerox copies and Re-evaluation of answer scripts from B.Ed. 1st Semester Regular Batch 2026 and backlog students whose results were declared on 09/11/2026 (Related notice: cus-result-notification-470-bed-1st-sem-2026).\n\nOnline registration for Xerox copies runs from 10/12/2026 to 13/12/2026 via student login on www.cusrinagar.edu.in.\n\nXerox copies can be collected from Cluster University (Humanities Block) between 21/12/2026 and 24/12/2026 after 2:00 PM, followed by online Re-evaluation registration from 28/12/2026 to 31/12/2026.\n\nSource and last verified: https://www.cusrinagar.edu.in/foldermanager/notification/47955d0a2d5143deaf54b63702a65ebe.pdf — verified on 11 Dec 2026.\nIndependent-portal notice: cscdost.com is an independent information and CSC assistance portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
+    "totalPosts": "Not stated in the notice",
+    "ageLimit": "Not stated in the notice",
+    "eligibility": "Students of B.Ed. 1st Semester Regular Batch 2026 and previous backlog batches whose results were declared on 09/11/2026 (IASE College / CUS).",
+    "qualification": "Not stated in the notice",
+    "officialLink": "https://www.cusrinagar.edu.in/",
+    "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/47955d0a2d5143deaf54b63702a65ebe.pdf",
+    "officialApplicationUrl": "https://www.cusrinagar.edu.in/",
+    "fees": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice"
+    },
+    "fee": {
+      "genObc": "Not stated in the notice",
+      "scSt": "Not stated in the notice",
+      "note": "Exact Xerox / re-evaluation fee amount is not stated in the notice."
+    },
+    "selectionProcess": [
+      "Step 1 (10/12/2026 – 13/12/2026): Online registration for Xerox copy of answer scripts via student login.",
+      "Step 2 (21/12/2026 – 24/12/2026, after 2:00 PM): Collect Xerox copies from Cluster University (Humanities Block).",
+      "Step 3 (28/12/2026 – 31/12/2026): Online registration for Re-evaluation of answer scripts."
+    ],
+    "documentsRequired": [
+      "Student Login credentials on www.cusrinagar.edu.in",
+      "Online registration receipt & College/University ID for collecting Xerox copies from Humanities Block"
+    ],
+    "howToApply": [
+      "Log in at https://www.cusrinagar.edu.in through Student Login between 10/12/2026 and 13/12/2026 to apply for Xerox copies.",
+      "Collect your Xerox answer script copies from Cluster University (Humanities Block) between 21/12/2026 and 24/12/2026 after 2:00 PM.",
+      "Submit online Re-evaluation registration between 28/12/2026 and 31/12/2026 if desired."
+    ],
+    "timelineSteps": [
+      {
+        "label": "Online Registration for Xerox Copy",
+        "date": "10/12/2026 – 13/12/2026",
+        "status": "active"
+      },
+      {
+        "label": "Collection of Xerox Copies (After 2:00 PM, Humanities Block)",
+        "date": "21/12/2026 – 24/12/2026",
+        "status": "upcoming"
+      },
+      {
+        "label": "Online Registration for Re-evaluation",
+        "date": "28/12/2026 – 31/12/2026",
+        "status": "upcoming"
+      }
+    ],
+    "faq": [
+      {
+        "question": "What are the dates for CUS B.Ed 1st Semester Xerox and Re-evaluation?",
+        "answer": "Xerox registration: 10–13 Dec 2026; Xerox collection at Humanities Block (after 2:00 PM): 21–24 Dec 2026; Re-evaluation registration: 28–31 Dec 2026."
+      },
+      {
+        "question": "Where do students collect their Xerox answer scripts?",
+        "answer": "From Cluster University Srinagar (Humanities Block) between 21/12/2026 and 24/12/2026 after 2:00 PM."
+      }
+    ],
+    "updatedAt": "11/12/2026",
+    "verificationStatus": "verified",
+    "verification": {
+      "status": "verified",
+      "verificationStatus": "verified",
+      "verifiedAt": "11/12/2026",
+      "lastVerified": "11/12/2026",
+      "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/47955d0a2d5143deaf54b63702a65ebe.pdf",
+      "officialApplicationUrl": "https://www.cusrinagar.edu.in/",
+      "advertisementNo": "No.: CUS/Exam/RS/417-20/26",
+      "recruitmentYear": "2026",
+      "verifiedOpeningDate": "10/12/2026",
+      "verifiedClosingDate": "31/12/2026",
+      "sourceHistory": [
+        "Page 1/1: \"Notice for Xerox and Re-evaluation of Answer Scripts for B.Ed. 1st Semester... results have been declared on 09-11-2026... 01. Online Registration for Xerox Copy: 10-12-2026 to 13-12-2026; 02. Collection (Humanities Block, after 2:00 p.m.): 21-12-2026 to 24-12-2026; 03. Online Registration for Re-evaluation: 28-12-2026 to 31-12-2026... No.: CUS/Exam/RS/417-20/26 Dated: 09-12-2026\""
+      ]
+    },
+    "editorialNotes": "Verified Page 1/1 verbatim. Related notice: cus-result-notification-470-bed-1st-sem-2026 (different stage: Xerox/Re-evaluation). High confidence."
+  },
   // 🏦 JAMMU & KASHMIR BANK APPRENTICESHIP ENGAGEMENT 2026 (Ref. No. JKB/HR/Rectt/2026-523, Dated 02-12-2026 — Published 05/12/2026)
   {
     id: 'jk-bank-apprentice-recruitment-2026',
@@ -259,7 +1393,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     postType: 'Job',
     noticeType: 'recruitment',
     stage: 'recruitment',
-    status: 'Upcoming',
+    status: 'Open',
     publicationStatus: 'published',
     isNew: true,
     postDate: '05/12/2026',
@@ -344,8 +1478,8 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     ],
     timelineSteps: [
       { label: 'Notification Issued (Ref. JKB/HR/Rectt/2026-523)', date: '02/12/2026', status: 'done' },
-      { label: 'Step A: NAPS Portal Registration Opens', date: '07/12/2026', status: 'upcoming' },
-      { label: 'Step A: NAPS Portal Registration Closes', date: '21/12/2026', status: 'upcoming' },
+      { label: 'Step A: NAPS Portal Registration Opens', date: '07/12/2026', status: 'done' },
+      { label: 'Step A: NAPS Portal Registration Closes', date: '21/12/2026', status: 'active' },
       { label: 'Step B: Additional Application Form Window', date: '22/12/2026 – 26/12/2026', status: 'upcoming' },
       { label: 'Final Closing Date for Registration', date: '26/12/2026', status: 'upcoming' }
     ],
@@ -371,13 +1505,13 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
         answer: 'No. Candidates must apply only for their domicile district in UT of J&K or UT of Ladakh, though J&K Bank reserves the right to allot a training seat in any district based on administrative requirements.'
       }
     ],
-    updatedAt: '05/12/2026',
+    updatedAt: '11/12/2026',
     verificationStatus: 'verified',
     verification: {
       status: 'verified',
       verificationStatus: 'verified',
       verifiedAt: '05/12/2026',
-      lastVerified: '05/12/2026',
+      lastVerified: '11/12/2026',
       officialNotificationUrl: 'https://jkb.bank.in',
       officialApplicationUrl: 'https://www.apprenticeshipindia.gov.in/candidate-login',
       advertisementNo: 'JKB/HR/Rectt/2026-523',
@@ -1719,13 +2853,13 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     "advertisementNo": "No. CUS/Adm-Adv/AL/Interview/2026/6780-82 (Ref: CUS/Adm-Adv/2026/5775-76 dt 08.10.2026)",
     "recruitmentYear": "2026",
     "shortInfo": "CUS scheduled interviews on 19/12/2026 (09:30 AM; report by 08:30 AM) for 20 shortlisted Assistant Librarian (UR/OM) candidates.",
-    "summary": "Cluster University of Srinagar issued Interview Notice No. CUS/Adm-Adv/AL/Interview/2026/6780-82 on 03 Dec 2026 for 20 shortlisted candidates for the post of Assistant Librarian (UR/OM) from merit list CUS/Adm-Adv/2026/5775-76 (dated 08.10.2026). Interviews will be conducted on 19 Dec 2026 from 09:30 AM onwards at the Administrative Block, CUS; candidates must report by or before 08:30 AM with all original testimonials and certificates. No TA/DA will be paid. Source and last verified: https://www.cusrinagar.edu.in/foldermanager/notification/0c708583a5814fe9a24809a136516049.pdf (04 Dec 2026). Independent Portal Notice: cscdost.com is an independent information portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
+    "summary": "Cluster University of Srinagar issued Interview Notice No. CUS/Adm-Adv/AL/Interview/2026/6780-82 on 03 Dec 2026 for 20 shortlisted candidates for the post of Assistant Librarian (UR/OM) from merit list CUS/Adm-Adv/2026/5775-76 (dated 08.10.2026). Interviews will be conducted on 19 Dec 2026 from 09:30 AM onwards at the Administrative Block, CUS; candidates must report by or before 08:30 AM with all original testimonials and certificates. No TA/DA will be paid. Source and last verified: https://www.cusrinagar.edu.in/foldermanager/notification/6a9e38a5f0d647848e4450b2307825a2.pdf (11 Dec 2026). Independent Portal Notice: cscdost.com is an independent information portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice.",
     "totalPosts": "20 Shortlisted Candidates (Assistant Librarian UR/OM)",
     "ageLimit": "Not stated in the notice",
     "eligibility": "20 shortlisted candidates listed by Form Number (AL-25-6300, 5400, 7100, 2300, 3700, 4300, 2600, 3200, 5700, 8000, 4000, 7700, 1700, 4400, 6100, 5300, 7400, 9100, 7900, 3500).",
     "qualification": "Not stated in the notice",
-    "officialLink": "https://www.cusrinagar.edu.in/foldermanager/notification/0c708583a5814fe9a24809a136516049.pdf",
-    "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/0c708583a5814fe9a24809a136516049.pdf",
+    "officialLink": "https://www.cusrinagar.edu.in/foldermanager/notification/6a9e38a5f0d647848e4450b2307825a2.pdf",
+    "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/6a9e38a5f0d647848e4450b2307825a2.pdf",
     "officialApplicationUrl": "https://www.cusrinagar.edu.in/",
     "fees": {
       "genObc": "Not stated in the notice",
@@ -1748,7 +2882,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       },
       {
         "question": "Where can I check the official notice PDF?",
-        "answer": "Verify directly at https://www.cusrinagar.edu.in/foldermanager/notification/0c708583a5814fe9a24809a136516049.pdf (last verified 04 Dec 2026). Independent Portal Notice: cscdost.com is an independent information portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice."
+        "answer": "Verify directly at https://www.cusrinagar.edu.in/foldermanager/notification/6a9e38a5f0d647848e4450b2307825a2.pdf (last verified 11 Dec 2026). Independent Portal Notice: cscdost.com is an independent information portal and is not affiliated with any government department, recruitment board, or university. Always verify final dates, fees, and instructions from the linked official notice."
       }
     ],
     "timelineSteps": [
@@ -1763,21 +2897,22 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
         "status": "upcoming"
       }
     ],
-    "updatedAt": "04/12/2026",
+    "updatedAt": "11/12/2026",
     "verificationStatus": "verified",
     "verification": {
       "status": "verified",
       "verificationStatus": "verified",
       "verifiedAt": "04/12/2026",
-      "lastVerified": "04/12/2026",
-      "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/0c708583a5814fe9a24809a136516049.pdf",
+      "lastVerified": "11/12/2026",
+      "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/6a9e38a5f0d647848e4450b2307825a2.pdf",
       "officialApplicationUrl": "https://www.cusrinagar.edu.in/",
       "advertisementNo": "No. CUS/Adm-Adv/AL/Interview/2026/6780-82",
       "recruitmentYear": "2026",
       "verifiedOpeningDate": "03/12/2026",
       "verifiedClosingDate": "19/12/2026",
       "sourceHistory": [
-        "Official CUS 1-page PDF dated 03.12.2026 verified directly on 04/12/2026."
+        "Official CUS 1-page PDF dated 03.12.2026 verified directly on 04/12/2026.",
+        "Updated CUS official notification PDF URL (6a9e38a5...pdf, HTTP 200) re-verified on 11/12/2026 after prior URL returned HTTP 404."
       ]
     },
     "editorialNotes": "Verified 1-page official PDF from cusrinagar.edu.in."
@@ -4197,7 +5332,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     recruitmentYear: '2026',
     department: 'Ministry of Railways (Railway Recruitment Boards - RRB)',
     postType: 'Job',
-    status: 'Open',
+    status: 'Closed',
     shortInfo: 'Railway Recruitment Boards (RRBs) invite online applications for 191 vacancies across Isolated and Ministerial Categories under CEN 09/2026. Posts include Chief Law Assistant, Junior Translator (Hindi), Staff & Welfare Inspector, and Lab Assistant Grade III. Online application submission is open on rrbapply.gov.in from 05th November to 04th December 2026.',
     ageLimit: '18 to 40 Years as on 01/01/2027 (Post-specific variation; age relaxations for reserved categories as per Central Railway norms).',
     eligibility: 'Degree in Law (for Chief Law Assistant) / Master Degree in Hindi/English (for Junior Translator) / Graduation with Diploma in Labour Laws (for Welfare Inspector) / 10+2 with Science (for Lab Assistant) from recognized institutions.',
@@ -6010,7 +7145,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     category: 'jkssb',
     noticeType: 'recruitment',
     postType: 'Job',
-    status: 'Open',
+    status: 'Closed',
     postDate: '01/09/2026',
     startDate: '14/10/2026',
     lastDate: '04/12/2026',
@@ -6018,7 +7153,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     advertisementNo: 'Advt No. 09 of 2026 (Dated: 01.09.2026) & Extension No. JKSSB-PLAN/6/2025-03 (E-7661495) Dated 27.11.2026',
     recruitmentYear: '2026',
     stage: 'recruitment',
-    updatedAt: '04/12/2026',
+    updatedAt: '11/12/2026',
     verificationStatus: 'verified',
     verification: {
       status: 'verified',
@@ -6184,6 +7319,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
   {
     id: 'cus-ug-phase2-spot-round-admissions-2026',
     status: 'Closed',
+    robotsNoindex: true,
     title: 'Phase-II Spot Round Admissions Notice for 4-Year UG Honours (FYUGP NEP-2020) Session 2026-27',
     category: 'cluster_univ',
     postDate: '30/08/2026',
@@ -6244,6 +7380,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
   {
     id: 'ku-admissions-ug-phase2-walkin-nep-2026',
     status: 'Closed',
+    robotsNoindex: true,
     title: 'Phase-II Walk-in & Merit-Based UG Admission Notice for Class 12th Pass-Outs (Session 2026-27)',
     category: 'admissions',
     postDate: '30/08/2026',
@@ -6325,6 +7462,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
   {
     id: 'cus-ug-honours-nep-sem2-exam-form-2026',
     status: 'Closed',
+    robotsNoindex: true,
     title: 'Online Examination Forms Notice for UG FYUGP (NEP-2020) 2nd Semester Batch 2025-26',
     category: 'cluster_univ',
     postDate: '22/08/2026',
@@ -6345,6 +7483,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
   {
     id: 'ku-exam-form-bed-1st-2nd-sem-session-2026',
     status: 'Closed',
+    robotsNoindex: true,
     title: 'Online Examination Forms Notice for B.Ed 1st & 2nd Semester (Regular & Backlog Candidates, Session 2026)',
     category: 'exam_forms',
     postDate: '22/08/2026',
@@ -6467,6 +7606,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
   {
     id: 'ku-exam-form-llb-ballb-even-sem-2026',
     status: 'Closed',
+    robotsNoindex: true,
     title: 'Online Examination Forms Notice for LL.B 3-Year & BA-LL.B 5-Year 2nd, 4th & 6th Semesters (Session 2026)',
     category: 'exam_forms',
     postDate: '19/08/2026',
@@ -6860,6 +8000,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
   {
     id: 'ku-admission-bed-cdoe-2026',
     status: 'Closed',
+    robotsNoindex: true,
     title: 'Admission Notification for 2-Year B.Ed Programme (Distance Mode) Session 2026-28',
     category: 'admissions',
     postDate: '17/08/2026',
@@ -7351,6 +8492,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
   {
     id: 'ssc-steno-2026',
     status: 'Closed',
+    robotsNoindex: true,
     title: 'SSC Stenographer Grade "C" & "D" Examination 2026 (1,207 Vacancies)',
     category: 'ssc_jobs',
     postDate: '06/08/2026',
@@ -7507,6 +8649,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
   {
     id: 'nta-ugc-net-dec-2026',
     status: 'Closed',
+    robotsNoindex: true,
     title: 'NTA UGC NET December 2026 Session Public Notice & Online Registration Schedule',
     category: 'nta',
     postDate: '06/08/2026',
@@ -7630,6 +8773,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
   {
     id: 'nta-csir-ugc-net-dec-2026',
     status: 'Closed',
+    robotsNoindex: true,
     title: 'NTA Joint CSIR-UGC NET December 2026 Online Registration Public Notice',
     category: 'nta',
     postDate: '07/08/2026',
