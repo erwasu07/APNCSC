@@ -11,10 +11,19 @@ export interface CscInitialBootstrapData {
   relatedPosts?: SarkariItem[];
   guide?: GuideArticle;
   guides?: GuideArticle[];
+  guidesIsCompact?: boolean;
   service?: ServiceItem;
   services?: ServiceItem[];
+  servicesIsCompact?: boolean;
   settings?: WebsiteSettings;
   announcements?: Announcement[];
+  alertsConfig?: {
+    whatsappUrl: string;
+    whatsappType: 'channel' | 'group';
+    channelUrl: string;
+    groupInviteUrl: string;
+    telegramUrl: string;
+  };
 }
 
 let cachedBootstrap: CscInitialBootstrapData | null | undefined;

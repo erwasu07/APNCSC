@@ -4777,17 +4777,51 @@ function toCompactSarkariSummary(item: SarkariItem): SarkariItem {
   };
 }
 
-function buildCompactHomepagePosts(allPublished: SarkariItem[]): SarkariItem[] {
+function toHomepageLeanPostSummary(item: SarkariItem): SarkariItem {
+  return {
+    id: item.id,
+    title: item.title,
+    category: item.category,
+    section: item.section,
+    org: item.org,
+    department: item.department,
+    institution: item.institution,
+    stage: item.stage,
+    noticeType: item.noticeType,
+    publicationStatus: item.publicationStatus,
+    verificationStatus: item.verificationStatus,
+    postDate: item.postDate,
+    documentDate: item.documentDate,
+    startDate: item.startDate,
+    applyStart: item.applyStart,
+    lastDate: item.lastDate,
+    applyEnd: item.applyEnd,
+    closingTime: item.closingTime,
+    jkDomicile: item.jkDomicile,
+    isNew: item.isNew,
+    isTentative: item.isTentative,
+    isCancelled: item.isCancelled,
+    officialLink: item.officialLink,
+    duplicateOfId: item.duplicateOfId,
+    shortInfo: '',
+  };
+}
+
+function buildCompactHomepagePosts(allPublished: SarkariItem[], leanForBootstrap = false): SarkariItem[] {
   const feed = buildHomepageFeedData(allPublished);
   const picked = new Map<string, SarkariItem>();
+  const mapper = leanForBootstrap ? toHomepageLeanPostSummary : toCompactSarkariSummary;
+  const bucketLimit = leanForBootstrap ? 8 : 12;
   const addItem = (item?: SarkariItem) => {
     if (item && item.id && !picked.has(item.id)) {
-      picked.set(item.id, toCompactSarkariSummary(item));
+      picked.set(item.id, mapper(item));
     }
   };
   feed.closingSoonDeadlines.forEach((d) => addItem(d.item));
-  Object.values(feed.buckets).forEach((list) => list.slice(0, 12).forEach(addItem));
-  allPublished.slice(0, 20).forEach(addItem);
+  Object.values(feed.buckets).forEach((list) => list.slice(0, bucketLimit).forEach(addItem));
+  if (!leanForBootstrap) {
+    allPublished.slice(0, 20).forEach(addItem);
+  }
   // Ensure form articles (e.g. CBDC Ration Card PDF) are always included in the homepage feed
   allPublished.filter((p) => Boolean(p.formArticle)).forEach(addItem);
   return Array.from(picked.values());
@@ -7980,14 +8014,55 @@ ${JSON.stringify(breadcrumbLd, null, 2)}
     const visibleServices = getAllMergedServices().filter(
       (s) => s.publicationStatus !== 'draft' && s.publicationStatus !== 'archived' && !s.duplicateOfId
     );
+    const homepageFeaturedServiceIds = new Set([
+      'csc-pan',
+      'csc-aadhaar',
+      'csc-ayushman',
+      'csc-certificates',
+      'csc-pmkisan',
+      'csc-passport',
+      'csc-ration',
+      'csc-dl',
+    ]);
+    const compactHomeServices = visibleServices
+      .filter((s) => homepageFeaturedServiceIds.has(s.id))
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        description: s.description,
+        estimatedTime: s.estimatedTime,
+      }));
+    const compactHomeGuides = publishedGuides.map((g) => ({
+      id: g.id,
+      title: g.title,
+      summary: g.summary,
+      category: g.category,
+    }));
+    const waCfg = getWhatsAppPublisherConfig();
+    const rawChannel = typeof waCfg.channelUrl === 'string' ? waCfg.channelUrl.trim() : '';
+    const hasChannel = /^https?:\/\/(www\.)?whatsapp\.com\/channel\//i.test(rawChannel);
+    const rawGroup =
+      typeof waCfg.groupInviteUrl === 'string' && waCfg.groupInviteUrl.trim()
+        ? waCfg.groupInviteUrl.trim()
+        : 'https://chat.whatsapp.com/GqeYfcw1sdN0EQtGvVR1fI';
+
     initialBootstrapData = {
       route: 'home',
-      posts: buildCompactHomepagePosts(allPublished),
+      posts: buildCompactHomepagePosts(allPublished, true),
       totalPosts: allPublished.length,
-      guides: publishedGuides,
-      services: visibleServices,
+      guides: compactHomeGuides as any,
+      guidesIsCompact: true,
+      services: compactHomeServices as any,
+      servicesIsCompact: true,
       settings: dbSnapshot.settings,
       announcements: activeAnnouncements,
+      alertsConfig: {
+        whatsappUrl: hasChannel ? rawChannel : rawGroup,
+        whatsappType: hasChannel ? 'channel' : 'group',
+        channelUrl: hasChannel ? rawChannel : '',
+        groupInviteUrl: rawGroup,
+        telegramUrl: '',
+      },
     };
   } else if (urlPath.startsWith('/service/') || urlPath.startsWith('/services/cluster/') || urlPath.startsWith('/tools/')) {
     cacheControl = 'public, max-age=0, s-maxage=300, stale-while-revalidate=600';
@@ -8174,23 +8249,53 @@ app.get('/robots.txt', (req: Request, res: Response) => {
   res.sendFile(robotsPath);
 });
 
-// Explicitly serve static public assets like favicons with sensible cache lifetimes (never auto-serve index.html for /)
+// Explicit MIME type map so Express/Hostinger never fall back to text/plain or octet-stream for AVIF/WebP/WOFF2/PDF
+const STATIC_ASSET_MIME_MAP: Record<string, string> = {
+  '.avif': 'image/avif',
+  '.webp': 'image/webp',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.pdf': 'application/pdf',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
+  '.eot': 'application/vnd.ms-fontobject',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+};
+
+function setStaticAssetHeaders(res: Response, filePath: string, immutableAsset = false): void {
+  const lower = filePath.toLowerCase();
+  const ext = path.extname(lower);
+  const explicitMime = STATIC_ASSET_MIME_MAP[ext];
+  if (explicitMime) {
+    res.setHeader('Content-Type', explicitMime);
+  }
+  if (lower.endsWith('sw.js')) {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+  } else if (immutableAsset) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  } else if (lower.endsWith('.txt') || lower.endsWith('.xml') || lower.endsWith('.webmanifest') || lower.endsWith('.json')) {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+  } else if (lower.endsWith('.pdf')) {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+  } else if (/\.(png|jpg|jpeg|webp|avif|svg|ico|woff2?|ttf)$/i.test(lower)) {
+    res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
+  }
+}
+
+// Explicitly serve static public assets like favicons, AVIF/WebP images, and PDFs with verified MIME types
 app.use(
   express.static(PUBLIC_DIR, {
     index: false,
-    setHeaders: (res, filePath) => {
-      const lower = filePath.toLowerCase();
-      if (lower.endsWith('sw.js')) {
-        res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-      } else if (lower.endsWith('.txt') || lower.endsWith('.xml') || lower.endsWith('.webmanifest') || lower.endsWith('.json')) {
-        res.setHeader('Cache-Control', 'public, max-age=3600');
-      } else if (lower.endsWith('.pdf')) {
-        res.setHeader('Content-Type', 'application/pdf');
-        res.setHeader('Cache-Control', 'public, max-age=3600');
-      } else if (/\.(png|jpg|jpeg|webp|avif|svg|ico|woff2?|ttf)$/i.test(lower)) {
-        res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
-      }
-    },
+    setHeaders: (res, filePath) => setStaticAssetHeaders(res, filePath, false),
   })
 );
 
@@ -8208,31 +8313,19 @@ if (IS_PRODUCTION_RUNTIME) {
       if (!/\.(js|mjs|css|svg|json|map|woff2?|ttf|eot|png|jpe?g|webp|avif|gif)$/i.test(fileName)) return next();
       const absFile = path.resolve(DIST_ASSETS_DIR, fileName);
       if (!absFile.startsWith(path.resolve(DIST_ASSETS_DIR) + path.sep) || !fs.existsSync(absFile)) return next();
-      const ext = path.extname(fileName).toLowerCase();
-      const mimeMap: Record<string, string> = {
-        '.css': 'text/css; charset=utf-8',
-        '.js': 'application/javascript; charset=utf-8',
-        '.mjs': 'application/javascript; charset=utf-8',
-        '.svg': 'image/svg+xml',
-        '.json': 'application/json; charset=utf-8',
-        '.map': 'application/json; charset=utf-8',
-        '.woff2': 'font/woff2',
-        '.woff': 'font/woff',
-        '.ttf': 'font/ttf',
-        '.eot': 'application/vnd.ms-fontobject',
-        '.png': 'image/png',
-        '.jpg': 'image/jpeg',
-        '.jpeg': 'image/jpeg',
-        '.webp': 'image/webp',
-        '.avif': 'image/avif',
-        '.gif': 'image/gif',
-      };
-      res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+      setStaticAssetHeaders(res, absFile, true);
       // Use non-blocking sendFile (streaming + ETag/Last-Modified) instead of blocking readFileSync
       return res.sendFile(absFile);
     });
-    app.use('/assets', express.static(DIST_ASSETS_DIR, { index: false, maxAge: '365d', immutable: true }));
+    app.use(
+      '/assets',
+      express.static(DIST_ASSETS_DIR, {
+        index: false,
+        maxAge: '365d',
+        immutable: true,
+        setHeaders: (res, filePath) => setStaticAssetHeaders(res, filePath, true),
+      })
+    );
   }
 
   // Never serve server bundles via Express static middleware
@@ -8244,14 +8337,7 @@ if (IS_PRODUCTION_RUNTIME) {
     app.use(
       express.static(DIST_DIR, {
         index: false,
-        setHeaders: (res, filePath) => {
-          const lower = filePath.toLowerCase();
-          if (lower.endsWith('sw.js')) {
-            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
-          } else if (/\.(png|jpg|jpeg|webp|avif|svg|ico|woff2?|ttf)$/i.test(lower)) {
-            res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
-          }
-        },
+        setHeaders: (res, filePath) => setStaticAssetHeaders(res, filePath, false),
       })
     );
   }
@@ -8487,6 +8573,9 @@ async function startServer() {
       console.log(`🚀 CSC DOST Server successfully started on ${listenTarget} (mode=${IS_PRODUCTION_RUNTIME ? 'production' : 'development'}, dist=${distStatus}, build=${CSC_BUILD_VERSION})`);
     };
     const httpServer = app.listen(PORT, onListen);
+    // Align keep-alive timeouts above Hostinger reverse-proxy idle timeout to avoid intermittent 502/503 resets
+    httpServer.keepAliveTimeout = 65_000;
+    httpServer.headersTimeout = 66_000;
     httpServer.on('error', (err) => {
       console.error('[CSC DOST] HTTP server listen error:', err);
     });

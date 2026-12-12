@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { MessageCircle, Send } from 'lucide-react';
 import { useLanguage } from '../../contexts/LanguageContext';
+import { getInitialBootstrapData } from '../../utils/bootstrapData';
 
 export const DEFAULT_WHATSAPP_GROUP_URL =
   'https://chat.whatsapp.com/GqeYfcw1sdN0EQtGvVR1fI';
@@ -24,8 +25,25 @@ const DEFAULT_ALERTS_CONFIG: PublicAlertsConfig = {
 let cachedAlertsConfig: PublicAlertsConfig | null = null;
 let inflightAlertsPromise: Promise<PublicAlertsConfig> | null = null;
 
+function hydrateAlertsFromBootstrap(): PublicAlertsConfig | null {
+  if (cachedAlertsConfig) return cachedAlertsConfig;
+  const bootAlerts = getInitialBootstrapData()?.alertsConfig;
+  if (bootAlerts && bootAlerts.whatsappUrl) {
+    cachedAlertsConfig = {
+      whatsappUrl: bootAlerts.whatsappUrl || DEFAULT_WHATSAPP_GROUP_URL,
+      whatsappType: bootAlerts.whatsappType === 'channel' && bootAlerts.channelUrl ? 'channel' : 'group',
+      channelUrl: bootAlerts.channelUrl || '',
+      groupInviteUrl: bootAlerts.groupInviteUrl || DEFAULT_WHATSAPP_GROUP_URL,
+      telegramUrl: bootAlerts.telegramUrl || '',
+    };
+    return cachedAlertsConfig;
+  }
+  return null;
+}
+
 export function fetchPublicAlertsConfig(): Promise<PublicAlertsConfig> {
-  if (cachedAlertsConfig) return Promise.resolve(cachedAlertsConfig);
+  const hydrated = hydrateAlertsFromBootstrap();
+  if (hydrated) return Promise.resolve(hydrated);
   if (inflightAlertsPromise) return inflightAlertsPromise;
 
   inflightAlertsPromise = fetch('/api/public/alerts-config')
@@ -52,10 +70,11 @@ export function fetchPublicAlertsConfig(): Promise<PublicAlertsConfig> {
 
 export function usePublicAlertsConfig(): PublicAlertsConfig {
   const [config, setConfig] = useState<PublicAlertsConfig>(
-    cachedAlertsConfig || DEFAULT_ALERTS_CONFIG
+    () => hydrateAlertsFromBootstrap() || DEFAULT_ALERTS_CONFIG
   );
 
   useEffect(() => {
+    if (hydrateAlertsFromBootstrap()) return;
     let active = true;
     fetchPublicAlertsConfig().then((cfg) => {
       if (active) setConfig(cfg);

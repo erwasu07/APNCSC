@@ -20,8 +20,10 @@ import {
 } from './utils/whatsappFormatter';
 import { Share2, X, MessageCircle, Copy, Check } from 'lucide-react';
 
-// Route-Level & Component-Level Lazy Loading (Code Splitting)
-const PortalHomepage = lazy(() => import('./components/PortalHomepage'));
+import PortalHomepage from './components/PortalHomepage';
+import Footer from './components/Footer';
+
+// Route-Level & Component-Level Lazy Loading (Code Splitting for non-homepage routes & heavy tools)
 const SarkariDedicatedPageView = lazy(() => import('./components/SarkariDedicatedPageView'));
 const ServiceDedicatedPageView = lazy(() => import('./components/ServiceDedicatedPageView'));
 const ServiceClusterHubView = lazy(() => import('./components/ServiceClusterHubView'));
@@ -33,7 +35,6 @@ const FrequentlyAskedQuestions = lazy(() => import('./components/FrequentlyAsked
 const PushNotificationPrompt = lazy(() => import('./components/PushNotificationPrompt'));
 const NodeInformation = lazy(() => import('./components/NodeInformation'));
 const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
-const Footer = lazy(() => import('./components/Footer'));
 const PrivacyPolicyModal = lazy(() => import('./components/PrivacyPolicyModal'));
 const LegalPageView = lazy(() => import('./components/LegalPageView'));
 import { LEGAL_PAGE_CONFIG, type LegalPageType } from './config/legalPages';
@@ -75,8 +76,8 @@ import {
   ServiceClusterHubOverride,
 } from './utils/serviceMetadata';
 
-// Lightweight Skeleton Fallback for Section Containers (Prevents Layout Shift)
-function SectionSkeleton({ height = 'min-h-[360px]', title = 'Loading Desk...' }: { height?: string; title?: string }) {
+// Lightweight Skeleton Fallback for Section Containers (Prevents Footer CLS on Lazy Routes)
+function SectionSkeleton({ height = 'min-h-[85dvh]', title = 'Loading Desk...' }: { height?: string; title?: string }) {
   return (
     <div className={`w-full ${height} bg-[var(--bg-card)] border-b border-[var(--border-default)] px-3 py-5 flex flex-col justify-between animate-pulse font-sans`}>
       <div className="space-y-3">
@@ -103,7 +104,7 @@ function SectionSkeleton({ height = 'min-h-[360px]', title = 'Loading Desk...' }
 // Lightweight Full Page Skeleton (For dedicated service/job routes)
 function PageRouteSkeleton({ message = 'Loading Official Notification...' }: { message?: string }) {
   return (
-    <div className="w-full min-h-[420px] bg-[var(--bg-card)] border-b border-[var(--border-default)] px-3 py-5 animate-pulse space-y-5">
+    <div className="w-full min-h-[85dvh] bg-[var(--bg-card)] border-b border-[var(--border-default)] px-3 py-5 animate-pulse space-y-5">
       <div className="flex items-center gap-3 border-b border-[var(--border-default)] pb-4">
         <div className="w-10 h-10 rounded-xl bg-[var(--bg-subtle)]" />
         <div className="space-y-2">
@@ -190,8 +191,9 @@ export default function App() {
   });
   const [guidesLoaded, setGuidesLoaded] = useState<boolean>(() =>
     Boolean(
-      (Array.isArray(initialBootstrap?.guides) && initialBootstrap.guides.length > 0) ||
-        initialBootstrap?.guide
+      !initialBootstrap?.guidesIsCompact &&
+        ((Array.isArray(initialBootstrap?.guides) && initialBootstrap.guides.length > 0) ||
+          initialBootstrap?.guide)
     )
   );
   const [mergedServices, setMergedServices] = useState<ServiceItem[]>(() => {
@@ -204,7 +206,11 @@ export default function App() {
     return [];
   });
   const [servicesLoaded, setServicesLoaded] = useState<boolean>(() =>
-    Boolean(Array.isArray(initialBootstrap?.services) && initialBootstrap.services.length > 0)
+    Boolean(
+      !initialBootstrap?.servicesIsCompact &&
+        Array.isArray(initialBootstrap?.services) &&
+        initialBootstrap.services.length > 0
+    )
   );
   const [serviceRedirectMap, setServiceRedirectMap] = useState<Record<string, string>>({});
   const [clusterOverrides, setClusterOverrides] = useState<Record<string, ServiceClusterHubOverride>>({});
@@ -1813,33 +1819,29 @@ export default function App() {
             </div>
           )
         ) : (
-          /* MOBILE-FIRST CSC DOST HOMEPAGE */
-          <div className="animate-fade-in space-y-0 w-full">
-            <Suspense fallback={<SectionSkeleton height="min-h-[520px]" title="Loading CSC DOST Citizen Portal..." />}>
-              <PortalHomepage
-                onOpenJob={handleOpenJobPage}
-                onOpenService={handleOpenServicePage}
-                onApplyService={handleServiceSelect}
-                onOpenGuide={(guideId) => handleOpenSchemePage(guideId)}
-                onOpenTrack={() => handleOpenTrackPage()}
-                onOpenLegal={openLegalModal}
-                onNavigateRoute={(route) => navigateToPath(route)}
-                publishedGuides={publishedGuides}
-                services={mergedServices}
-              />
-            </Suspense>
+          /* MOBILE-FIRST CSC DOST HOMEPAGE (Eagerly rendered synchronously on first commit — zero Footer CLS) */
+          <div className="space-y-0 w-full">
+            <PortalHomepage
+              onOpenJob={handleOpenJobPage}
+              onOpenService={handleOpenServicePage}
+              onApplyService={handleServiceSelect}
+              onOpenGuide={(guideId) => handleOpenSchemePage(guideId)}
+              onOpenTrack={() => handleOpenTrackPage()}
+              onOpenLegal={openLegalModal}
+              onNavigateRoute={(route) => navigateToPath(route)}
+              publishedGuides={publishedGuides}
+              services={mergedServices}
+            />
           </div>
         )}
       </main>
 
-      {/* Global Page Footer (Below the Fold) */}
+      {/* Global Page Footer (Eagerly mounted below full main content — zero layout shift) */}
       {!isAdminView && (
-        <Suspense fallback={<div className="h-20 bg-[var(--bg-header-dark)] border-t border-white/10" />}>
-          <Footer 
-            cafeName={settings.cafeName} 
-            onOpenPrivacyPolicy={(tab) => openLegalModal(tab)}
-          />
-        </Suspense>
+        <Footer
+          cafeName={settings.cafeName}
+          onOpenPrivacyPolicy={(tab) => openLegalModal(tab)}
+        />
       )}
 
       {/* Privacy Policy & Terms Interactive Modal */}

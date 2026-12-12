@@ -1051,7 +1051,8 @@ export default function FormArticleView({
                 href={whatsappShareHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[44px] px-3 py-2.5 rounded-xl bg-[#16A34A] hover:bg-[#15803D] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 no-underline transition-colors"
+                aria-label="Share this update on WhatsApp"
+                className="min-h-[44px] px-3 py-2.5 rounded-xl bg-[#15803D] hover:bg-[#166534] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
               >
                 <span>WhatsApp</span>
               </a>
@@ -1059,7 +1060,8 @@ export default function FormArticleView({
                 href={facebookShareHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[44px] px-3 py-2.5 rounded-xl bg-[#1877F2] hover:bg-[#1464CC] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 no-underline transition-colors"
+                aria-label="Share this update on Facebook"
+                className="min-h-[44px] px-3 py-2.5 rounded-xl bg-[#1558B0] hover:bg-[#11468D] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
               >
                 <span>Facebook</span>
               </a>
@@ -1067,18 +1069,20 @@ export default function FormArticleView({
                 href={telegramShareHref}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="min-h-[44px] px-3 py-2.5 rounded-xl bg-[#0088CC] hover:bg-[#0070A8] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 no-underline transition-colors"
+                aria-label="Share this update on Telegram"
+                className="min-h-[44px] px-3 py-2.5 rounded-xl bg-[#006699] hover:bg-[#00527A] text-white font-bold text-xs sm:text-sm flex items-center justify-center gap-2 no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
               >
                 <span>Telegram</span>
               </a>
               <button
                 type="button"
                 onClick={handleCopyLink}
-                className="min-h-[44px] px-3 py-2.5 rounded-xl bg-white dark:bg-[#16213A] hover:bg-[#EEF2FF] dark:hover:bg-[#1E2C4A] text-[#101A36] dark:text-white border border-[#CBD5E1] dark:border-[#33466B] font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                aria-label="Copy article link"
+                className="min-h-[44px] px-3 py-2.5 rounded-xl bg-white dark:bg-[#16213A] hover:bg-[#EEF2FF] dark:hover:bg-[#1E2C4A] text-[#101A36] dark:text-white border border-[#CBD5E1] dark:border-[#33466B] font-bold text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
               >
                 {copiedLink ? (
                   <>
-                    <Check className="w-4 h-4 text-[#0F9D6B]" aria-hidden="true" />
+                    <Check className="w-4 h-4 text-[#047857] dark:text-[#6EE7B7]" aria-hidden="true" />
                     <span>Link Copied</span>
                   </>
                 ) : (

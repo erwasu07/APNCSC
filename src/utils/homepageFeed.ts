@@ -82,28 +82,37 @@ export function buildHomepageFeedData(
 ): HomepageFeedData {
   const deduped = getDeduplicatedSarkariPosts(allPosts);
 
-  const verifiedPosts = deduped.filter((item) => {
-    if (!isPublishedSarkariItem(item) || item.isCancelled) return false;
-    if (isOlderThan12Months(item)) return false;
-    const st = computeSarkariStatus(item, customNow);
-    return st.verificationStatus !== 'needs_verification';
-  });
+  const metaByItem = new Map<
+    SarkariItem,
+    { status: ReturnType<typeof computeSarkariStatus>; isJk: number; postTs: number }
+  >();
+
+  const verifiedPosts: SarkariItem[] = [];
+  for (const item of deduped) {
+    if (!isPublishedSarkariItem(item) || item.isCancelled) continue;
+    if (isOlderThan12Months(item)) continue;
+    const status = computeSarkariStatus(item, customNow);
+    if (status.verificationStatus === 'needs_verification') continue;
+    metaByItem.set(item, {
+      status,
+      isJk: isJkPriorityItem(item) ? 1 : 0,
+      postTs: parseHomepagePostTimestamp(item.postDate || item.documentDate),
+    });
+    verifiedPosts.push(item);
+  }
 
   const compareJkFirst = (a: SarkariItem, b: SarkariItem, prioritizeOpen: boolean) => {
-    const jkA = isJkPriorityItem(a) ? 1 : 0;
-    const jkB = isJkPriorityItem(b) ? 1 : 0;
-    if (jkA !== jkB) return jkB - jkA;
+    const mA = metaByItem.get(a)!;
+    const mB = metaByItem.get(b)!;
+    if (mA.isJk !== mB.isJk) return mB.isJk - mA.isJk;
 
-    const stA = computeSarkariStatus(a, customNow);
-    const stB = computeSarkariStatus(b, customNow);
-
-    if (prioritizeOpen && stA.canApplyOnline !== stB.canApplyOnline) {
-      return stA.canApplyOnline ? -1 : 1;
+    if (prioritizeOpen && mA.status.canApplyOnline !== mB.status.canApplyOnline) {
+      return mA.status.canApplyOnline ? -1 : 1;
     }
-    if (stA.isUrgentUnder7Days !== stB.isUrgentUnder7Days) {
-      return stA.isUrgentUnder7Days ? -1 : 1;
+    if (mA.status.isUrgentUnder7Days !== mB.status.isUrgentUnder7Days) {
+      return mA.status.isUrgentUnder7Days ? -1 : 1;
     }
-    return sortByNewestPostDate(a, b);
+    return mB.postTs - mA.postTs;
   };
 
   const jobs: SarkariItem[] = [];
@@ -113,7 +122,7 @@ export function buildHomepageFeedData(
   const admission: SarkariItem[] = [];
 
   for (const item of verifiedPosts) {
-    const st = computeSarkariStatus(item, customNow);
+    const st = metaByItem.get(item)!.status;
     if (st.stage === 'answer_key' || st.stage === 'objection_window') {
       answer_key.push(item);
     } else if (st.stage === 'result' || st.stage === 'grade_card') {

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from 'react';
 
 export type Language = 'en' | 'hi' | 'ur';
 
@@ -1112,15 +1112,18 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     [applyDocumentDirection]
   );
 
+  const contextValue = useMemo(
+    () => ({
+      language,
+      isRtl,
+      setLanguage,
+      t: DICTIONARIES[language],
+    }),
+    [language, isRtl, setLanguage]
+  );
+
   return (
-    <LanguageContext.Provider
-      value={{
-        language,
-        isRtl,
-        setLanguage,
-        t: DICTIONARIES[language],
-      }}
-    >
+    <LanguageContext.Provider value={contextValue}>
       {children}
     </LanguageContext.Provider>
   );

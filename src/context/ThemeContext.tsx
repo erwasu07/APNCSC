@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 
 export type ThemeMode = 'classic-navy' | 'tricolor' | 'emerald-csc' | 'dark-slate';
 
@@ -65,9 +65,9 @@ interface ThemeContextType {
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [currentTheme, setCurrentThemeState] = useState<ThemeMode>('tricolor');
+  const [, setCurrentThemeState] = useState<ThemeMode>('tricolor');
 
-  const setTheme = (newTheme: ThemeMode) => {
+  const setTheme = useCallback((_newTheme: ThemeMode) => {
     setCurrentThemeState('tricolor');
     if (typeof window !== 'undefined') {
       try {
@@ -75,7 +75,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       } catch {}
       applyThemeToDom('tricolor');
     }
-  };
+  }, []);
 
   useEffect(() => {
     const syncColorScheme = () => {
@@ -98,10 +98,14 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const activeThemeConfig = THEMES.find(t => t.id === 'tricolor') || THEMES[1];
+  const activeThemeConfig = useMemo(() => THEMES.find(t => t.id === 'tricolor') || THEMES[1], []);
+  const contextValue = useMemo(
+    () => ({ currentTheme: 'tricolor' as ThemeMode, setTheme, activeThemeConfig }),
+    [setTheme, activeThemeConfig]
+  );
 
   return (
-    <ThemeContext.Provider value={{ currentTheme: 'tricolor', setTheme, activeThemeConfig }}>
+    <ThemeContext.Provider value={contextValue}>
       {children}
     </ThemeContext.Provider>
   );

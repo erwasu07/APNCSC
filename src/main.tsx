@@ -38,13 +38,19 @@ function mountApp() {
   );
 }
 
-// Ensure non-blocking main CSS has applied before React replaces styled SSR HTML (zero FOUC)
+// Mount immediately (0ms delay) when main CSS is already cached/applied;
+// otherwise keep the inline-styled SSR HTML visible until the async stylesheet applies (zero FOUC & zero CLS).
 const pendingCssLink =
   typeof document !== 'undefined'
     ? (document.querySelector('link[data-csc-main-css="1"]') as HTMLLinkElement | null)
     : null;
 
-if (pendingCssLink && pendingCssLink.rel !== 'stylesheet') {
+const isMainCssReady =
+  !pendingCssLink || (pendingCssLink.rel === 'stylesheet' && Boolean(pendingCssLink.sheet));
+
+if (isMainCssReady) {
+  mountApp();
+} else {
   let mounted = false;
   const finishMount = () => {
     if (mounted) return;
@@ -54,9 +60,21 @@ if (pendingCssLink && pendingCssLink.rel !== 'stylesheet') {
     }
     mountApp();
   };
-  pendingCssLink.addEventListener('load', finishMount, { once: true });
+
+  const handleLoad = () => {
+    if (pendingCssLink.rel !== 'stylesheet') {
+      pendingCssLink.rel = 'stylesheet';
+    }
+    if (pendingCssLink.sheet) {
+      finishMount();
+    } else {
+      // Wait one animation frame for the browser to attach the newly activated stylesheet
+      requestAnimationFrame(finishMount);
+    }
+  };
+
+  pendingCssLink.addEventListener('load', handleLoad, { once: true });
   pendingCssLink.addEventListener('error', finishMount, { once: true });
-  window.setTimeout(finishMount, 1200);
-} else {
-  mountApp();
+  // Failure-only fallback if a flaky mobile network drops the stylesheet request
+  window.setTimeout(finishMount, 3500);
 }

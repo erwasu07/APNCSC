@@ -9,24 +9,21 @@ interface LiveTickerBarProps {
   onOpenPost: (item: SarkariItem) => void;
 }
 
-export default function LiveTickerBar({ posts, onOpenPost }: LiveTickerBarProps) {
+const LiveTickerBar = React.memo(function LiveTickerBar({ posts, onOpenPost }: LiveTickerBarProps) {
   const tickerItems = useMemo(() => {
     const deduped = getDeduplicatedSarkariPosts(posts);
-    return deduped
-      .filter((item) => {
-        if (!isPublishedSarkariItem(item) || item.isCancelled) return false;
-        const st = computeSarkariStatus(item);
-        return st.verificationStatus !== 'needs_verification';
-      })
-      .sort((a, b) => {
-        const stA = computeSarkariStatus(a);
-        const stB = computeSarkariStatus(b);
-        if (stA.isUrgentUnder7Days !== stB.isUrgentUnder7Days) {
-          return stA.isUrgentUnder7Days ? -1 : 1;
-        }
-        return sortByNewestPostDate(a, b);
-      })
-      .slice(0, 5);
+    const eligible: { item: SarkariItem; urgent: boolean }[] = [];
+    for (const item of deduped) {
+      if (!isPublishedSarkariItem(item) || item.isCancelled) continue;
+      const st = computeSarkariStatus(item);
+      if (st.verificationStatus === 'needs_verification') continue;
+      eligible.push({ item, urgent: st.isUrgentUnder7Days });
+    }
+    eligible.sort((a, b) => {
+      if (a.urgent !== b.urgent) return a.urgent ? -1 : 1;
+      return sortByNewestPostDate(a.item, b.item);
+    });
+    return eligible.slice(0, 5).map((entry) => entry.item);
   }, [posts]);
 
   if (tickerItems.length === 0) return null;
@@ -74,4 +71,6 @@ export default function LiveTickerBar({ posts, onOpenPost }: LiveTickerBarProps)
       </div>
     </div>
   );
-}
+});
+
+export default LiveTickerBar;

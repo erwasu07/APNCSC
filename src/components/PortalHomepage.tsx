@@ -105,7 +105,7 @@ function postMatchesQuery(item: SarkariItem, query: string): boolean {
   return matchesSearchTerm(hay, query);
 }
 
-export default function PortalHomepage({
+const PortalHomepage = React.memo(function PortalHomepage({
   onOpenJob,
   onOpenService,
   onOpenGuide,
@@ -206,6 +206,9 @@ export default function PortalHomepage({
     }
   };
 
+  const applySearchRef = useRef(applySearchAndJump);
+  applySearchRef.current = applySearchAndJump;
+
   useEffect(() => {
     const handleHeaderSearch = (e: Event) => {
       const custom = e as CustomEvent<{ query?: string; submit?: boolean }>;
@@ -213,13 +216,13 @@ export default function PortalHomepage({
         setSearchInput(custom.detail.query);
         setActiveFilterQuery(custom.detail.query.trim());
         if (custom.detail.submit) {
-          applySearchAndJump(custom.detail.query);
+          applySearchRef.current(custom.detail.query);
         }
       }
     };
     window.addEventListener('csc-header-search', handleHeaderSearch);
     return () => window.removeEventListener('csc-header-search', handleHeaderSearch);
-  });
+  }, []);
 
   // Closing soon notices (within 7 days, shared with SSR)
   const closingSoonChips = homepageFeed.closingSoonDeadlines;
@@ -1022,4 +1025,6 @@ export default function PortalHomepage({
       </div>
     </div>
   );
-}
+});
+
+export default PortalHomepage;

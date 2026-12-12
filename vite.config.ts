@@ -54,11 +54,12 @@ function buildExpressServerPlugin(buildVersion: string): Plugin {
         throw new Error(`[build-express-server] ${distIndexPath} is not a compiled Vite production HTML file`);
       }
 
-      // 1. Preload only critical above-the-fold Inter Latin WOFF2 weights (400 body + 700 bold hero)
+      // 1. Preload only the primary Inter Latin 400 WOFF2 weight to avoid competing with CSS/JS on Slow 4G
+      //    (weights 600/700 load self-hosted via CSS with metric-matched "Inter Fallback" preventing swap CLS)
       if (fs.existsSync(distAssetsDir)) {
         const assetFiles = fs.readdirSync(distAssetsDir);
         const criticalFonts = assetFiles.filter(
-          (f) => /^inter-latin-(400|700)-normal-[^.]+\.woff2$/i.test(f)
+          (f) => /^inter-latin-400-normal-[^.]+\.woff2$/i.test(f)
         );
         if (criticalFonts.length > 0) {
           const preloadTags = criticalFonts
