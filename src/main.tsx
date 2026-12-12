@@ -1,6 +1,9 @@
-import { StrictMode } from 'react';
+import { StrictMode, lazy, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Analytics } from '@vercel/analytics/react';
+import '@fontsource/inter/latin-400.css';
+import '@fontsource/inter/latin-500.css';
+import '@fontsource/inter/latin-600.css';
+import '@fontsource/inter/latin-700.css';
 import App from './App.tsx';
 import { ThemeProvider } from './context/ThemeContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -11,14 +14,23 @@ const shouldLoadVercelAnalytics =
   (window.location.hostname.endsWith('.vercel.app') ||
     import.meta.env.VITE_ENABLE_VERCEL_ANALYTICS === 'true');
 
+const LazyVercelAnalytics = shouldLoadVercelAnalytics
+  ? lazy(() =>
+      import('@vercel/analytics/react').then((mod) => ({ default: mod.Analytics }))
+    )
+  : null;
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <ErrorBoundary>
       <ThemeProvider>
         <App />
-        {shouldLoadVercelAnalytics ? <Analytics /> : null}
+        {LazyVercelAnalytics ? (
+          <Suspense fallback={null}>
+            <LazyVercelAnalytics />
+          </Suspense>
+        ) : null}
       </ThemeProvider>
     </ErrorBoundary>
   </StrictMode>,
 );
-

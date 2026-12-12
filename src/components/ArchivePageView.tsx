@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { Archive, ArrowLeft, Calendar, ExternalLink } from 'lucide-react';
-import { isPublishedSarkariItem, parseSarkariDateSortValue, type SarkariItem } from '../data/sarkariData';
+import { isPublishedSarkariItem, parseSarkariDateSortValue, type SarkariItem } from '../data/sarkariMeta';
 import { resolvePostOrg } from '../data/sarkariMigration';
 import { useSyncedSarkariPosts } from '../utils/postDataSync';
 import { isOlderThan12Months } from '../utils/postLifecycle';

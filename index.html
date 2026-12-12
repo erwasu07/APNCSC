@@ -13,13 +13,7 @@
       })();
     </script>
     
-    <!-- 1. Preload the Largest Contentful Paint (LCP) Image -->
-    <link rel="preload" as="image" href="/favicon.svg" fetchpriority="high" type="image/svg+xml" />
-    <link rel="preload" as="image" href="/favicon.png" fetchpriority="high" type="image/png" />
-
-    <!-- 2. Preconnect to Essential External Domains -->
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!-- 1. Preconnect to AdSense (Async Non-Blocking) -->
     <link rel="preconnect" href="https://pagead2.googlesyndication.com" crossorigin />
     <link rel="preconnect" href="https://googleads.g.doubleclick.net" crossorigin />
 
@@ -152,16 +146,7 @@
       }
     </style>
 
-    <!-- 4. Load Google Fonts Asynchronously (Inter + Noto Nastaliq Urdu + Noto Sans Devanagari) -->
-    <link 
-      rel="preload" 
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Nastaliq+Urdu:wght@400;600;700&family=Noto+Sans+Devanagari:wght@400;600;700&display=swap" 
-      as="style" 
-      onload="this.onload=null;this.rel='stylesheet'" 
-    />
-    <noscript>
-      <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Nastaliq+Urdu:wght@400;600;700&family=Noto+Sans+Devanagari:wght@400;600;700&display=swap" />
-    </noscript>
+    <!-- 4. Self-hosted Inter (Latin WOFF2) bundled via Vite; Hindi & Urdu fonts load on demand via LanguageContext -->
 
     <!-- Primary Meta Tags & Search Visibility -->
     <title>CSC DOST – Jobs, Admissions &amp; Citizen Services</title>

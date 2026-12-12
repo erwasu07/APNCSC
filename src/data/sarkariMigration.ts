@@ -5,7 +5,7 @@ import type {
   PostFeeInfo,
   TimelineStep,
   PostFaqItem,
-} from './sarkariData';
+} from './sarkariMeta';
 import {
   computeSarkariStatus,
   inferNoticeStage,

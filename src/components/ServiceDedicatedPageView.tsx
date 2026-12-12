@@ -15,7 +15,7 @@ import {
   Share2,
   UserCheck,
 } from 'lucide-react';
-import { ServiceItem, CATEGORY_LABELS, SERVICES_LIST } from '../servicesData';
+import { ServiceItem, CATEGORY_LABELS } from '../data/servicesMeta';
 import { buildServiceWhatsAppNotification } from '../utils/whatsappFormatter';
 import { useLanguage } from '../contexts/LanguageContext';
 import { deriveStoredServiceFacts, getClusterForServiceId } from '../utils/serviceMetadata';
@@ -41,7 +41,7 @@ interface ServiceDedicatedPageViewProps {
 
 export default function ServiceDedicatedPageView({
   service,
-  allServices = SERVICES_LIST,
+  allServices = [],
   onBack,
   onApplyService,
   onShare,

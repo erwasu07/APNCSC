@@ -15,7 +15,7 @@ import {
   ShieldCheck,
   Youtube,
 } from 'lucide-react';
-import type { FormArticleLinkItem, SarkariItem } from '../../data/sarkariData';
+import type { FormArticleLinkItem, SarkariItem } from '../../data/sarkariMeta';
 import { formatPostSeoDescription, formatPostSeoTitle, SITE_ORIGIN } from '../../utils/seoConfig';
 import { toIsoDate } from './postHelpers';
 
@@ -633,16 +633,44 @@ export default function FormArticleView({
             </div>
           </section>
 
-          {/* Featured Banner Image */}
+          {/* Featured Banner Image (True LCP Element: AVIF + Responsive WebP + Compressed JPG Fallback) */}
           <figure className="m-0 rounded-[14px] overflow-hidden border border-[#E3E8F2] dark:border-[#283757] bg-[#101A36] shadow-xs">
-            <img
-              src={featuredImageUrl}
-              alt={cfg.featuredImageAlt || item.title}
-              referrerPolicy="no-referrer"
-              loading="eager"
-              decoding="async"
-              className="w-full h-auto aspect-[16/9] object-cover block"
-            />
+            {featuredImageUrl === '/images/jk-cbdc-ration-banner-2026.jpg' ? (
+              <picture>
+                <source
+                  type="image/avif"
+                  srcSet="/images/jk-cbdc-ration-banner-2026.avif 1200w"
+                  sizes="(max-width: 640px) 100vw, (max-width: 1024px) 92vw, 912px"
+                />
+                <source
+                  type="image/webp"
+                  srcSet="/images/jk-cbdc-ration-banner-2026-480.webp 480w, /images/jk-cbdc-ration-banner-2026-800.webp 800w, /images/jk-cbdc-ration-banner-2026.webp 1200w"
+                  sizes="(max-width: 640px) 100vw, (max-width: 1024px) 92vw, 912px"
+                />
+                <img
+                  src="/images/jk-cbdc-ration-banner-2026.jpg"
+                  alt={cfg.featuredImageAlt || item.title}
+                  width={1200}
+                  height={670}
+                  fetchPriority="high"
+                  loading="eager"
+                  decoding="async"
+                  className="w-full h-auto aspect-[1200/670] object-cover block"
+                />
+              </picture>
+            ) : (
+              <img
+                src={featuredImageUrl}
+                alt={cfg.featuredImageAlt || item.title}
+                width={1200}
+                height={675}
+                referrerPolicy="no-referrer"
+                fetchPriority="high"
+                loading="eager"
+                decoding="async"
+                className="w-full h-auto aspect-[16/9] object-cover block"
+              />
+            )}
           </figure>
 
           {/* ================================================================ */}

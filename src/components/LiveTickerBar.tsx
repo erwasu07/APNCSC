@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { SarkariItem, isPublishedSarkariItem } from '../data/sarkariData';
+import { SarkariItem, isPublishedSarkariItem } from '../data/sarkariMeta';
 import { getDeduplicatedSarkariPosts } from '../data/sarkariMigration';
 import { computeSarkariStatus } from '../utils/sarkariStatus';
 import { sortByNewestPostDate } from '../utils/postDataSync';

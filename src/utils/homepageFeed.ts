@@ -10,7 +10,7 @@ import {
   isPublishedSarkariItem,
   isRecruitmentSarkariItem,
   type SarkariItem,
-} from '../data/sarkariData';
+} from '../data/sarkariMeta';
 import { getDeduplicatedSarkariPosts, resolvePostOrg } from '../data/sarkariMigration';
 import {
   computeSarkariStatus,

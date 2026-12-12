@@ -1,4 +1,4 @@
-import { isPublishedSarkariItem, type PostStructuredType, type SarkariItem } from '../../data/sarkariData';
+import { isPublishedSarkariItem, type PostStructuredType, type SarkariItem } from '../../data/sarkariMeta';
 import { KNOWN_DUPLICATE_MAP } from '../../data/sarkariMigration';
 import type { ComputedSarkariStatus } from '../../utils/sarkariStatus';
 import { formatLongDate } from './postBulletinHelpers';

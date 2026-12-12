@@ -1,5 +1,5 @@
-import type { PostComputedStatus, PostStructuredType, SarkariItem } from '../data/sarkariData';
-import { isIgnouItem } from '../data/sarkariData';
+import type { PostComputedStatus, PostStructuredType, SarkariItem } from '../data/sarkariMeta';
+import { isIgnouItem } from '../data/sarkariMeta';
 import { resolvePostOrg, resolvePostStructuredType } from '../data/sarkariMigration';
 import { computeSarkariStatus, type ComputedSarkariStatus } from './sarkariStatus';
 

@@ -62,6 +62,19 @@ export default defineConfig(() => {
       },
     },
     build: {
+      target: 'es2020',
+      cssCodeSplit: true,
+      modulePreload: {
+        polyfill: true,
+        resolveDependencies(_filename, deps) {
+          return deps.filter(
+            (dep) =>
+              !/(data-sarkari|data-services|data-guides|AdminDashboard|ToolsHub|CitizenToolsDesk|vendor-firebase|vendor-supabase|vendor-pdfjs|vendor-pdf-lib|vendor-jszip|PrivacyPolicyModal|LegalPageView)/i.test(
+                dep
+              )
+          );
+        },
+      },
       rollupOptions: {
         output: {
           manualChunks(id) {

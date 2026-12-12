@@ -1043,6 +1043,32 @@ const LanguageContext = createContext<LanguageContextValue>({
   t: EN_DICT,
 });
 
+const REGIONAL_FONT_URLS: Partial<Record<Language, { id: string; href: string }>> = {
+  hi: {
+    id: 'csc-font-hi',
+    href: 'https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;600;700&display=swap',
+  },
+  ur: {
+    id: 'csc-font-ur',
+    href: 'https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;600;700&display=swap',
+  },
+};
+
+function ensureRegionalFontLoaded(lang: Language): void {
+  const cfg = REGIONAL_FONT_URLS[lang];
+  if (!cfg || typeof document === 'undefined') return;
+  if (document.getElementById(cfg.id)) return;
+  try {
+    const link = document.createElement('link');
+    link.id = cfg.id;
+    link.rel = 'stylesheet';
+    link.href = cfg.href;
+    document.head.appendChild(link);
+  } catch {
+    // Ignore restricted DOM environments
+  }
+}
+
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const [language, setLanguageState] = useState<Language>(() => {
     try {
@@ -1063,6 +1089,7 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
       const htmlEl = document.documentElement;
       htmlEl.lang = lang;
       htmlEl.dir = lang === 'ur' ? 'rtl' : 'ltr';
+      ensureRegionalFontLoaded(lang);
     } catch {
       // Ignore SSR or restricted DOM environments
     }

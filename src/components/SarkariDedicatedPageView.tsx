@@ -2,9 +2,8 @@ import React, { useEffect, useMemo } from 'react';
 import {
   isIgnouItem,
   isRecruitmentSarkariItem,
-  SARKARI_DATA,
   type SarkariItem,
-} from '../data/sarkariData';
+} from '../data/sarkariMeta';
 import { resolvePostOrg } from '../data/sarkariMigration';
 import { computeSarkariStatus } from '../utils/sarkariStatus';
 import { useLanguage } from '../contexts/LanguageContext';
@@ -60,9 +59,6 @@ interface SarkariDedicatedPageViewProps {
   onNavigateRoute?: (path: string) => void;
 }
 
-const PB_FONT_LINK_ID = 'pb-google-fonts';
-const PB_FONT_HREF =
-  'https://fonts.googleapis.com/css2?family=Libre+Baskerville:wght@400;700&family=Libre+Franklin:wght@400;500;600;700&display=swap';
 
 const SSC_TIMETABLE_ROWS = [
   {
@@ -223,26 +219,9 @@ function SarkariBulletinPageView({
     [item, effectiveType, statusInfo, orgName, portalUrl]
   );
   const relatedNotices = useMemo(
-    () => getRelatedNoticesForPost(item, allPosts && allPosts.length > 0 ? allPosts : SARKARI_DATA, 4),
+    () => getRelatedNoticesForPost(item, allPosts || [], 4),
     [item, allPosts]
   );
-
-  // Load Google Fonts (Libre Baskerville + Libre Franklin) ONLY while post route is active
-  useEffect(() => {
-    let fontLink = document.getElementById(PB_FONT_LINK_ID) as HTMLLinkElement | null;
-    if (!fontLink) {
-      fontLink = document.createElement('link');
-      fontLink.id = PB_FONT_LINK_ID;
-      fontLink.rel = 'stylesheet';
-      fontLink.href = PB_FONT_HREF;
-      document.head.appendChild(fontLink);
-    }
-    return () => {
-      try {
-        document.getElementById(PB_FONT_LINK_ID)?.remove();
-      } catch {}
-    };
-  }, []);
 
   // Document title & Schema.org JSON-LD (Always Article + BreadcrumbList; JobPosting conditionally + FAQPage)
   useEffect(() => {

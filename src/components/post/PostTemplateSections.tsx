@@ -19,7 +19,7 @@ import type {
   PostStructuredType,
   SarkariItem,
   TimelineStep,
-} from '../../data/sarkariData';
+} from '../../data/sarkariMeta';
 import type { ComputedSarkariStatus } from '../../utils/sarkariStatus';
 import {
   hasRealDataValue,

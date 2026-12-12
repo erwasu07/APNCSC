@@ -3,8 +3,8 @@ import type {
   PostStructuredType,
   SarkariItem,
   TimelineStep,
-} from '../../data/sarkariData';
-import { SARKARI_CATEGORIES, isIgnouItem } from '../../data/sarkariData';
+} from '../../data/sarkariMeta';
+import { SARKARI_CATEGORIES, isIgnouItem } from '../../data/sarkariMeta';
 import {
   resolvePostOrg,
   resolvePostSection,

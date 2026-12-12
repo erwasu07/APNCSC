@@ -5,7 +5,7 @@ import {
   isEducationSarkariItem,
   isIgnouItem,
   isRecruitmentSarkariItem,
-} from '../../data/sarkariData';
+} from '../../data/sarkariMeta';
 import { getDeduplicatedSarkariPosts, resolvePostOrg } from '../../data/sarkariMigration';
 import {
   computeSarkariStatus,

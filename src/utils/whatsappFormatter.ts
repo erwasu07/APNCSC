@@ -1,5 +1,5 @@
-import { SarkariItem, SARKARI_CATEGORIES } from '../data/sarkariData';
-import { ServiceItem, CATEGORY_LABELS } from '../servicesData';
+import { SarkariItem, SARKARI_CATEGORIES } from '../data/sarkariMeta';
+import { ServiceItem, CATEGORY_LABELS } from '../data/servicesMeta';
 
 export type WhatsAppNotificationCategory =
   | 'job'

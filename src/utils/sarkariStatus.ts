@@ -4,7 +4,7 @@ import type {
   VerificationStatus,
   ApplicationStatus,
   PostComputedStatus,
-} from '../data/sarkariData';
+} from '../data/sarkariMeta';
 
 export interface ComputedSarkariStatus {
   applicationStatus: ApplicationStatus;

@@ -15,11 +15,17 @@ declare global {
 export function AdSlot({ slotId = 'auto', className = '' }: AdSlotProps) {
   const { t } = useLanguage();
   const pushedRef = useRef(false);
+  const insRef = useRef<HTMLModElement | null>(null);
 
   useEffect(() => {
     if (pushedRef.current) return;
+    if (insRef.current?.getAttribute('data-adsbygoogle-status')) {
+      pushedRef.current = true;
+      return;
+    }
     try {
-      if (typeof window !== 'undefined' && Array.isArray(window.adsbygoogle)) {
+      if (typeof window !== 'undefined') {
+        window.adsbygoogle = window.adsbygoogle || [];
         window.adsbygoogle.push({});
         pushedRef.current = true;
       }
@@ -37,6 +43,7 @@ export function AdSlot({ slotId = 'auto', className = '' }: AdSlotProps) {
         {t.adLabel}
       </span>
       <ins
+        ref={insRef}
         className="adsbygoogle block w-full overflow-hidden"
         style={{ display: 'block', height: '72px' }}
         data-ad-client="ca-pub-3600904217061779"

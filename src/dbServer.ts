@@ -122,6 +122,87 @@ const DEFAULT_DB: DatabaseSchema = {
 };
 
 let memoryDb: DatabaseSchema | null = null;
+let lastLoadedMtimeMs = 0;
+let lastStatCheckedAt = 0;
+let dbRevision = 0;
+const dbMutationListeners = new Set<() => void>();
+
+export function getDbRevision(): number {
+  return dbRevision;
+}
+
+export function onDbMutated(listener: () => void): () => void {
+  dbMutationListeners.add(listener);
+  return () => {
+    dbMutationListeners.delete(listener);
+  };
+}
+
+function notifyDbMutated(): void {
+  dbRevision += 1;
+  for (const listener of dbMutationListeners) {
+    try {
+      listener();
+    } catch {
+      // Never let a cache listener break DB writes
+    }
+  }
+}
+
+function normalizeLoadedDb(parsed: any): DatabaseSchema {
+  if (!parsed.appointments) parsed.appointments = [];
+  if (!parsed.deletedAppointmentIds) parsed.deletedAppointmentIds = [];
+  if (!parsed.contactRequests) parsed.contactRequests = [];
+  if (!parsed.announcements) parsed.announcements = [];
+  if (!parsed.gallery) parsed.gallery = [];
+  if (!parsed.customPosts) parsed.customPosts = [];
+  if (!parsed.postThumbnails) parsed.postThumbnails = {};
+  if (!parsed.pushSubscriptions) parsed.pushSubscriptions = [];
+  if (!parsed.pushNotifications) parsed.pushNotifications = [];
+  if (!parsed.pushSettings) parsed.pushSettings = { autoPublishPush: true, welcomePushEnabled: true };
+  if (!parsed.paymentTransactions) parsed.paymentTransactions = [];
+  if (!Array.isArray(parsed.monitorSources)) parsed.monitorSources = [];
+  if (!Array.isArray(parsed.reviewQueue)) parsed.reviewQueue = [];
+  if (!Array.isArray(parsed.monitorRuns)) parsed.monitorRuns = [];
+  if (!parsed.whatsappAlertSettings) parsed.whatsappAlertSettings = { ...DEFAULT_WHATSAPP_ALERT_SETTINGS };
+  if (!parsed.whatsappAlertState) parsed.whatsappAlertState = { ...DEFAULT_WHATSAPP_ALERT_STATE };
+  if (!Array.isArray(parsed.whatsappAlertLogs)) parsed.whatsappAlertLogs = [];
+  if (!parsed.guideStates || typeof parsed.guideStates !== 'object') parsed.guideStates = {};
+  if (!Array.isArray(parsed.guideVerificationLogs)) parsed.guideVerificationLogs = [];
+  if (!parsed.postHealthOverrides || typeof parsed.postHealthOverrides !== 'object') parsed.postHealthOverrides = {};
+  if (!parsed.serviceHealthOverrides || typeof parsed.serviceHealthOverrides !== 'object') parsed.serviceHealthOverrides = {};
+  if (!parsed.serviceClusterOverrides || typeof parsed.serviceClusterOverrides !== 'object') parsed.serviceClusterOverrides = {};
+  if (!parsed.serviceStats || typeof parsed.serviceStats !== 'object') parsed.serviceStats = {};
+  if (!parsed.approvedServiceMerges || typeof parsed.approvedServiceMerges !== 'object') parsed.approvedServiceMerges = {};
+  if (!Array.isArray(parsed.contentHealthLogs)) parsed.contentHealthLogs = [];
+  if (!parsed.formArticleOverrides || typeof parsed.formArticleOverrides !== 'object') parsed.formArticleOverrides = {};
+  if (!parsed.formDownloadStats || typeof parsed.formDownloadStats !== 'object') parsed.formDownloadStats = {};
+
+  // Normalize legacy placeholder settings email on disk to urnxtfd@gmail.com
+  const curEmail = String(parsed.settings?.email || '').trim().toLowerCase();
+  if (
+    !curEmail ||
+    curEmail === 'www.khanday09@gmail.com' ||
+    curEmail === 'support@cscdost.com' ||
+    curEmail === 'wasimkhanday@gmail.com' ||
+    curEmail === 'cscdost.support@gmail.com'
+  ) {
+    parsed.settings = { ...(parsed.settings || DEFAULT_DB.settings), email: 'urnxtfd@gmail.com' };
+  }
+
+  // Permanently filter any appointments matching deletedAppointmentIds
+  if (Array.isArray(parsed.deletedAppointmentIds) && parsed.deletedAppointmentIds.length > 0) {
+    const delSet = new Set(parsed.deletedAppointmentIds.map((s: string) => String(s).trim().toLowerCase()));
+    parsed.appointments = parsed.appointments.filter((a: any) => {
+      const aId = String(a.id || '').trim().toLowerCase();
+      const aAppId = String(a.appId || '').trim().toLowerCase();
+      const aSupaId = String(a.supabaseId || '').trim().toLowerCase();
+      return !delSet.has(aId) && !delSet.has(aAppId) && (!aSupaId || !delSet.has(aSupaId));
+    });
+  }
+
+  return parsed as DatabaseSchema;
+}
 
 // Ensure the directory and file exist safely
 function initDb() {
@@ -134,6 +215,10 @@ function initDb() {
     if (!fs.existsSync(DB_PATH)) {
       fs.writeFileSync(DB_PATH, JSON.stringify(DEFAULT_DB, null, 2), 'utf-8');
       memoryDb = JSON.parse(JSON.stringify(DEFAULT_DB));
+      try {
+        lastLoadedMtimeMs = fs.statSync(DB_PATH).mtimeMs;
+        lastStatCheckedAt = Date.now();
+      } catch {}
     }
   } catch (err) {
     console.warn('initDb filesystem warning (falling back to memory):', err);
@@ -145,62 +230,23 @@ function initDb() {
 
 export function getDb(): DatabaseSchema {
   initDb();
+  const now = Date.now();
+  // Fast path: return cached in-memory DB without hitting disk on every call
+  if (memoryDb && now - lastStatCheckedAt < 2000) {
+    return memoryDb;
+  }
+
   try {
+    lastStatCheckedAt = now;
     if (fs.existsSync(DB_PATH)) {
+      const stat = fs.statSync(DB_PATH);
+      if (memoryDb && stat.mtimeMs === lastLoadedMtimeMs) {
+        return memoryDb;
+      }
       const content = fs.readFileSync(DB_PATH, 'utf-8');
-      const parsed = JSON.parse(content);
-      if (!parsed.appointments) parsed.appointments = [];
-      if (!parsed.deletedAppointmentIds) parsed.deletedAppointmentIds = [];
-      if (!parsed.contactRequests) parsed.contactRequests = [];
-      if (!parsed.announcements) parsed.announcements = [];
-      if (!parsed.gallery) parsed.gallery = [];
-      if (!parsed.customPosts) parsed.customPosts = [];
-      if (!parsed.postThumbnails) parsed.postThumbnails = {};
-      if (!parsed.pushSubscriptions) parsed.pushSubscriptions = [];
-      if (!parsed.pushNotifications) parsed.pushNotifications = [];
-      if (!parsed.pushSettings) parsed.pushSettings = { autoPublishPush: true, welcomePushEnabled: true };
-      if (!parsed.paymentTransactions) parsed.paymentTransactions = [];
-      if (!Array.isArray(parsed.monitorSources)) parsed.monitorSources = [];
-      if (!Array.isArray(parsed.reviewQueue)) parsed.reviewQueue = [];
-      if (!Array.isArray(parsed.monitorRuns)) parsed.monitorRuns = [];
-      if (!parsed.whatsappAlertSettings) parsed.whatsappAlertSettings = { ...DEFAULT_WHATSAPP_ALERT_SETTINGS };
-      if (!parsed.whatsappAlertState) parsed.whatsappAlertState = { ...DEFAULT_WHATSAPP_ALERT_STATE };
-      if (!Array.isArray(parsed.whatsappAlertLogs)) parsed.whatsappAlertLogs = [];
-      if (!parsed.guideStates || typeof parsed.guideStates !== 'object') parsed.guideStates = {};
-      if (!Array.isArray(parsed.guideVerificationLogs)) parsed.guideVerificationLogs = [];
-      if (!parsed.postHealthOverrides || typeof parsed.postHealthOverrides !== 'object') parsed.postHealthOverrides = {};
-      if (!parsed.serviceHealthOverrides || typeof parsed.serviceHealthOverrides !== 'object') parsed.serviceHealthOverrides = {};
-      if (!parsed.serviceClusterOverrides || typeof parsed.serviceClusterOverrides !== 'object') parsed.serviceClusterOverrides = {};
-      if (!parsed.serviceStats || typeof parsed.serviceStats !== 'object') parsed.serviceStats = {};
-      if (!parsed.approvedServiceMerges || typeof parsed.approvedServiceMerges !== 'object') parsed.approvedServiceMerges = {};
-      if (!Array.isArray(parsed.contentHealthLogs)) parsed.contentHealthLogs = [];
-      if (!parsed.formArticleOverrides || typeof parsed.formArticleOverrides !== 'object') parsed.formArticleOverrides = {};
-      if (!parsed.formDownloadStats || typeof parsed.formDownloadStats !== 'object') parsed.formDownloadStats = {};
-
-      // Normalize legacy placeholder settings email on disk to urnxtfd@gmail.com
-      const curEmail = String(parsed.settings?.email || '').trim().toLowerCase();
-      if (
-        !curEmail ||
-        curEmail === 'www.khanday09@gmail.com' ||
-        curEmail === 'support@cscdost.com' ||
-        curEmail === 'wasimkhanday@gmail.com' ||
-        curEmail === 'cscdost.support@gmail.com'
-      ) {
-        parsed.settings = { ...(parsed.settings || DEFAULT_DB.settings), email: 'urnxtfd@gmail.com' };
-      }
-
-      // Permanently filter any appointments matching deletedAppointmentIds
-      if (Array.isArray(parsed.deletedAppointmentIds) && parsed.deletedAppointmentIds.length > 0) {
-        const delSet = new Set(parsed.deletedAppointmentIds.map((s: string) => String(s).trim().toLowerCase()));
-        parsed.appointments = parsed.appointments.filter((a: any) => {
-          const aId = String(a.id || '').trim().toLowerCase();
-          const aAppId = String(a.appId || '').trim().toLowerCase();
-          const aSupaId = String(a.supabaseId || '').trim().toLowerCase();
-          return !delSet.has(aId) && !delSet.has(aAppId) && (!aSupaId || !delSet.has(aSupaId));
-        });
-      }
-
+      const parsed = normalizeLoadedDb(JSON.parse(content));
       memoryDb = parsed;
+      lastLoadedMtimeMs = stat.mtimeMs;
       return parsed;
     }
   } catch (error) {
@@ -212,15 +258,48 @@ export function getDb(): DatabaseSchema {
   return memoryDb;
 }
 
-export function saveDb(data: DatabaseSchema): void {
-  memoryDb = data;
+let deferredMetricsFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function writeDbToDiskSilent(data: DatabaseSchema): void {
   try {
     initDb();
     const tempPath = `${DB_PATH}.tmp`;
     fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf-8');
     fs.renameSync(tempPath, DB_PATH);
+    try {
+      lastLoadedMtimeMs = fs.statSync(DB_PATH).mtimeMs;
+      lastStatCheckedAt = Date.now();
+    } catch {}
   } catch (err) {
     console.warn('Disk save warning (state safely saved in memory):', err);
+  }
+}
+
+export function saveDb(data: DatabaseSchema): void {
+  memoryDb = data;
+  if (deferredMetricsFlushTimer) {
+    clearTimeout(deferredMetricsFlushTimer);
+    deferredMetricsFlushTimer = null;
+  }
+  writeDbToDiskSilent(data);
+  notifyDbMutated();
+}
+
+/**
+ * Debounced write for high-frequency counters (views, service clicks, download clicks)
+ * so traffic spikes never trigger synchronous disk writes or flush public SSR caches.
+ */
+function saveDbMetricsDeferred(data: DatabaseSchema): void {
+  memoryDb = data;
+  if (deferredMetricsFlushTimer) return;
+  deferredMetricsFlushTimer = setTimeout(() => {
+    deferredMetricsFlushTimer = null;
+    if (memoryDb) {
+      writeDbToDiskSilent(memoryDb);
+    }
+  }, 15000);
+  if (typeof (deferredMetricsFlushTimer as any).unref === 'function') {
+    (deferredMetricsFlushTimer as any).unref();
   }
 }
 
@@ -532,7 +611,7 @@ export function deleteGalleryItem(id: string): boolean {
 export function incrementViews(): number {
   const db = getDb();
   db.views = (db.views || 0) + 1;
-  saveDb(db);
+  saveDbMetricsDeferred(db);
   return db.views;
 }
 
@@ -1928,7 +2007,7 @@ export function recordServiceDemandEvent(
   };
   if (cleanId) {
     db.serviceStats[cleanId] = next;
-    saveDb(db);
+    saveDbMetricsDeferred(db);
   }
   return next;
 }
@@ -1990,7 +2069,7 @@ export function incrementFormDownloadClick(slug: string): FormDownloadStatsRecor
   };
   if (cleanSlug) {
     db.formDownloadStats[cleanSlug] = next;
-    saveDb(db);
+    saveDbMetricsDeferred(db);
   }
   return next;
 }

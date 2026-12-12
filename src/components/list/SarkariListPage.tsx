@@ -22,7 +22,7 @@ import {
   isIgnouItem,
   isEducationSarkariItem,
   isRecruitmentSarkariItem,
-} from '../../data/sarkariData';
+} from '../../data/sarkariMeta';
 import { getDeduplicatedSarkariPosts, resolvePostOrg } from '../../data/sarkariMigration';
 import { computeSarkariStatus, parseDateToKolkataMs, type ComputedSarkariStatus } from '../../utils/sarkariStatus';
 import { getPostListThumbnailUrl } from '../../utils/postThumbnailMeta';

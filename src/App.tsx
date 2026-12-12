@@ -4,9 +4,16 @@ import Navbar from './components/Navbar';
 import MobileBottomNav, { BottomNavTab } from './components/MobileBottomNav';
 import type { PolicyTab } from './components/PrivacyPolicyModal';
 import { WebsiteSettings, Announcement, GalleryItem } from './types';
-import { SARKARI_DATA, SarkariItem, isPublishedSarkariItem } from './data/sarkariData';
-import { SERVICES_LIST, ServiceItem } from './servicesData';
-import { useSyncedSarkariPosts } from './utils/postDataSync';
+import { SarkariItem, isPublishedSarkariItem } from './data/sarkariMeta';
+import { ServiceItem } from './data/servicesMeta';
+import { getInitialBootstrapData } from './utils/bootstrapData';
+import {
+  useSyncedSarkariPosts,
+  fetchSinglePost,
+  fetchHomepageFeed,
+  getCachedFullPost,
+  getCachedRelatedPosts,
+} from './utils/postDataSync';
 import {
   buildWhatsAppNotification,
   buildServiceWhatsAppNotification,
@@ -135,31 +142,70 @@ const FALLBACK_SETTINGS: WebsiteSettings = {
 };
 
 export default function App() {
+  const initialBootstrap = getInitialBootstrapData();
   const [isAdminView, setIsAdminView] = useState<boolean>(false);
 
-  const syncedPosts = useSyncedSarkariPosts(true);
+  const syncedPosts = useSyncedSarkariPosts(true, { mode: 'bootstrap-only' });
   const [selectedService, setSelectedService] = useState('');
-  const [activeJobPost, setActiveJobPost] = useState<SarkariItem | null>(null);
-  const [activeServicePost, setActiveServicePost] = useState<ServiceItem | null>(null);
+  const [activeJobPost, setActiveJobPost] = useState<SarkariItem | null>(() =>
+    initialBootstrap?.route === 'post' && initialBootstrap.post ? initialBootstrap.post : null
+  );
+  const [activeJobRelatedPosts, setActiveJobRelatedPosts] = useState<SarkariItem[]>(() =>
+    initialBootstrap?.route === 'post' && Array.isArray(initialBootstrap.relatedPosts)
+      ? initialBootstrap.relatedPosts
+      : []
+  );
+  const [loadingPostSlug, setLoadingPostSlug] = useState<string | null>(null);
+  const [activeServicePost, setActiveServicePost] = useState<ServiceItem | null>(() =>
+    initialBootstrap?.route === 'service' && initialBootstrap.service ? initialBootstrap.service : null
+  );
   const [isApplyView, setIsApplyView] = useState<boolean>(false);
   const [applyInitialService, setApplyInitialService] = useState<string>('');
   const [isTrackView, setIsTrackView] = useState<boolean>(false);
   const [trackInitialToken, setTrackInitialToken] = useState<string>('');
   const [isToolsView, setIsToolsView] = useState<boolean>(false);
   const [activeToolId, setActiveToolId] = useState<string | null>(null);
-  const [categoryView, setCategoryView] = useState<'jobs' | 'education' | 'schemes' | 'services' | 'calculators' | 'deadlines' | null>(null);
+  const [categoryView, setCategoryView] = useState<'jobs' | 'education' | 'schemes' | 'services' | 'calculators' | 'deadlines' | null>(() =>
+    initialBootstrap?.route === 'scheme' && initialBootstrap.guide ? 'schemes' : null
+  );
   const [routeSearch, setRouteSearch] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.search : ''
   );
   const [educationSubRoute, setEducationSubRoute] = useState<'all' | 'ignou'>('all');
-  const [activeSchemeId, setActiveSchemeId] = useState<string | null>(null);
+  const [activeSchemeId, setActiveSchemeId] = useState<string | null>(() =>
+    initialBootstrap?.route === 'scheme' && initialBootstrap.guide ? initialBootstrap.guide.id : null
+  );
   const [isNotFoundView, setIsNotFoundView] = useState<boolean>(false);
   const [isArchiveView, setIsArchiveView] = useState<boolean>(false);
   const [isStaffRoute, setIsStaffRoute] = useState<boolean>(false);
   const [isDevThumbnailsView, setIsDevThumbnailsView] = useState<boolean>(false);
-  const [publishedGuides, setPublishedGuides] = useState<GuideArticle[]>([]);
-  const [guidesLoaded, setGuidesLoaded] = useState<boolean>(false);
-  const [mergedServices, setMergedServices] = useState<ServiceItem[]>(SERVICES_LIST);
+  const [publishedGuides, setPublishedGuides] = useState<GuideArticle[]>(() => {
+    if (Array.isArray(initialBootstrap?.guides) && initialBootstrap.guides.length > 0) {
+      return initialBootstrap.guides;
+    }
+    if (initialBootstrap?.guide) {
+      return [initialBootstrap.guide];
+    }
+    return [];
+  });
+  const [guidesLoaded, setGuidesLoaded] = useState<boolean>(() =>
+    Boolean(
+      (Array.isArray(initialBootstrap?.guides) && initialBootstrap.guides.length > 0) ||
+        initialBootstrap?.guide
+    )
+  );
+  const [mergedServices, setMergedServices] = useState<ServiceItem[]>(() => {
+    if (Array.isArray(initialBootstrap?.services) && initialBootstrap.services.length > 0) {
+      return initialBootstrap.services;
+    }
+    if (initialBootstrap?.service) {
+      return [initialBootstrap.service];
+    }
+    return [];
+  });
+  const [servicesLoaded, setServicesLoaded] = useState<boolean>(() =>
+    Boolean(Array.isArray(initialBootstrap?.services) && initialBootstrap.services.length > 0)
+  );
   const [serviceRedirectMap, setServiceRedirectMap] = useState<Record<string, string>>({});
   const [clusterOverrides, setClusterOverrides] = useState<Record<string, ServiceClusterHubOverride>>({});
   const [clusterReadiness, setClusterReadiness] = useState<Record<string, boolean>>({});
@@ -174,6 +220,61 @@ export default function App() {
   const [isNotificationCenterOpen, setIsNotificationCenterOpen] = useState(false);
   const [isPreferencesModalOpen, setIsPreferencesModalOpen] = useState(false);
   const [unreadNotificationCount, setUnreadNotificationCount] = useState<number>(0);
+
+  const guidesFetchRef = React.useRef<boolean>(false);
+  const servicesFetchRef = React.useRef<boolean>(false);
+
+  const ensureGuidesLoaded = React.useCallback(() => {
+    if (guidesLoaded || guidesFetchRef.current) return;
+    guidesFetchRef.current = true;
+    fetch('/api/guides')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.success && Array.isArray(data.guides)) {
+          setPublishedGuides(data.guides);
+          setGuidesLoaded(true);
+          return;
+        }
+        return import('./data/guidesData').then((m) => {
+          setPublishedGuides(m.PUBLISHED_GUIDE_ARTICLES);
+          setGuidesLoaded(true);
+        });
+      })
+      .catch(() => {
+        import('./data/guidesData')
+          .then((m) => setPublishedGuides(m.PUBLISHED_GUIDE_ARTICLES))
+          .catch(() => {})
+          .finally(() => setGuidesLoaded(true));
+      });
+  }, [guidesLoaded]);
+
+  const ensureServicesLoaded = React.useCallback(() => {
+    if (servicesLoaded || servicesFetchRef.current) return;
+    servicesFetchRef.current = true;
+    fetch('/api/services')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data?.success && Array.isArray(data.services)) {
+          setMergedServices(data.services);
+        }
+        if (data?.redirectMap && typeof data.redirectMap === 'object') {
+          setServiceRedirectMap(data.redirectMap);
+        }
+        if (data?.clusterOverrides && typeof data.clusterOverrides === 'object') {
+          setClusterOverrides(data.clusterOverrides);
+        }
+        if (data?.clusterReadiness && typeof data.clusterReadiness === 'object') {
+          setClusterReadiness(data.clusterReadiness);
+        }
+        setServicesLoaded(true);
+      })
+      .catch(() => {
+        import('./servicesData')
+          .then((m) => setMergedServices(m.SERVICES_LIST))
+          .catch(() => {})
+          .finally(() => setServicesLoaded(true));
+      });
+  }, [servicesLoaded]);
 
   const refreshUnreadCount = async () => {
     try {
@@ -191,7 +292,6 @@ export default function App() {
   };
 
   useEffect(() => {
-    refreshUnreadCount();
     const handleOpenPrefs = () => setIsPreferencesModalOpen(true);
     window.addEventListener('open-push-preferences', handleOpenPrefs);
     return () => window.removeEventListener('open-push-preferences', handleOpenPrefs);
@@ -214,11 +314,15 @@ export default function App() {
     setIsPrivacyModalOpen(true);
   };
   
-  const [settings, setSettings] = useState<WebsiteSettings>(FALLBACK_SETTINGS);
-  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
+  const [settings, setSettings] = useState<WebsiteSettings>(
+    () => initialBootstrap?.settings || FALLBACK_SETTINGS
+  );
+  const [announcements, setAnnouncements] = useState<Announcement[]>(
+    () => initialBootstrap?.announcements || []
+  );
   const [gallery, setGallery] = useState<GalleryItem[]>([]);
 
-  // Sync public parameters on mount and load settings
+  // Sync public parameters on mount only if not already provided via SSR bootstrap
   const fetchPublicData = async () => {
     try {
       const res = await fetch('/api/public-data');
@@ -229,51 +333,29 @@ export default function App() {
         if (data.announcements) setAnnouncements(data.announcements);
         if (data.gallery) setGallery(data.gallery);
       }
-    } catch (err) {
-      console.warn('Backend server connection not established yet. Utilizing fallback mock settings.');
+    } catch {
+      // Fallback settings already active
     }
   };
 
-  // Fetch initial public data and log view once on mount
+  // Defer non-critical background pings so initial paint & hydration stay unblocked on mobile 4G
   useEffect(() => {
-    fetchPublicData();
-    fetch('/api/tracker/view', { method: 'POST' }).catch(() => {});
-    fetch('/api/guides')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.success && Array.isArray(data.guides)) {
-          setPublishedGuides(data.guides);
-          setGuidesLoaded(true);
-          return;
-        }
-        return import('./data/guidesData').then((m) => {
-          setPublishedGuides(m.PUBLISHED_GUIDE_ARTICLES);
-          setGuidesLoaded(true);
-        });
-      })
-      .catch(() => {
-        import('./data/guidesData')
-          .then((m) => setPublishedGuides(m.PUBLISHED_GUIDE_ARTICLES))
-          .catch(() => {})
-          .finally(() => setGuidesLoaded(true));
-      });
-    fetch('/api/services')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.success && Array.isArray(data.services)) {
-          setMergedServices(data.services);
-        }
-        if (data?.redirectMap && typeof data.redirectMap === 'object') {
-          setServiceRedirectMap(data.redirectMap);
-        }
-        if (data?.clusterOverrides && typeof data.clusterOverrides === 'object') {
-          setClusterOverrides(data.clusterOverrides);
-        }
-        if (data?.clusterReadiness && typeof data.clusterReadiness === 'object') {
-          setClusterReadiness(data.clusterReadiness);
-        }
-      })
-      .catch(() => {});
+    if (!initialBootstrap?.settings) {
+      fetchPublicData();
+    }
+    const scheduleIdle = (cb: () => void) => {
+      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+        const id = (window as any).requestIdleCallback(cb, { timeout: 2500 });
+        return () => (window as any).cancelIdleCallback?.(id);
+      }
+      const timer = globalThis.setTimeout(cb, 1500);
+      return () => globalThis.clearTimeout(timer);
+    };
+    const cancelIdle = scheduleIdle(() => {
+      fetch('/api/tracker/view', { method: 'POST' }).catch(() => {});
+      refreshUnreadCount();
+    });
+    return cancelIdle;
   }, []);
 
   useEffect(() => {
@@ -572,12 +654,14 @@ export default function App() {
       // 6b. Check Consolidated Service Cluster Hub route (/services/cluster/:clusterId)
       const pathClusterMatch = cleanPath.match(/^\/services\/cluster\/([^/?#]+)$/i);
       if (pathClusterMatch) {
+        ensureServicesLoaded();
         const cid = decodeURIComponent(pathClusterMatch[1]);
         const cluster = getServiceClusterById(cid);
         if (cluster) {
           setActiveClusterId(cluster.clusterId);
           setActiveServicePost(null);
           setActiveJobPost(null);
+          setLoadingPostSlug(null);
           setIsAdminView(false);
           setIsApplyView(false);
           setIsTrackView(false);
@@ -612,6 +696,7 @@ export default function App() {
               setActiveClusterId(cluster.clusterId);
               setActiveServicePost(null);
               setActiveJobPost(null);
+              setLoadingPostSlug(null);
               setIsAdminView(false);
               setIsApplyView(false);
               setIsTrackView(false);
@@ -625,6 +710,7 @@ export default function App() {
             if (redirectedSvc) {
               setActiveServicePost(redirectedSvc);
               setActiveJobPost(null);
+              setLoadingPostSlug(null);
               setIsAdminView(false);
               setIsApplyView(false);
               setIsTrackView(false);
@@ -637,13 +723,20 @@ export default function App() {
         if (matchService) {
           setActiveServicePost(matchService);
           setActiveJobPost(null);
+          setLoadingPostSlug(null);
           setIsAdminView(false);
           setIsApplyView(false);
           setIsTrackView(false);
           setIsToolsView(false);
+          // Load full services list lazily in background for related services if only 1 service was bootstrapped
+          if (!servicesLoaded) ensureServicesLoaded();
           try {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           } catch {}
+          return;
+        } else if (!servicesLoaded) {
+          ensureServicesLoaded();
+          setIsNotFoundView(false);
           return;
         } else {
           setActiveServicePost(null);
@@ -654,10 +747,12 @@ export default function App() {
       }
 
       if (serviceParam && !cleanPath.startsWith('/post')) {
+        if (!servicesLoaded) ensureServicesLoaded();
         const matchService = mergedServices.find(s => s.id === serviceParam);
         if (matchService) {
           setActiveServicePost(matchService);
           setActiveJobPost(null);
+          setLoadingPostSlug(null);
           setIsAdminView(false);
           setIsApplyView(false);
           setIsTrackView(false);
@@ -674,10 +769,13 @@ export default function App() {
       const candidateSchemeId = pathSchemeMatch ? decodeURIComponent(pathSchemeMatch[1]) : schemeParam;
       if (candidateSchemeId === 'army-agniveer-rally-guide-2026') {
         try { window.history.replaceState(null, '', '/post/army-agniveer-rally-guide-2026'); } catch {}
-        const movedPost = syncedPosts.find(i => i.id === 'army-agniveer-rally-guide-2026' && isPublishedSarkariItem(i));
-        if (movedPost) {
+        const targetId = 'army-agniveer-rally-guide-2026';
+        const cachedMoved = getCachedFullPost(targetId);
+        if (cachedMoved) {
           setActiveSchemeId(null);
-          setActiveJobPost(movedPost);
+          setActiveJobPost(cachedMoved);
+          setActiveJobRelatedPosts(getCachedRelatedPosts(targetId));
+          setLoadingPostSlug(null);
           setActiveServicePost(null);
           setCategoryView(null);
           setIsAdminView(false);
@@ -688,6 +786,20 @@ export default function App() {
           try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch {}
           return;
         }
+        setLoadingPostSlug(targetId);
+        fetchSinglePost(targetId).then(({ post, relatedPosts }) => {
+          setLoadingPostSlug(null);
+          if (post && isPublishedSarkariItem(post)) {
+            setActiveSchemeId(null);
+            setActiveJobPost(post);
+            setActiveJobRelatedPosts(relatedPosts);
+            setActiveServicePost(null);
+            setCategoryView(null);
+          } else {
+            setIsNotFoundView(true);
+          }
+        });
+        return;
       }
       if (candidateSchemeId) {
         const matchScheme = publishedGuides.find((g) => g.id === candidateSchemeId);
@@ -695,6 +807,7 @@ export default function App() {
           setActiveSchemeId(matchScheme.id);
           setCategoryView('schemes');
           setActiveJobPost(null);
+          setLoadingPostSlug(null);
           setActiveServicePost(null);
           setIsAdminView(false);
           setIsApplyView(false);
@@ -707,6 +820,7 @@ export default function App() {
           return;
         } else if (pathSchemeMatch) {
           if (!guidesLoaded) {
+            ensureGuidesLoaded();
             setActiveSchemeId(candidateSchemeId);
             setCategoryView('schemes');
             setIsNotFoundView(false);
@@ -721,11 +835,13 @@ export default function App() {
 
       // 8. Check Job/Post route (/post/:id, /job/:id, #post/:id, #/post/:id, ?post=:id)
       const pathPostMatch = cleanPath.match(/^\/(?:post|job|jobs|sarkari|notice|admissions|notification)\/([^/?#]+)$/i);
-      if (pathPostMatch) {
-        const postId = decodeURIComponent(pathPostMatch[1]);
-        const match = syncedPosts.find(i => i.id === postId && isPublishedSarkariItem(i));
-        if (match) {
-          setActiveJobPost(match);
+      const targetPostSlug = pathPostMatch ? decodeURIComponent(pathPostMatch[1]) : postParam;
+      if (targetPostSlug) {
+        const cachedFull = getCachedFullPost(targetPostSlug);
+        if (cachedFull && isPublishedSarkariItem(cachedFull)) {
+          setActiveJobPost(cachedFull);
+          setActiveJobRelatedPosts(getCachedRelatedPosts(targetPostSlug));
+          setLoadingPostSlug(null);
           setActiveServicePost(null);
           setIsAdminView(false);
           setIsApplyView(false);
@@ -735,33 +851,58 @@ export default function App() {
             window.scrollTo({ top: 0, behavior: 'smooth' });
           } catch {}
           return;
+        }
+
+        // Instant preview if summary exists in syncedPosts while upgrading to full post via /api/post/:slug
+        const summaryMatch = syncedPosts.find((i) => i.id === targetPostSlug && isPublishedSarkariItem(i));
+        if (summaryMatch) {
+          setActiveJobPost(summaryMatch);
         } else {
           setActiveJobPost(null);
-          setActiveServicePost(null);
-          setIsNotFoundView(true);
-          return;
+          setLoadingPostSlug(targetPostSlug);
         }
-      }
+        setActiveServicePost(null);
+        setIsAdminView(false);
+        setIsApplyView(false);
+        setIsTrackView(false);
+        setIsToolsView(false);
 
-      if (postParam) {
-        const match = syncedPosts.find(i => i.id === postParam && isPublishedSarkariItem(i));
-        if (match) {
-          setActiveJobPost(match);
-          setActiveServicePost(null);
-          setIsAdminView(false);
-          setIsApplyView(false);
-          setIsTrackView(false);
-          setIsToolsView(false);
-          try {
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          } catch {}
-          return;
-        }
+        fetchSinglePost(targetPostSlug).then(({ post, relatedPosts }) => {
+          // Only apply if user is still on this post URL
+          const currentClean = (window.location.pathname || '/').replace(/\/+$/, '');
+          if (
+            !currentClean.endsWith(`/${targetPostSlug}`) &&
+            !window.location.search.includes(targetPostSlug)
+          ) {
+            return;
+          }
+          setLoadingPostSlug(null);
+          if (post && isPublishedSarkariItem(post)) {
+            setActiveJobPost(post);
+            setActiveJobRelatedPosts(relatedPosts);
+            setIsNotFoundView(false);
+          } else if (pathPostMatch) {
+            setActiveJobPost(null);
+            setIsNotFoundView(true);
+          }
+        });
+        try {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } catch {}
+        return;
       }
 
       // Reset post/service states when returning to homepage
       setActiveJobPost(null);
+      setLoadingPostSlug(null);
       setActiveServicePost(null);
+
+      // When navigating to homepage without SSR home bootstrap (e.g., from an article page), load compact homepage data
+      if (cleanPath === '/' || cleanPath === '') {
+        if (!guidesLoaded) ensureGuidesLoaded();
+        if (!servicesLoaded) ensureServicesLoaded();
+        fetchHomepageFeed().catch(() => {});
+      }
 
       // 9. Legacy fallback modals if any hash remains
       if (rawHash === '#hyperlink') {
@@ -787,7 +928,13 @@ export default function App() {
       window.removeEventListener('hashchange', parseRoute);
       window.removeEventListener('popstate', parseRoute);
     };
-  }, [syncedPosts, publishedGuides, guidesLoaded, mergedServices, serviceRedirectMap]);
+  }, [syncedPosts, publishedGuides, guidesLoaded, mergedServices, servicesLoaded, serviceRedirectMap, ensureGuidesLoaded, ensureServicesLoaded]);
+
+  // Lazily trigger guides/services loading when user visits category views that need them
+  useEffect(() => {
+    if (categoryView === 'schemes') ensureGuidesLoaded();
+    if (categoryView === 'services' || isApplyView) ensureServicesLoaded();
+  }, [categoryView, isApplyView, ensureGuidesLoaded, ensureServicesLoaded]);
 
   const navigateToPath = (path: string) => {
     try {
@@ -799,7 +946,10 @@ export default function App() {
   };
 
   const handleOpenJobPage = (item: SarkariItem) => {
-    setActiveJobPost(item);
+    const cachedFull = getCachedFullPost(item.id);
+    setActiveJobPost(cachedFull || item);
+    setActiveJobRelatedPosts(getCachedRelatedPosts(item.id));
+    setLoadingPostSlug(null);
     setActiveServicePost(null);
     setIsApplyView(false);
     setIsTrackView(false);
@@ -810,16 +960,28 @@ export default function App() {
     try {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {}
+    if (!cachedFull) {
+      fetchSinglePost(item.id).then(({ post, relatedPosts }) => {
+        if (post && window.location.pathname.endsWith(`/post/${item.id}`)) {
+          setActiveJobPost(post);
+          setActiveJobRelatedPosts(relatedPosts);
+        }
+      });
+    }
   };
 
   const handleCloseJobPage = () => {
     setActiveJobPost(null);
+    setLoadingPostSlug(null);
     try {
       window.history.pushState(null, '', '/');
     } catch {}
     try {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {}
+    if (!guidesLoaded) ensureGuidesLoaded();
+    if (!servicesLoaded) ensureServicesLoaded();
+    fetchHomepageFeed().catch(() => {});
   };
 
   const handleOpenServicePage = (item: ServiceItem) => {
@@ -1237,6 +1399,7 @@ export default function App() {
     !isApplyView &&
     !isTrackView &&
     !activeJobPost &&
+    !loadingPostSlug &&
     !activeServicePost &&
     !activeClusterId &&
     !isToolsView &&
@@ -1396,13 +1559,18 @@ export default function App() {
               />
             </Suspense>
           </div>
+        ) : loadingPostSlug ? (
+          /* LIGHTWEIGHT ROUTE SKELETON WHILE SINGLE POST FETCHES */
+          <div className="w-full">
+            <PageRouteSkeleton message="Loading Official Sarkari Notification..." />
+          </div>
         ) : activeJobPost ? (
           /* DEDICATED FULL-PAGE VIEW FOR JOBS / NOTIFICATIONS */
           <div className="animate-fade-in w-full">
             <Suspense fallback={<PageRouteSkeleton message="Loading Official Sarkari Notification..." />}>
               <SarkariDedicatedPageView
                 item={activeJobPost}
-                allPosts={syncedPosts}
+                allPosts={activeJobRelatedPosts.length > 0 ? activeJobRelatedPosts : syncedPosts}
                 onBack={handleCloseJobPage}
                 onNavigateRoute={navigateToPath}
                 onApplyService={(service) => {
@@ -1635,6 +1803,7 @@ export default function App() {
                 onOpenLegal={openLegalModal}
                 onNavigateRoute={(route) => navigateToPath(route)}
                 publishedGuides={publishedGuides}
+                services={mergedServices}
               />
             </Suspense>
           </div>

@@ -1,0 +1,35 @@
+export interface ServiceItem {
+  id: string;
+  name: string;
+  category: 'csc' | 'revenue' | 'jk_state' | 'cards_adda' | 'digital' | 'education' | 'business';
+  description: string;
+  requirements: string[];
+  estimatedTime: string;
+  price: string;
+  feeLines?: string[];
+  officialUrl?: string;
+  popular?: boolean;
+  issuingAuthority?: string;
+  officialFee?: string;
+  cscCharge?: string;
+  eligibility?: string;
+  rejectionReasons?: string[];
+  stepFlow?: string[];
+  staffChecks?: string[];
+  publicationStatus?: 'published' | 'draft' | 'archived';
+  robotsNoindex?: boolean;
+  duplicateOfId?: string;
+  lastVerifiedDate?: string;
+  updatedAt?: string;
+  verifiedBy?: string;
+}
+
+export const CATEGORY_LABELS = {
+  csc: 'CSC Government Services',
+  revenue: 'JK Revenue Services',
+  jk_state: 'J&K State e-Services',
+  cards_adda: 'Instant & Smart Card Services',
+  digital: 'Digital & Cyber Services',
+  education: 'Education & Admissions',
+  business: 'Business & Registrations',
+};

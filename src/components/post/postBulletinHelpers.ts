@@ -3,7 +3,7 @@ import type {
   PostFeeCategory,
   PostStructuredType,
   SarkariItem,
-} from '../../data/sarkariData';
+} from '../../data/sarkariMeta';
 import {
   extractDatePattern,
   getNowInAsiaKolkata,

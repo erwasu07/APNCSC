@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { ChevronDown } from 'lucide-react';
-import type { SarkariItem } from '../data/sarkariData';
+import type { SarkariItem } from '../data/sarkariMeta';
 import { resolvePostOrg } from '../data/sarkariMigration';
 import { computeSarkariStatus, getActiveClosingDeadlines } from '../utils/sarkariStatus';
-import { useSyncedSarkariPosts } from '../utils/postDataSync';
+import { useSyncedSarkariPosts, searchPortalApi } from '../utils/postDataSync';
 import { buildHomepageFeedData, type HomepageUpdatesTabId } from '../utils/homepageFeed';
-import { SERVICES_LIST, ServiceItem } from '../servicesData';
+import type { ServiceItem } from '../data/servicesMeta';
 import type { GuideArticle } from '../data/guidesData';
 import { TOOLS_LIST } from './tools/toolsData';
 import { usePublicAlertsConfig } from './ui/AlertsBox';
@@ -20,6 +20,7 @@ export interface PortalHomepageProps {
   onOpenLegal?: (tab: 'privacy' | 'terms' | 'disclaimer') => void;
   onNavigateRoute?: (route: string) => void;
   publishedGuides?: GuideArticle[];
+  services?: ServiceItem[];
 }
 
 type UpdatesTabId = HomepageUpdatesTabId;
@@ -110,15 +111,43 @@ export default function PortalHomepage({
   onOpenGuide,
   onNavigateRoute,
   publishedGuides = [],
+  services = [],
 }: PortalHomepageProps) {
-  const allPosts = useSyncedSarkariPosts();
+  const allPosts = useSyncedSarkariPosts(false, { mode: 'homepage' });
   const alertsConfig = usePublicAlertsConfig();
 
   const [searchInput, setSearchInput] = useState('');
   const [activeFilterQuery, setActiveFilterQuery] = useState('');
+  const [remoteSearchResults, setRemoteSearchResults] = useState<{
+    query: string;
+    posts: SarkariItem[];
+    services: ServiceItem[];
+    guides: GuideArticle[];
+  } | null>(null);
   const [activeTab, setActiveTab] = useState<UpdatesTabId>('jobs');
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+
+  // Query server /api/search when filtering so users find matches across the entire catalog
+  useEffect(() => {
+    const q = activeFilterQuery.trim();
+    if (!q) {
+      setRemoteSearchResults(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      searchPortalApi(q).then((res) => {
+        if (!cancelled) {
+          setRemoteSearchResults({ query: q, ...res });
+        }
+      });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeFilterQuery]);
 
   const navigate = (path: string) => {
     if (onNavigateRoute) {
@@ -133,8 +162,21 @@ export default function PortalHomepage({
     }
   };
 
+  // Merge remote search hits (if any) with homepage posts when searching
+  const effectivePostsForFeed = useMemo(() => {
+    if (!activeFilterQuery || !remoteSearchResults || remoteSearchResults.query !== activeFilterQuery.trim()) {
+      return allPosts;
+    }
+    const byId = new Map<string, SarkariItem>();
+    for (const p of allPosts) byId.set(p.id, p);
+    for (const p of remoteSearchResults.posts) {
+      if (p && p.id && !byId.has(p.id)) byId.set(p.id, p);
+    }
+    return Array.from(byId.values());
+  }, [allPosts, activeFilterQuery, remoteSearchResults]);
+
   // Shared SSR + CSR homepage feed selector so initial HTML and browser lists match 1:1
-  const homepageFeed = useMemo(() => buildHomepageFeedData(allPosts), [allPosts]);
+  const homepageFeed = useMemo(() => buildHomepageFeedData(effectivePostsForFeed), [effectivePostsForFeed]);
   const bucketedLists = homepageFeed.buckets;
 
   // Execute cross-list search ("Go" or quick chip) and jump to the first matching tab
@@ -200,26 +242,34 @@ export default function PortalHomepage({
   // Extra cross-portal matches for Services / Schemes / Tools when filtering (e.g. PM-KISAN, Aadhaar)
   const extraSearchMatches = useMemo(() => {
     if (!activeFilterQuery) return null;
-    const services = SERVICES_LIST.filter((s) =>
-      matchesSearchTerm(`${s.name} ${s.description}`, activeFilterQuery)
-    ).slice(0, 3);
-    const schemes = publishedGuides.filter((g) =>
-      matchesSearchTerm(`${g.title} ${g.summary}`, activeFilterQuery)
-    ).slice(0, 3);
-    const tools = TOOLS_LIST.filter((t) =>
+    const serviceSource =
+      remoteSearchResults && remoteSearchResults.query === activeFilterQuery.trim() && remoteSearchResults.services.length > 0
+        ? remoteSearchResults.services
+        : services;
+    const guideSource =
+      remoteSearchResults && remoteSearchResults.query === activeFilterQuery.trim() && remoteSearchResults.guides.length > 0
+        ? remoteSearchResults.guides
+        : publishedGuides;
+    const matchedServices = serviceSource
+      .filter((s) => matchesSearchTerm(`${s.name} ${s.description}`, activeFilterQuery))
+      .slice(0, 3);
+    const matchedSchemes = guideSource
+      .filter((g) => matchesSearchTerm(`${g.title} ${g.summary}`, activeFilterQuery))
+      .slice(0, 3);
+    const matchedTools = TOOLS_LIST.filter((t) =>
       matchesSearchTerm(`${t.name} ${t.shortDescription}`, activeFilterQuery)
     ).slice(0, 2);
-    if (services.length === 0 && schemes.length === 0 && tools.length === 0) return null;
-    return { services, schemes, tools };
-  }, [activeFilterQuery, publishedGuides]);
+    if (matchedServices.length === 0 && matchedSchemes.length === 0 && matchedTools.length === 0) return null;
+    return { services: matchedServices, schemes: matchedSchemes, tools: matchedTools };
+  }, [activeFilterQuery, publishedGuides, services, remoteSearchResults]);
 
   // Featured horizontal CSC services row
   const swipeServices = useMemo(() => {
     const orderedIds = Object.keys(SERVICE_CARD_META);
     return orderedIds
-      .map((id) => SERVICES_LIST.find((s) => s.id === id))
+      .map((id) => services.find((s) => s.id === id))
       .filter((s): s is ServiceItem => Boolean(s));
-  }, []);
+  }, [services]);
 
   // Featured horizontal Tools row
   const swipeTools = useMemo(() => {

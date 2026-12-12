@@ -178,8 +178,12 @@ import {
   upsertServiceClusterOverride,
   recordServiceDemandEvent,
   getServiceDemandStats,
-  ServiceClusterOverrideRecord
+  ServiceClusterOverrideRecord,
+  getDbRevision,
+  onDbMutated,
 } from './src/dbServer';
+import { BoundedMemoryCache, safeJsonForHtmlScript } from './src/server/responseCache';
+import { buildHomepageFeedData } from './src/utils/homepageFeed';
 import { buildWhatsAppNotification, buildServiceWhatsAppNotification } from './src/utils/whatsappFormatter';
 import {
   persistCustomerApplication,
@@ -345,16 +349,83 @@ const IS_PRODUCTION_RUNTIME =
   Boolean(process.env.VERCEL) ||
   (!IS_RUNNING_DEV_TS && (HAS_DISK_BUILT_INDEX || Boolean(EMBEDDED_DIST_INDEX_HTML)));
 
-// Health check endpoints for deployment probes & container health checks
-app.get(['/api/health', '/health', '/_health'], (req: Request, res: Response) => {
+// Process-level resilience guards to prevent sudden 503 crashes on Hostinger during transient async errors
+if (!(globalThis as any).__cscProcessGuardsInstalled) {
+  (globalThis as any).__cscProcessGuardsInstalled = true;
+  process.on('unhandledRejection', (reason: any) => {
+    console.error('[CSC DOST] Unhandled promise rejection:', reason?.stack || reason);
+  });
+  process.on('uncaughtException', (err: Error) => {
+    console.error('[CSC DOST] Uncaught exception:', err?.stack || err);
+  });
+}
+
+const SERVER_STARTED_AT_MS = Date.now();
+
+// Bounded in-memory caches for hot public HTML, route JSON APIs, and dynamic sitemap (zero external dependencies)
+const ssrHtmlCache = new BoundedMemoryCache<{ html: string; isNotFound: boolean; cacheControl: string }>({
+  maxEntries: 240,
+  maxBytes: 12 * 1024 * 1024, // 12 MB strict cap
+});
+const publicApiCache = new BoundedMemoryCache<string>({
+  maxEntries: 180,
+  maxBytes: 6 * 1024 * 1024, // 6 MB strict cap
+});
+let cachedSitemapXml: { xml: string; revision: number; builtAt: number } | null = null;
+let cachedMergedPosts: { revision: number; items: SarkariItem[] } | null = null;
+let cachedMergedServices: { revision: number; items: ServiceItem[] } | null = null;
+let cachedDiskIndexHtml: { mtimeMs: number; checkedAt: number; html: string } | null = null;
+
+function invalidatePublicCaches(reason = 'mutation'): void {
+  ssrHtmlCache.clear();
+  publicApiCache.clear();
+  cachedSitemapXml = null;
+  cachedMergedPosts = null;
+  cachedMergedServices = null;
+  if (process.env.NODE_ENV !== 'test') {
+    console.log(`[Cache] Public caches invalidated (${reason})`);
+  }
+}
+
+onDbMutated(() => invalidatePublicCaches('db-write'));
+
+// Lightweight health check endpoints (zero sensitive internals exposed, never cached)
+app.get(['/api/health', '/health', '/_health'], (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+  res.setHeader('Pragma', 'no-cache');
   res.status(200).json({
     status: 'ok',
-    time: new Date().toISOString(),
-    buildTag: '2026-11-23-spa-v2',
-    mode: IS_PRODUCTION_RUNTIME ? 'production' : 'development',
-    hasDiskHtml: HAS_DISK_BUILT_INDEX,
-    hasEmbeddedHtml: Boolean(EMBEDDED_DIST_INDEX_HTML),
+    timestamp: new Date().toISOString(),
+    uptimeSeconds: Math.floor((Date.now() - SERVER_STARTED_AT_MS) / 1000),
   });
+});
+
+// Strict no-store caching policy on admin, auth, payment, private user, and mutation endpoints
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const p = req.path.toLowerCase();
+  const isPrivateOrMutation =
+    req.method !== 'GET' && req.method !== 'HEAD' ||
+    p.startsWith('/api/admin') ||
+    p.startsWith('/api/payu') ||
+    p.startsWith('/api/razorpay') ||
+    p.startsWith('/api/upi') ||
+    p.startsWith('/api/appointments') ||
+    p.startsWith('/api/contact') ||
+    p.startsWith('/api/track') ||
+    p.startsWith('/api/push') ||
+    p.startsWith('/api/whatsapp') ||
+    p.startsWith('/api/events') ||
+    p.startsWith('/api/tracker') ||
+    p === '/admin' ||
+    p === '/staff' ||
+    p === '/apply' ||
+    p.startsWith('/track');
+
+  if (isPrivateOrMutation) {
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+  }
+  next();
 });
 
 // Initialize Razorpay instance with configured keys (Strictly environment-driven, fail closed)
@@ -717,14 +788,23 @@ app.post('/api/tracker/service-view', (req: Request, res: Response) => {
   res.json({ success: true, stats });
 });
 
-// Public API: Retrieve active announcements and public info
-app.get('/api/public-data', (req, res) => {
+// Public API: Retrieve active announcements and public info (cached briefly, invalidated automatically on DB edits)
+app.get('/api/public-data', (_req, res) => {
+  const cacheKey = `public-data:${getDbRevision()}`;
+  const cached = publicApiCache.get(cacheKey);
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=120');
+  if (cached) {
+    return res.send(cached.value);
+  }
   const db = getDb();
-  res.json({
+  const payload = JSON.stringify({
     settings: db.settings,
     announcements: db.announcements.filter(a => a.active),
     gallery: db.gallery
   });
+  publicApiCache.set(cacheKey, payload, { ttlMs: 60_000, tags: ['public-data'] });
+  return res.send(payload);
 });
 
 // ============================================================
@@ -4503,6 +4583,11 @@ function syncCustomPostsAndThumbnailsInMemory() {
 syncCustomPostsAndThumbnailsInMemory();
 
 function getAllMergedSarkariPosts(): SarkariItem[] {
+  const rev = getDbRevision();
+  if (cachedMergedPosts && cachedMergedPosts.revision === rev) {
+    return cachedMergedPosts.items;
+  }
+
   const thumbnailsMap = getPostThumbnailsMap();
   const healthOverrides = getPostHealthOverrides();
   const formOverrides = getFormArticleOverrides();
@@ -4520,7 +4605,7 @@ function getAllMergedSarkariPosts(): SarkariItem[] {
     }
   }
 
-  return Array.from(mergedMap.values())
+  const items = Array.from(mergedMap.values())
     .map((item) => {
       const savedThumb = thumbnailsMap[item.id];
       const ov = healthOverrides[item.id];
@@ -4586,6 +4671,83 @@ function getAllMergedSarkariPosts(): SarkariItem[] {
         parseSarkariDateSortValue(b.postDate || b.documentDate) -
         parseSarkariDateSortValue(a.postDate || a.documentDate)
     );
+
+  cachedMergedPosts = { revision: rev, items };
+  return items;
+}
+
+/**
+ * Strip heavy article-only blocks (long formArticle config, FAQs, vacancy tables, howToApply steps)
+ * for list cards, homepage feeds, and related-post strips to cut payload size dramatically.
+ */
+function toCompactSarkariSummary(item: SarkariItem): SarkariItem {
+  return {
+    id: item.id,
+    slug: item.slug,
+    title: item.title,
+    category: item.category,
+    section: item.section,
+    org: item.org,
+    institution: item.institution,
+    department: item.department,
+    postType: item.postType,
+    noticeType: item.noticeType,
+    type: item.type,
+    stage: item.stage,
+    status: item.status,
+    publicationStatus: item.publicationStatus,
+    postDate: item.postDate,
+    documentDate: item.documentDate,
+    startDate: item.startDate,
+    lastDate: item.lastDate,
+    applyStart: item.applyStart,
+    applyEnd: item.applyEnd,
+    eventDate: item.eventDate,
+    eventLabel: item.eventLabel,
+    updatedAt: item.updatedAt,
+    shortInfo: item.shortInfo,
+    totalPosts: item.totalPosts,
+    posts: item.posts,
+    qualification: item.qualification,
+    eligibility: item.eligibility,
+    jkDomicile: item.jkDomicile,
+    isNew: item.isNew,
+    isTentative: item.isTentative,
+    isCancelled: item.isCancelled,
+    advertisementNo: item.advertisementNo,
+    officialLink: item.officialLink,
+    officialNotificationUrl: item.officialNotificationUrl,
+    officialApplicationUrl: item.officialApplicationUrl,
+    thumbnailUrl: item.thumbnailUrl,
+    duplicateOfId: item.duplicateOfId,
+    robotsNoindex: item.robotsNoindex,
+  };
+}
+
+function buildCompactHomepagePosts(allPublished: SarkariItem[]): SarkariItem[] {
+  const feed = buildHomepageFeedData(allPublished);
+  const picked = new Map<string, SarkariItem>();
+  const addItem = (item?: SarkariItem) => {
+    if (item && item.id && !picked.has(item.id)) {
+      picked.set(item.id, toCompactSarkariSummary(item));
+    }
+  };
+  feed.closingSoonDeadlines.forEach((d) => addItem(d.item));
+  Object.values(feed.buckets).forEach((list) => list.slice(0, 12).forEach(addItem));
+  allPublished.slice(0, 20).forEach(addItem);
+  // Ensure form articles (e.g. CBDC Ration Card PDF) are always included in the homepage feed
+  allPublished.filter((p) => Boolean(p.formArticle)).forEach(addItem);
+  return Array.from(picked.values());
+}
+
+function getRelatedPostSummaries(target: SarkariItem, allPublished: SarkariItem[], limit = 8): SarkariItem[] {
+  const sameCategory = allPublished.filter(
+    (p) => p.id !== target.id && !p.duplicateOfId && p.category === target.category
+  );
+  const others = allPublished.filter(
+    (p) => p.id !== target.id && !p.duplicateOfId && p.category !== target.category
+  );
+  return [...sameCategory, ...others].slice(0, limit).map(toCompactSarkariSummary);
 }
 
 // Helper: Resolve real public PDF path safely inside PUBLIC_DIR/downloads or DIST_DIR/downloads
@@ -4888,25 +5050,154 @@ app.post('/api/admin/form-articles/:slug/upload-image', authenticateAdmin, (req:
 // Public & Admin Sarkari Posts Feed (Excludes draft/archived/merged unless includeAll=1)
 app.get('/api/sarkari-posts', (req: Request, res: Response) => {
   const includeAll = req.query.includeAll === '1' || req.query.includeAll === 'true';
-  const merged = getAllMergedSarkariPosts();
+  const summaryOnly = req.query.summary === '1' || req.query.summary === 'true';
+  const page = Math.max(0, parseInt(String(req.query.page || '0'), 10) || 0);
+  const limit = Math.min(200, Math.max(0, parseInt(String(req.query.limit || '0'), 10) || 0));
+
   if (includeAll) {
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    const merged = getAllMergedSarkariPosts();
     return res.json({
       success: true,
       posts: merged,
     });
   }
-  const posts = merged.filter((p) => isPublishedSarkariItem(p) && !p.duplicateOfId);
+
+  const cacheKey = `sarkari-posts:${getDbRevision()}:s=${summaryOnly ? 1 : 0}:p=${page}:l=${limit}`;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=120');
+  const cached = publicApiCache.get(cacheKey);
+  if (cached) {
+    return res.send(cached.value);
+  }
+
+  const merged = getAllMergedSarkariPosts();
+  const visible = merged.filter((p) => isPublishedSarkariItem(p) && !p.duplicateOfId);
   const hiddenIds = merged
     .filter((p) => !isPublishedSarkariItem(p) || Boolean(p.duplicateOfId))
     .map((p) => p.id);
-  res.json({
+
+  let slice = visible;
+  if (limit > 0) {
+    const startIdx = Math.max(0, (page > 0 ? page - 1 : 0) * limit);
+    slice = visible.slice(startIdx, startIdx + limit);
+  }
+
+  const posts = summaryOnly ? slice.map(toCompactSarkariSummary) : slice;
+  const payload = JSON.stringify({
     success: true,
+    total: visible.length,
     posts,
     hiddenIds,
+  });
+  publicApiCache.set(cacheKey, payload, { ttlMs: 60_000, tags: ['posts'] });
+  return res.send(payload);
+});
+
+// Lightweight Homepage Feed API (Compact summaries only — avoids sending 500 KB full catalog)
+app.get('/api/homepage-feed', (_req: Request, res: Response) => {
+  const cacheKey = `homepage-feed:${getDbRevision()}`;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=120');
+  const cached = publicApiCache.get(cacheKey);
+  if (cached) {
+    return res.send(cached.value);
+  }
+  const db = getDb();
+  const publishedPosts = getAllMergedSarkariPosts().filter((p) => isPublishedSarkariItem(p) && !p.duplicateOfId);
+  const compactPosts = buildCompactHomepagePosts(publishedPosts);
+  const payload = JSON.stringify({
+    success: true,
+    totalPosts: publishedPosts.length,
+    posts: compactPosts,
+    announcements: (db.announcements || []).filter((a) => a.active),
+    settings: db.settings,
+  });
+  publicApiCache.set(cacheKey, payload, { ttlMs: 60_000, tags: ['homepage', 'posts'] });
+  return res.send(payload);
+});
+
+// Lightweight Single-Post API (Returns ONLY requested post + 8 compact related summaries)
+app.get('/api/post/:slug', (req: Request, res: Response) => {
+  const slug = decodeURIComponent(String(req.params.slug || '')).trim();
+  if (!slug || slug.length > 200) {
+    return res.status(400).json({ success: false, error: 'Invalid post slug' });
+  }
+  const cacheKey = `post:${getDbRevision()}:${slug}`;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  const cached = publicApiCache.get(cacheKey);
+  if (cached) {
+    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300, stale-while-revalidate=600');
+    return res.send(cached.value);
+  }
+  const allPublished = getAllMergedSarkariPosts().filter(isPublishedSarkariItem);
+  const item = allPublished.find((p) => p.id === slug);
+  if (!item) {
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    return res.status(404).json({ success: false, error: 'Post not found' });
+  }
+  const relatedPosts = getRelatedPostSummaries(item, allPublished, 8);
+  const payload = JSON.stringify({
+    success: true,
+    post: item,
+    relatedPosts,
+  });
+  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300, stale-while-revalidate=600');
+  publicApiCache.set(cacheKey, payload, { ttlMs: 300_000, tags: ['posts', `post:${slug}`] });
+  return res.send(payload);
+});
+
+// Lightweight Cross-Portal Search API (Searches all posts, schemes, services, tools server-side)
+app.get('/api/search', (req: Request, res: Response) => {
+  const rawQ = String(req.query.q || '').trim().slice(0, 120);
+  const limit = Math.min(40, Math.max(1, parseInt(String(req.query.limit || '20'), 10) || 20));
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=120');
+  if (!rawQ) {
+    return res.json({ success: true, query: '', posts: [], guides: [], services: [] });
+  }
+  const q = rawQ.toLowerCase();
+  const matchesTerm = (text: string): boolean => {
+    const norm = text.toLowerCase();
+    if (norm.includes(q)) return true;
+    if (q === 'railway' && /\brrb\b|railway/.test(norm)) return true;
+    if (q === 'army' && /agniveer|join\s*indian\s*army|\barmy\b/.test(norm)) return true;
+    if (q === 'pm-kisan' && /pm[\s-]*kisan|kisan/.test(norm)) return true;
+    return false;
+  };
+  const allPosts = getAllMergedSarkariPosts().filter((p) => isPublishedSarkariItem(p) && !p.duplicateOfId);
+  const matchedPosts = allPosts
+    .filter((item) =>
+      matchesTerm([item.title, item.org, item.department, item.institution, item.shortInfo, item.summary, item.category].filter(Boolean).join(' '))
+    )
+    .slice(0, limit)
+    .map(toCompactSarkariSummary);
+
+  const publishedGuides = getPublishedMergedGuides(getGuideStates(), ALL_GUIDE_ARTICLES);
+  const matchedGuides = publishedGuides
+    .filter((g) => matchesTerm([g.title, g.summary, g.category].filter(Boolean).join(' ')))
+    .slice(0, 8)
+    .map((g) => ({ id: g.id, title: g.title, summary: g.summary, category: g.category }));
+
+  const matchedServices = getAllMergedServices()
+    .filter((s) => s.publicationStatus !== 'draft' && s.publicationStatus !== 'archived' && !s.duplicateOfId)
+    .filter((s) => matchesTerm([s.name, s.description, s.category].filter(Boolean).join(' ')))
+    .slice(0, 8);
+
+  return res.json({
+    success: true,
+    query: rawQ,
+    posts: matchedPosts,
+    guides: matchedGuides,
+    services: matchedServices,
   });
 });
 
 function getAllMergedServices(): ServiceItem[] {
+  const rev = getDbRevision();
+  if (cachedMergedServices && cachedMergedServices.revision === rev) {
+    return cachedMergedServices.items;
+  }
   const svcOverrides = getServiceHealthOverrides();
   const approvedMerges = getApprovedServiceMerges();
   const clusterRedirectMap = new Map<string, string>();
@@ -4918,7 +5209,7 @@ function getAllMergedServices(): ServiceItem[] {
     }
   }
 
-  return SERVICES_LIST.map((baseSvc) => {
+  const items = SERVICES_LIST.map((baseSvc) => {
     const ov = svcOverrides[baseSvc.id];
     const clusterTarget = clusterRedirectMap.get(baseSvc.id);
     let next: ServiceItem = { ...baseSvc };
@@ -4953,6 +5244,8 @@ function getAllMergedServices(): ServiceItem[] {
     }
     return next;
   });
+  cachedMergedServices = { revision: rev, items };
+  return items;
 }
 
 function getClusterHubEvaluations(mergedServices: ServiceItem[]) {
@@ -5035,6 +5328,14 @@ function computeServiceDemandScores(services: ServiceItem[]): Map<string, number
 }
 
 app.get('/api/services', (req: Request, res: Response) => {
+  const includeAll = req.query.includeAll === '1' || req.query.includeIncomplete === '1';
+  const cacheKey = `services:${getDbRevision()}:all=${includeAll ? 1 : 0}`;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300, stale-while-revalidate=600');
+  const cached = publicApiCache.get(cacheKey);
+  if (cached) {
+    return res.send(cached.value);
+  }
   const merged = getAllMergedServices();
   const approvedMerges = getApprovedServiceMerges();
   const { clusterOverrides, evaluations } = getClusterHubEvaluations(merged);
@@ -5051,8 +5352,7 @@ app.get('/api/services', (req: Request, res: Response) => {
   for (const c of SERVICE_MERGE_CLUSTERS) {
     clusterReadiness[c.clusterId] = Boolean(evaluations[c.clusterId]?.readiness.isIndexable);
   }
-  const includeAll = req.query.includeAll === '1' || req.query.includeIncomplete === '1';
-  res.json({
+  const payload = JSON.stringify({
     success: true,
     services: visible,
     redirectMap,
@@ -5073,6 +5373,8 @@ app.get('/api/services', (req: Request, res: Response) => {
         }
       : {}),
   });
+  publicApiCache.set(cacheKey, payload, { ttlMs: 300_000, tags: ['services'] });
+  return res.send(payload);
 });
 
 app.get('/api/audit/public-urls', (_req: Request, res: Response) => {
@@ -5112,11 +5414,20 @@ app.get('/api/audit/public-urls', (_req: Request, res: Response) => {
 // PUBLIC & STAFF GUIDE VERIFICATION ENDPOINTS (Task 3)
 // ============================================================
 app.get('/api/guides', (_req: Request, res: Response) => {
+  const cacheKey = `guides:${getDbRevision()}`;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=300, stale-while-revalidate=600');
+  const cached = publicApiCache.get(cacheKey);
+  if (cached) {
+    return res.send(cached.value);
+  }
   const published = getPublishedMergedGuides(getGuideStates(), ALL_GUIDE_ARTICLES);
-  res.json({
+  const payload = JSON.stringify({
     success: true,
     guides: published,
   });
+  publicApiCache.set(cacheKey, payload, { ttlMs: 300_000, tags: ['guides'] });
+  return res.send(payload);
 });
 
 app.get('/api/staff/guides', authenticateAdmin, (_req: Request, res: Response) => {
@@ -6961,6 +7272,7 @@ app.delete('/api/posts/:id', (req: Request, res: Response) => {
     if (idx >= 0) {
       SARKARI_DATA.splice(idx, 1);
     }
+    invalidatePublicCaches(`delete-post:${id}`);
     res.json({ success: true, id });
   } catch (err: any) {
     res.status(500).json({ error: err?.message || 'Failed to delete post' });
@@ -7070,9 +7382,15 @@ app.get(['/og-banner.svg', '/og-image.svg'], (req: Request, res: Response) => {
   return res.send(svg);
 });
 
-// Helper to inject rich Open Graph, SEO, robots, JSON-LD, and SSR semantic body HTML
-function renderDynamicMetaHtml(rawHtml: string, req: Request): { html: string; isNotFound: boolean } {
+// Helper to inject rich Open Graph, SEO, robots, JSON-LD, route-scoped bootstrap data, and SSR semantic body HTML
+function renderDynamicMetaHtml(
+  rawHtml: string,
+  req: Request
+): { html: string; isNotFound: boolean; cacheControl: string } {
   let isNotFound = false;
+  let cacheControl = 'public, max-age=0, s-maxage=60, stale-while-revalidate=120';
+  let initialBootstrapData: Record<string, any> | null = null;
+  let lcpPreloadHref = '';
   const rawUrl = req.originalUrl || req.url || req.path || '/';
   const rawPath = rawUrl.split('?')[0] || '/';
   const urlPath = rawPath.replace(/\/+$/, '') || '/';
@@ -7109,6 +7427,9 @@ function renderDynamicMetaHtml(rawHtml: string, req: Request): { html: string; i
   let substantiveBodyHtml = '';
   let matchedJobPost: SarkariItem | null = null;
   let matchedGuide: GuideArticle | null = null;
+  let matchedService: ServiceItem | null = null;
+  const dbSnapshot = getDb();
+  const activeAnnouncements = (dbSnapshot.announcements || []).filter((a) => a.active);
   const publishedGuides = getPublishedMergedGuides(getGuideStates(), ALL_GUIDE_ARTICLES);
   const hasFilterQueryParam = ['tab', 'org', 'filter', 'q', 'page', 'sort', 'calc', 'preset', 'service'].some(
     (k) => Boolean(req.query[k])
@@ -7567,18 +7888,112 @@ ${JSON.stringify(breadcrumbLd, null, 2)}
     substantiveBodyHtml = renderNotFoundSubstantiveHtml(urlPath);
   }
 
+  // Assign exact Cache-Control policy and route-scoped initial bootstrap payload
+  if (isNotFound || adminMatch || urlPath === '/apply' || urlPath.startsWith('/track') || urlPath === '/dev/thumbnails') {
+    cacheControl = 'private, no-store, no-cache, must-revalidate';
+  } else if (matchedJobPost) {
+    cacheControl = 'public, max-age=0, s-maxage=300, stale-while-revalidate=600';
+    const allPublished = getAllMergedSarkariPosts().filter(isPublishedSarkariItem);
+    initialBootstrapData = {
+      route: 'post',
+      post: matchedJobPost,
+      relatedPosts: getRelatedPostSummaries(matchedJobPost, allPublished, 8),
+      settings: dbSnapshot.settings,
+      announcements: activeAnnouncements,
+    };
+    const featured = matchedJobPost.formArticle?.featuredImageUrl;
+    if (featured && featured.startsWith('/images/')) {
+      const webpCandidate = featured.replace(/\.(jpe?g|png)$/i, '.webp');
+      if (fs.existsSync(path.join(PUBLIC_DIR, webpCandidate.replace(/^\/+/, '')))) {
+        lcpPreloadHref = webpCandidate;
+      } else {
+        lcpPreloadHref = featured;
+      }
+    }
+  } else if (matchedGuide) {
+    cacheControl = 'public, max-age=0, s-maxage=300, stale-while-revalidate=600';
+    initialBootstrapData = {
+      route: 'scheme',
+      guide: matchedGuide,
+      guides: publishedGuides,
+      settings: dbSnapshot.settings,
+      announcements: activeAnnouncements,
+    };
+  } else if (urlPath === '/') {
+    cacheControl = 'public, max-age=0, s-maxage=60, stale-while-revalidate=120';
+    const allPublished = getAllMergedSarkariPosts().filter((p) => isPublishedSarkariItem(p) && !p.duplicateOfId);
+    const visibleServices = getAllMergedServices().filter(
+      (s) => s.publicationStatus !== 'draft' && s.publicationStatus !== 'archived' && !s.duplicateOfId
+    );
+    initialBootstrapData = {
+      route: 'home',
+      posts: buildCompactHomepagePosts(allPublished),
+      totalPosts: allPublished.length,
+      guides: publishedGuides,
+      services: visibleServices,
+      settings: dbSnapshot.settings,
+      announcements: activeAnnouncements,
+    };
+  } else if (urlPath.startsWith('/service/') || urlPath.startsWith('/services/cluster/') || urlPath.startsWith('/tools/')) {
+    cacheControl = 'public, max-age=0, s-maxage=300, stale-while-revalidate=600';
+    if (urlPath.startsWith('/service/') && targetServiceId) {
+      matchedService = getAllMergedServices().find(
+        (s) => s.id === targetServiceId || s.id === decodeURIComponent(targetServiceId)
+      ) || null;
+    }
+    initialBootstrapData = {
+      route: urlPath.startsWith('/service/') ? 'service' : 'static',
+      ...(matchedService ? { service: matchedService } : {}),
+      settings: dbSnapshot.settings,
+      announcements: activeAnnouncements,
+    };
+  } else {
+    cacheControl = 'public, max-age=0, s-maxage=60, stale-while-revalidate=120';
+    initialBootstrapData = {
+      route: 'directory',
+      settings: dbSnapshot.settings,
+      announcements: activeAnnouncements,
+    };
+  }
+
+  // Preload ONLY the true LCP featured banner on article pages that have one
+  if (lcpPreloadHref) {
+    const safePreload = escAttr(lcpPreloadHref);
+    const preloadType = lcpPreloadHref.endsWith('.webp') ? ' type="image/webp"' : '';
+    html = html.replace(
+      /<\/head>/i,
+      () => `    <link rel="preload" as="image" href="${safePreload}"${preloadType} fetchpriority="high" />\n  </head>`
+    );
+  }
+
+  // Embed compact, XSS-safe route-scoped initial data so client hydrates immediately without 500 KB dataset downloads
+  if (initialBootstrapData) {
+    const serialized = safeJsonForHtmlScript(initialBootstrapData);
+    html = html.replace(
+      /<\/body>/i,
+      () => `    <script id="__CSC_INITIAL_DATA__" type="application/json">${serialized}</script>\n  </body>`
+    );
+  }
+
   // Inject server-rendered semantic HTML into <div id="root"></div> for crawlers & initial HTML visibility;
   // React createRoot replaces this container on client hydration.
   if (substantiveBodyHtml) {
     html = html.replace(/<div\s+id=["']root["']\s*>\s*<\/div>/i, () => `<div id="root">${substantiveBodyHtml}</div>`);
   }
 
-  return { html, isNotFound };
+  return { html, isNotFound, cacheControl };
 }
 
-// Dynamically serve up-to-date sitemap.xml with correct MIME headers & canonical URLs
+// Dynamically serve up-to-date sitemap.xml with bounded memory caching & canonical URLs
 app.get('/sitemap.xml', (req: Request, res: Response) => {
   try {
+    const rev = getDbRevision();
+    if (cachedSitemapXml && cachedSitemapXml.revision === rev && Date.now() - cachedSitemapXml.builtAt < 300_000) {
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400');
+      return res.send(cachedSitemapXml.xml);
+    }
+
     const BASE_URL = SITE_ORIGIN;
     const VERIFIED_STATIC_DATE = '2026-11-18';
 
@@ -7686,6 +8101,7 @@ app.get('/sitemap.xml', (req: Request, res: Response) => {
 
     xml += '</urlset>\n';
 
+    cachedSitemapXml = { xml, revision: rev, builtAt: Date.now() };
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=3600, s-maxage=86400');
     return res.send(xml);
@@ -7735,8 +8151,8 @@ if (IS_PRODUCTION_RUNTIME) {
     app.get('/assets/:file', (req: Request, res: Response, next: NextFunction) => {
       const fileName = path.basename(String(req.params.file || ''));
       if (!/\.(js|mjs|css|svg|json|map|woff2?|ttf|eot|png|jpe?g|webp|avif|gif)$/i.test(fileName)) return next();
-      const absFile = path.join(DIST_ASSETS_DIR, fileName);
-      if (!absFile.startsWith(DIST_ASSETS_DIR) || !fs.existsSync(absFile)) return next();
+      const absFile = path.resolve(DIST_ASSETS_DIR, fileName);
+      if (!absFile.startsWith(path.resolve(DIST_ASSETS_DIR) + path.sep) || !fs.existsSync(absFile)) return next();
       const ext = path.extname(fileName).toLowerCase();
       const mimeMap: Record<string, string> = {
         '.css': 'text/css; charset=utf-8',
@@ -7758,7 +8174,8 @@ if (IS_PRODUCTION_RUNTIME) {
       };
       res.setHeader('Content-Type', mimeMap[ext] || 'application/octet-stream');
       res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-      return res.send(fs.readFileSync(absFile));
+      // Use non-blocking sendFile (streaming + ETag/Last-Modified) instead of blocking readFileSync
+      return res.sendFile(absFile);
     });
     app.use('/assets', express.static(DIST_ASSETS_DIR, { index: false, maxAge: '365d', immutable: true }));
   }
@@ -7789,21 +8206,23 @@ if (IS_PRODUCTION_RUNTIME) {
     res.status(404).type('text/plain; charset=utf-8').send('Asset not found');
   });
 
-  app.get('*', (req: Request, res: Response, next: NextFunction) => {
-    if (req.path.startsWith('/api/')) {
-      return next();
-    }
-
-    let indexHtml: string | null = null;
-    let htmlSource: 'disk' | 'embedded' | 'root' | 'none' = 'none';
-
+  const getProductionIndexHtml = (): { html: string | null; source: 'disk' | 'embedded' | 'root' | 'none' } => {
     if (HAS_DISK_BUILT_INDEX) {
+      const now = Date.now();
+      if (cachedDiskIndexHtml && now - cachedDiskIndexHtml.checkedAt < 5000) {
+        return { html: cachedDiskIndexHtml.html, source: 'disk' };
+      }
       try {
         if (fs.existsSync(DIST_INDEX_HTML)) {
+          const stat = fs.statSync(DIST_INDEX_HTML);
+          if (cachedDiskIndexHtml && cachedDiskIndexHtml.mtimeMs === stat.mtimeMs) {
+            cachedDiskIndexHtml.checkedAt = now;
+            return { html: cachedDiskIndexHtml.html, source: 'disk' };
+          }
           const diskHtml = fs.readFileSync(DIST_INDEX_HTML, 'utf-8');
           if (diskHtml.includes('/assets/') && !diskHtml.includes('/src/main.tsx')) {
-            indexHtml = diskHtml;
-            htmlSource = 'disk';
+            cachedDiskIndexHtml = { mtimeMs: stat.mtimeMs, checkedAt: now, html: diskHtml };
+            return { html: diskHtml, source: 'disk' };
           }
         }
       } catch (diskErr) {
@@ -7811,36 +8230,75 @@ if (IS_PRODUCTION_RUNTIME) {
       }
     }
 
-    if (!indexHtml && EMBEDDED_DIST_INDEX_HTML) {
-      indexHtml = EMBEDDED_DIST_INDEX_HTML;
-      htmlSource = 'embedded';
+    if (EMBEDDED_DIST_INDEX_HTML) {
+      return { html: EMBEDDED_DIST_INDEX_HTML, source: 'embedded' };
     }
 
-    if (!indexHtml) {
-      try {
-        if (fs.existsSync(ROOT_INDEX_HTML)) {
-          indexHtml = fs.readFileSync(ROOT_INDEX_HTML, 'utf-8');
-          htmlSource = 'root';
-        }
-      } catch (rootErr) {
-        console.error('Root index.html read failed:', rootErr);
+    try {
+      if (fs.existsSync(ROOT_INDEX_HTML)) {
+        return { html: fs.readFileSync(ROOT_INDEX_HTML, 'utf-8'), source: 'root' };
       }
+    } catch (rootErr) {
+      console.error('Root index.html read failed:', rootErr);
     }
+
+    return { html: null, source: 'none' };
+  };
+
+  app.get('*', (req: Request, res: Response, next: NextFunction) => {
+    if (req.path.startsWith('/api/')) {
+      return next();
+    }
+
+    const { html: indexHtml, source: htmlSource } = getProductionIndexHtml();
 
     if (indexHtml) {
-      res.setHeader('Content-Type', 'text/html; charset=utf-8');
-      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
-      res.setHeader('X-CSC-Html-Source', htmlSource);
+      const reqPathLower = (req.path || '/').toLowerCase();
+      const isPrivateRoute =
+        reqPathLower === '/admin' ||
+        reqPathLower === '/staff' ||
+        reqPathLower === '/apply' ||
+        reqPathLower.startsWith('/track') ||
+        reqPathLower === '/dev/thumbnails';
+      const cacheKey = `ssr:${getDbRevision()}:${req.originalUrl || req.url}`;
+
+      if (!isPrivateRoute) {
+        const cached = ssrHtmlCache.get(cacheKey);
+        if (cached) {
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.setHeader('Cache-Control', cached.value.cacheControl);
+          res.setHeader('X-CSC-Html-Source', htmlSource);
+          res.setHeader('X-CSC-Cache', 'HIT');
+          if (cached.value.isNotFound) {
+            return res.status(404).send(cached.value.html);
+          }
+          return res.send(cached.value.html);
+        }
+      }
+
       try {
-        const { html: dynamicHtml, isNotFound } = renderDynamicMetaHtml(indexHtml, req);
+        const { html: dynamicHtml, isNotFound, cacheControl } = renderDynamicMetaHtml(indexHtml, req);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', cacheControl);
+        res.setHeader('X-CSC-Html-Source', htmlSource);
+        res.setHeader('X-CSC-Cache', isPrivateRoute || isNotFound ? 'BYPASS' : 'MISS');
+
+        if (!isPrivateRoute && !isNotFound) {
+          const ttlMs = cacheControl.includes('s-maxage=300') ? 300_000 : 60_000;
+          ssrHtmlCache.set(cacheKey, { html: dynamicHtml, isNotFound, cacheControl }, {
+            ttlMs,
+            tags: ['ssr', reqPathLower === '/' ? 'homepage' : 'page'],
+            sizeBytes: Buffer.byteLength(dynamicHtml, 'utf-8'),
+          });
+        }
+
         if (isNotFound) {
           return res.status(404).send(dynamicHtml);
         }
         return res.send(dynamicHtml);
       } catch (metaErr) {
-        console.error('renderDynamicMetaHtml error, serving compiled indexHtml directly:', metaErr);
-        res.setHeader('X-CSC-Meta-Fallback', '1');
-        return res.status(200).send(indexHtml);
+        console.error('renderDynamicMetaHtml error:', metaErr);
+        return next(metaErr);
       }
     }
 
@@ -7870,11 +8328,42 @@ async function startServer() {
 
       const url = req.originalUrl || req.url;
       try {
+        const reqPathLower = (req.path || '/').toLowerCase();
+        const isPrivateRoute =
+          reqPathLower === '/admin' ||
+          reqPathLower === '/staff' ||
+          reqPathLower === '/apply' ||
+          reqPathLower.startsWith('/track') ||
+          reqPathLower === '/dev/thumbnails';
+        const devCacheKey = `dev-ssr:${getDbRevision()}:${url}`;
+        if (!isPrivateRoute) {
+          const cached = ssrHtmlCache.get(devCacheKey);
+          if (cached) {
+            res.setHeader('Content-Type', 'text/html; charset=utf-8');
+            res.setHeader('Cache-Control', cached.value.cacheControl);
+            res.setHeader('X-CSC-Cache', 'HIT');
+            return cached.value.isNotFound
+              ? res.status(404).send(cached.value.html)
+              : res.send(cached.value.html);
+          }
+        }
+
         const indexHtml = fs.readFileSync(ROOT_INDEX_HTML, 'utf-8');
         const transformedHtml = await vite.transformIndexHtml(url, indexHtml);
-        const { html: finalHtml, isNotFound } = renderDynamicMetaHtml(transformedHtml, req);
+        const { html: finalHtml, isNotFound, cacheControl } = renderDynamicMetaHtml(transformedHtml, req);
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+        res.setHeader('Cache-Control', cacheControl);
+        res.setHeader('X-CSC-Cache', isPrivateRoute || isNotFound ? 'BYPASS' : 'MISS');
+
+        if (!isPrivateRoute && !isNotFound) {
+          const ttlMs = cacheControl.includes('s-maxage=300') ? 300_000 : 60_000;
+          ssrHtmlCache.set(devCacheKey, { html: finalHtml, isNotFound, cacheControl }, {
+            ttlMs,
+            tags: ['ssr'],
+            sizeBytes: Buffer.byteLength(finalHtml, 'utf-8'),
+          });
+        }
+
         if (isNotFound) {
           return res.status(404).send(finalHtml);
         }
@@ -7887,6 +8376,20 @@ async function startServer() {
       }
     });
   }
+
+  // Final structured error handler — logs real failures and never masks server errors as fake 200 OK
+  app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
+    console.error(`[CSC DOST] Unhandled route error on ${req.method} ${req.originalUrl}:`, err?.stack || err);
+    if (res.headersSent) return;
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    if (req.path.startsWith('/api/')) {
+      return res.status(500).json({
+        success: false,
+        error: 'Internal server error',
+      });
+    }
+    return res.status(500).type('text/plain; charset=utf-8').send('Internal Server Error');
+  });
 
   if (!process.env.VERCEL) {
     startNoticeMonitorScheduler();
