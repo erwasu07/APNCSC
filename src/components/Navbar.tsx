@@ -226,7 +226,7 @@ export default function Navbar({
             <span className="w-[34px] h-[34px] rounded-[10px] bg-[#EEF2FF] dark:bg-[#1E2C4A] hover:bg-[#DFE7FF] dark:hover:bg-[#293B61] text-[#101A36] dark:text-white inline-flex items-center justify-center text-[15px] leading-none transition-colors relative">
               <span aria-hidden="true">🔔</span>
               {unreadNotificationCount > 0 && (
-                <span className="absolute -top-1 -end-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#E5484D] text-white text-[9px] font-extrabold leading-none flex items-center justify-center tabular-nums">
+                <span className="absolute -top-1 -end-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#B91C1C] text-white text-[9px] font-extrabold leading-none flex items-center justify-center tabular-nums">
                   {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
                 </span>
               )}

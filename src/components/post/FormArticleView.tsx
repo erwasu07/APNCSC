@@ -413,7 +413,7 @@ export default function FormArticleView({
           href={pdfUrl}
           download={pdfFileName}
           onClick={handleDownloadPdf}
-          className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-4 py-2 rounded-lg text-xs sm:text-sm font-bold bg-[#0F9D6B] hover:bg-[#0B7D55] text-white shadow-xs transition-colors no-underline whitespace-nowrap"
+          className="inline-flex items-center justify-center gap-1.5 min-h-[44px] px-4 py-2 rounded-lg text-xs sm:text-sm font-bold bg-[#047857] hover:bg-[#065F46] text-white shadow-xs transition-colors no-underline whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
         >
           <Download className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>{link.buttonText || 'Download Now'}</span>
@@ -523,7 +523,7 @@ export default function FormArticleView({
           >
             <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
               <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-xl bg-[#0F9D6B] text-white flex items-center justify-center shrink-0 shadow-xs">
+                <div className="w-11 h-11 rounded-xl bg-[#047857] text-white flex items-center justify-center shrink-0 shadow-xs">
                   <FileText className="w-6 h-6" aria-hidden="true" />
                 </div>
                 <div>
@@ -540,7 +540,7 @@ export default function FormArticleView({
               </div>
               {typeof metaStatus.downloadCount === 'number' && metaStatus.downloadCount > 0 && (
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold bg-white dark:bg-[#1E2C4A] border border-[#E3E8F2] dark:border-[#283757] text-[#101A36] dark:text-white">
-                  <Download className="w-3.5 h-3.5 text-[#0F9D6B]" aria-hidden="true" />
+                  <Download className="w-3.5 h-3.5 text-[#047857] dark:text-[#6EE7B7]" aria-hidden="true" />
                   {metaStatus.downloadCount.toLocaleString()} downloads
                 </span>
               )}
@@ -603,7 +603,7 @@ export default function FormArticleView({
                 download={pdfFileName}
                 onClick={handleDownloadPdf}
                 aria-disabled={isDownloading || (metaStatus.checked && !metaStatus.exists)}
-                className="flex-1 min-h-[54px] px-5 py-3.5 rounded-xl bg-[#0F9D6B] hover:bg-[#0B7D55] active:bg-[#086343] text-white font-extrabold text-base sm:text-[17px] shadow-[0_6px_18px_rgba(15,157,107,0.28)] transition-all flex items-center justify-center gap-2.5 no-underline cursor-pointer"
+                className="flex-1 min-h-[54px] px-5 py-3.5 rounded-xl bg-[#047857] hover:bg-[#065F46] active:bg-[#064E3B] text-white font-extrabold text-base sm:text-[17px] shadow-[0_6px_18px_rgba(4,120,87,0.28)] transition-all flex items-center justify-center gap-2.5 no-underline cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
               >
                 <Download className="w-5 h-5 shrink-0" aria-hidden="true" />
                 <span>{isDownloading ? 'Preparing PDF...' : 'Download CBDC Form PDF'}</span>

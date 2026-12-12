@@ -39,6 +39,7 @@ function buildExpressServerPlugin(buildVersion: string): Plugin {
       const rootDir = resolvedConfig?.root || process.cwd();
       const outDir = path.resolve(rootDir, resolvedConfig?.build.outDir || 'dist');
       const distIndexPath = path.join(outDir, 'index.html');
+      const distAssetsDir = path.join(outDir, 'assets');
       const serverEntry = path.join(rootDir, 'server.ts');
 
       if (!fs.existsSync(serverEntry)) {
@@ -48,10 +49,38 @@ function buildExpressServerPlugin(buildVersion: string): Plugin {
         throw new Error(`[build-express-server] Compiled index.html not found at ${distIndexPath}`);
       }
 
-      const distIndexHtml = fs.readFileSync(distIndexPath, 'utf-8');
+      let distIndexHtml = fs.readFileSync(distIndexPath, 'utf-8');
       if (!distIndexHtml.includes('/assets/') || distIndexHtml.includes('/src/main.tsx')) {
         throw new Error(`[build-express-server] ${distIndexPath} is not a compiled Vite production HTML file`);
       }
+
+      // 1. Preload only critical above-the-fold Inter Latin WOFF2 weights (400 body + 700 bold hero)
+      if (fs.existsSync(distAssetsDir)) {
+        const assetFiles = fs.readdirSync(distAssetsDir);
+        const criticalFonts = assetFiles.filter(
+          (f) => /^inter-latin-(400|700)-normal-[^.]+\.woff2$/i.test(f)
+        );
+        if (criticalFonts.length > 0) {
+          const preloadTags = criticalFonts
+            .map(
+              (f) =>
+                `    <link rel="preload" as="font" type="font/woff2" crossorigin href="/assets/${f}" />`
+            )
+            .join('\n');
+          if (!distIndexHtml.includes('as="font"')) {
+            distIndexHtml = distIndexHtml.replace(/<\/head>/i, `${preloadTags}\n  </head>`);
+          }
+        }
+      }
+
+      // 2. Make the full main CSS bundle non-render-blocking (above-the-fold critical CSS is inline in <head>)
+      distIndexHtml = distIndexHtml.replace(
+        /<link\s+rel="stylesheet"\s+crossorigin\s+href="(\/assets\/index-[^"]+\.css)"\s*\/?>/i,
+        (_match, href) =>
+          `<link rel="preload" as="style" data-csc-main-css="1" crossorigin href="${href}" onload="this.onload=null;this.rel='stylesheet'" /><noscript><link rel="stylesheet" crossorigin href="${href}" /></noscript>`
+      );
+
+      fs.writeFileSync(distIndexPath, distIndexHtml, 'utf-8');
 
       const sharedOptions = {
         entryPoints: [serverEntry],

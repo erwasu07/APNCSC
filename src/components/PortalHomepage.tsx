@@ -539,11 +539,12 @@ export default function PortalHomepage({
                 </h2>
                 <a
                   href={currentTabConfig.href}
+                  aria-label={`View all ${currentTabConfig.label.toLowerCase()}`}
                   onClick={(e) => {
                     e.preventDefault();
                     navigate(currentTabConfig.href);
                   }}
-                  className="min-h-[40px] inline-flex items-center text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline"
+                  className="min-h-[44px] px-2 inline-flex items-center text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
                 >
                   All →
                 </a>
@@ -737,11 +738,12 @@ export default function PortalHomepage({
                 </h2>
                 <a
                   href="/services"
+                  aria-label="View all CSC citizen services"
                   onClick={(e) => {
                     e.preventDefault();
                     navigate('/services');
                   }}
-                  className="min-h-[40px] inline-flex items-center text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline"
+                  className="min-h-[44px] px-2 inline-flex items-center text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
                 >
                   All →
                 </a>
@@ -792,11 +794,12 @@ export default function PortalHomepage({
                 </h2>
                 <a
                   href="/tools"
+                  aria-label="View all free document tools"
                   onClick={(e) => {
                     e.preventDefault();
                     navigate('/tools');
                   }}
-                  className="min-h-[40px] inline-flex items-center text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline"
+                  className="min-h-[44px] px-2 inline-flex items-center text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
                 >
                   All →
                 </a>
@@ -939,7 +942,7 @@ export default function PortalHomepage({
                   href={alertsConfig.whatsappUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="min-h-[44px] px-3 py-2 rounded-[10px] bg-[#0F9D6B] hover:bg-[#0B7F56] text-white font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 no-underline transition-colors"
+                  className="min-h-[44px] px-3 py-2 rounded-[10px] bg-[#047857] hover:bg-[#065F46] text-white font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]"
                 >
                   <span aria-hidden="true">💬</span>
                   <span>

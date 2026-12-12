@@ -46,10 +46,10 @@ export default function Footer({ cafeName = 'CSC DOST' }: FooterProps) {
     { href: '/refund-policy', label: t.footerRefund },
   ];
 
-  const langOptions: { code: Language; label: string }[] = [
-    { code: 'en', label: 'EN' },
-    { code: 'hi', label: 'हिं' },
-    { code: 'ur', label: 'اردو' },
+  const langOptions: { code: Language; label: string; ariaLabel: string }[] = [
+    { code: 'en', label: 'EN', ariaLabel: 'Switch language to English' },
+    { code: 'hi', label: 'हिं', ariaLabel: 'Switch language to Hindi (हिन्दी)' },
+    { code: 'ur', label: 'اردو', ariaLabel: 'Switch language to Urdu (اردو)' },
   ];
 
   return (
@@ -75,7 +75,7 @@ export default function Footer({ cafeName = 'CSC DOST' }: FooterProps) {
               <div
                 role="group"
                 aria-label="Language switcher"
-                className="inline-flex items-center bg-white/10 border border-white/15 rounded-lg p-0.5 shrink-0"
+                className="inline-flex items-center gap-1 bg-white/10 border border-white/15 rounded-lg p-1 shrink-0"
               >
                 {langOptions.map((opt) => {
                   const active = language === opt.code;
@@ -85,10 +85,11 @@ export default function Footer({ cafeName = 'CSC DOST' }: FooterProps) {
                       type="button"
                       onClick={() => setLanguage(opt.code)}
                       aria-pressed={active}
-                      className={`min-h-[30px] px-2 py-0.5 rounded-md text-[11px] font-bold transition-colors cursor-pointer ${
+                      aria-label={opt.ariaLabel}
+                      className={`min-h-[44px] min-w-[44px] px-3 py-1.5 rounded-md text-[12px] font-bold transition-colors cursor-pointer inline-flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B] ${
                         active
                           ? 'bg-[#F59E0B] text-[#101A36]'
-                          : 'text-slate-200 hover:text-white'
+                          : 'text-slate-200 hover:text-white hover:bg-white/10'
                       }`}
                     >
                       {opt.label}

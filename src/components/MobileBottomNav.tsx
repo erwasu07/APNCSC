@@ -44,7 +44,7 @@ export default function MobileBottomNav({
             <span className="text-[19px] leading-none relative" aria-hidden="true">
               {item.emoji}
               {item.id === 'alerts' && unreadAlertsCount > 0 && (
-                <span className="absolute -top-1 -end-1.5 min-w-[14px] h-[14px] px-1 rounded-full bg-[#E5484D] text-white text-[9px] font-extrabold flex items-center justify-center leading-none tabular-nums">
+                <span className="absolute -top-1 -end-1.5 min-w-[14px] h-[14px] px-1 rounded-full bg-[#B91C1C] text-white text-[9px] font-extrabold flex items-center justify-center leading-none tabular-nums">
                   {unreadAlertsCount > 9 ? '9+' : unreadAlertsCount}
                 </span>
               )}

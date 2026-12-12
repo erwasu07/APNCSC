@@ -91,20 +91,32 @@ function renderFormArticleSubstantiveHtml(item: SarkariItem): string {
   }).replace(/</g, '\\u003c');
 
   const meta = cfg.documentMeta;
+  const isDefaultRationBanner =
+    (cfg.featuredImageUrl || '/images/jk-cbdc-ration-banner-2026.jpg') ===
+    '/images/jk-cbdc-ration-banner-2026.jpg';
+  const featuredImageHtml = isDefaultRationBanner
+    ? `<picture>
+        <source type="image/avif" srcset="/images/jk-cbdc-ration-banner-2026.avif 1200w" sizes="(max-width: 640px) 100vw, (max-width: 1024px) 92vw, 912px" />
+        <source type="image/webp" srcset="/images/jk-cbdc-ration-banner-2026-480.webp 480w, /images/jk-cbdc-ration-banner-2026-800.webp 800w, /images/jk-cbdc-ration-banner-2026.webp 1200w" sizes="(max-width: 640px) 100vw, (max-width: 1024px) 92vw, 912px" />
+        <img src="/images/jk-cbdc-ration-banner-2026.jpg" alt="${safeImgAlt}" width="1200" height="670" fetchpriority="high" decoding="async" style="width:100%; height:auto; aspect-ratio:1200/670; object-fit:cover; border-radius:12px; display:block;" />
+      </picture>`
+    : `<img src="${safeImgUrl}" alt="${safeImgAlt}" width="1200" height="675" fetchpriority="high" decoding="async" style="width:100%; height:auto; aspect-ratio:16/9; object-fit:cover; border-radius:12px; display:block;" />`;
+
   return `
+  <div class="csc-ssr-shell">
   ${renderPrimaryCategoryNavHtml('schemes')}
-  <main class="ssr-article-wrapper" style="max-width:960px; margin:0 auto; padding:16px 16px 32px 16px; font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; color:#101A36; line-height:1.6;">
-    <nav aria-label="Breadcrumb" style="font-size:13px; color:#64748b; margin-bottom:16px;">
-      <a href="/" style="color:#101A36; font-weight:600; text-decoration:none;">Home</a>
+  <main class="ssr-article-wrapper" style="max-width:960px; width:100%; margin:0 auto; padding:16px 16px 32px 16px; color:var(--text-primary); line-height:1.6;">
+    <nav aria-label="Breadcrumb" style="font-size:13px; color:#5B6478; margin-bottom:16px;">
+      <a href="/" style="color:var(--text-primary); font-weight:600; text-decoration:none;">Home</a>
       <span style="margin:0 6px;">/</span>
-      <a href="/schemes" style="color:#101A36; font-weight:600; text-decoration:none;">Government Schemes</a>
+      <a href="/schemes" style="color:var(--text-primary); font-weight:600; text-decoration:none;">Government Schemes</a>
       <span style="margin:0 6px;">/</span>
-      <span style="color:#101A36; font-weight:700;">${safeTitle}</span>
+      <span style="color:var(--text-primary); font-weight:700;">${safeTitle}</span>
     </nav>
 
-    <h1 style="font-size:28px; font-weight:800; color:#101A36; margin:0 0 16px 0; line-height:1.25;">${safeTitle}</h1>
+    <h1 style="font-size:26px; font-weight:800; color:var(--text-primary); margin:0 0 16px 0; line-height:1.25;">${safeTitle}</h1>
 
-    <section aria-label="Download CBDC Form PDF" style="background:#f0fdf7; border:2px solid #0f9d6b; border-radius:14px; padding:18px; margin-bottom:24px;">
+    <section aria-label="Download CBDC Form PDF" style="background:#f0fdf7; border:2px solid #047857; border-radius:14px; padding:18px; margin-bottom:24px; color:#101A36;">
       <h2 style="font-size:18px; font-weight:800; margin:0 0 10px 0;">Free PDF Download — ${escapeHtml(meta.documentName)}</h2>
       <p style="margin:0 0 12px 0; font-size:14px;">
         <strong>State/UT:</strong> ${escapeHtml(meta.stateUt)} |
@@ -113,13 +125,13 @@ function renderFormArticleSubstantiveHtml(item: SarkariItem): string {
         <strong>Fee:</strong> ${escapeHtml(meta.downloadFee)}
       </p>
       <div style="display:flex; flex-wrap:wrap; gap:10px;">
-        <a href="${safePdfUrl}" download="${safePdfName}" style="display:inline-block; background:#0f9d6b; color:#fff; font-weight:800; padding:12px 20px; border-radius:10px; text-decoration:none;">Download CBDC Form PDF</a>
-        <a href="${safePdfUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background:#2455e6; color:#fff; font-weight:700; padding:12px 18px; border-radius:10px; text-decoration:none;">Preview PDF</a>
+        <a href="${safePdfUrl}" download="${safePdfName}" style="display:inline-flex; align-items:center; justify-content:center; min-height:44px; background:#047857; color:#fff; font-weight:800; padding:10px 20px; border-radius:10px; text-decoration:none;">Download CBDC Form PDF</a>
+        <a href="${safePdfUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-flex; align-items:center; justify-content:center; min-height:44px; background:#2455e6; color:#fff; font-weight:700; padding:10px 18px; border-radius:10px; text-decoration:none;">Preview PDF</a>
       </div>
     </section>
 
-    <figure style="margin:0 0 24px 0;">
-      <img src="${safeImgUrl}" alt="${safeImgAlt}" style="width:100%; height:auto; border-radius:12px; display:block;" />
+    <figure style="margin:0 0 24px 0; border-radius:12px; overflow:hidden; background:#101A36;">
+      ${featuredImageHtml}
     </figure>
 
     <section style="margin-bottom:24px;">
@@ -185,7 +197,8 @@ function renderFormArticleSubstantiveHtml(item: SarkariItem): string {
     </aside>
 
     ${faqs.length > 0 ? `<script type="application/ld+json">${faqSchemaJson}</script>` : ''}
-  </main>`;
+  </main>
+  </div>`;
 }
 
 export function renderPostSubstantiveHtml(
@@ -1500,29 +1513,41 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
 
 function renderPrimaryCategoryNavHtml(activeCategory?: string): string {
   const categories = [
-    { slug: 'jobs', href: '/jobs', label: 'Jobs &amp; Recruitment' },
-    { slug: 'education', href: '/education', label: 'Education &amp; Admissions' },
-    { slug: 'schemes', href: '/schemes', label: 'Government Schemes' },
-    { slug: 'services', href: '/services', label: 'CSC E-Services' },
-    { slug: 'tools', href: '/tools', label: 'Document Tools' },
-    { slug: 'calculators', href: '/calculators', label: 'Citizen Calculators' },
+    { slug: 'jobs', href: '/jobs', label: 'Jobs' },
+    { slug: 'education', href: '/education', label: 'Admissions' },
+    { slug: 'schemes', href: '/schemes', label: 'Schemes' },
+    { slug: 'services', href: '/services', label: 'Services' },
+    { slug: 'tools', href: '/tools', label: 'Tools' },
+    { slug: 'calculators', href: '/calculators', label: 'Calculators' },
   ];
 
   return `
-  <header style="background:#101A36; color:#ffffff; border-bottom:1px solid rgba(255,255,255,0.1); margin-bottom:20px;">
-    <div style="max-width:1100px; margin:0 auto; padding:14px 16px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
-      <a href="/" style="font-size:20px; font-weight:800; color:#ffffff; text-decoration:none;">CSC DOST</a>
-      <nav aria-label="Main Categories" style="display:flex; flex-wrap:wrap; gap:14px; font-size:15px; font-weight:600;">
+  <div class="csc-ssr-ticker" role="region" aria-label="Latest notices ticker">
+    <div class="csc-ssr-ticker-inner">
+      <span class="csc-ssr-live-pill">LIVE</span>
+      <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">J&amp;K &amp; All-India Jobs, Admit Cards, Results &amp; CSC Updates</span>
+    </div>
+  </div>
+  <header class="csc-ssr-header">
+    <div class="csc-ssr-header-row">
+      <a href="/" class="csc-ssr-brand">
+        <span class="csc-ssr-logo-box" aria-hidden="true">CD</span>
+        <span>CSC DOST</span>
+      </a>
+      <nav aria-label="Primary Navigation" class="csc-ssr-desk-nav">
         ${categories
           .map(
             (cat) =>
-              `<a href="${cat.href}" style="color:${activeCategory === cat.slug ? '#F5A623' : '#E2E8F0'}; text-decoration:${activeCategory === cat.slug ? 'underline' : 'none'};">${cat.label}</a>`
+              `<a href="${cat.href}"${activeCategory === cat.slug ? ' style="color:#2455E6;"' : ''}>${cat.label}</a>`
           )
           .join('')}
       </nav>
     </div>
-    <div style="background:#0B132B; border-top:1px solid rgba(255,255,255,0.12); padding:6px 16px; text-align:center; font-size:11.5px; color:#E2E8F0;">
-      Independent citizen portal — not an official government website. <a href="/disclaimer" style="color:#93C5FD; font-weight:700; text-decoration:underline;">Read Disclaimer →</a>
+    <div class="csc-ssr-disclosure">
+      <div class="csc-ssr-disclosure-inner">
+        <span>Independent citizen portal — not an official government website.</span>
+        <a href="/disclaimer" style="color:#2455E6; font-weight:700; text-decoration:underline;">Disclaimer →</a>
+      </div>
     </div>
   </header>`;
 }
@@ -1544,27 +1569,24 @@ export function renderHomepageSubstantiveHtml(
   const featuredServices = services.slice(0, 6);
   const waUrl = alertsConfig?.whatsappUrl || 'https://chat.whatsapp.com/GqeYfcw1sdN0EQtGvVR1fI';
   const telegramUrl = alertsConfig?.telegramUrl || '';
+  const tickerLeadPost = closingSoonDeadlines[0]?.item || latestJobsList[0];
 
   const categoryCards = [
-    { href: '/jobs', title: 'Jobs & Recruitment' },
-    { href: '/jobs?tab=exams', title: 'Admit Cards' },
-    { href: '/jobs?tab=results', title: 'Results' },
-    { href: '/jobs?tab=results&filter=answer_key', title: 'Answer Keys' },
-    { href: '/education', title: 'Admissions & Exams' },
-    { href: '/education/ignou', title: 'IGNOU Hub' },
-    { href: '/schemes', title: 'Govt Schemes' },
-    { href: '/services', title: 'CSC E-Services' },
-    { href: '/tools', title: 'Document Tools' },
-    { href: '/calculators', title: 'Citizen Calculators' },
-    { href: '/deadlines', title: 'Deadlines' },
-    { href: '/archive', title: 'Notice Archive' },
+    { href: '/jobs', emoji: '💼', title: 'Jobs' },
+    { href: '/jobs?tab=exams', emoji: '🪪', title: 'Admit Card' },
+    { href: '/jobs?tab=results', emoji: '📊', title: 'Results' },
+    { href: '/jobs?tab=results&filter=answer_key', emoji: '🔑', title: 'Answer Key' },
+    { href: '/education', emoji: '🎓', title: 'Admission' },
+    { href: '/schemes', emoji: '🏛️', title: 'Schemes' },
+    { href: '/tools', emoji: '🧮', title: 'Tools' },
+    { href: '/deadlines', emoji: '⏰', title: 'Deadlines' },
   ];
 
   const closingSoonHtml =
     closingSoonDeadlines.length > 0
       ? `
     <section aria-label="Closing soon deadlines" style="background:#FEF2F2; border:1px solid #FECACA; border-radius:12px; padding:10px 12px; margin-bottom:14px;">
-      <div style="font-size:12px; font-weight:800; color:#C81E24; margin-bottom:6px;">Closing soon:</div>
+      <div style="font-size:12px; font-weight:800; color:#B91C1C; margin-bottom:6px;">Closing soon:</div>
       <div style="display:flex; flex-wrap:wrap; gap:6px;">
         ${closingSoonDeadlines
           .map(
@@ -1579,68 +1601,86 @@ export function renderHomepageSubstantiveHtml(
       : '';
 
   return `
-  <div style="min-height:100vh; background:#F4F6FB; font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; font-size:14px; color:#101A36; line-height:1.5;">
-  <header style="background:#ffffff; border-bottom:1px solid #E3E8F2;">
-    <div style="max-width:1180px; margin:0 auto; padding:12px 24px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:16px;">
-      <a href="/" style="display:inline-flex; align-items:center; gap:8px; font-size:17px; font-weight:800; color:#101A36; text-decoration:none;">CSC DOST</a>
-      <nav aria-label="Primary sections" style="display:flex; flex-wrap:wrap; gap:14px; font-size:13px; font-weight:700;">
-        <a href="/jobs" style="color:#2455E6; text-decoration:none;">Jobs</a>
-        <a href="/education" style="color:#2455E6; text-decoration:none;">Admissions</a>
-        <a href="/education/ignou" style="color:#2455E6; text-decoration:none;">IGNOU</a>
-        <a href="/schemes" style="color:#2455E6; text-decoration:none;">Schemes</a>
-        <a href="/services" style="color:#2455E6; text-decoration:none;">Services</a>
-        <a href="/tools" style="color:#2455E6; text-decoration:none;">Tools</a>
-        <a href="/calculators" style="color:#2455E6; text-decoration:none;">Calculators</a>
-        <a href="/deadlines" style="color:#2455E6; text-decoration:none;">Deadlines</a>
+  <div class="csc-ssr-shell">
+  <div class="csc-ssr-ticker" role="region" aria-label="Live updates ticker">
+    <div class="csc-ssr-ticker-inner">
+      <span class="csc-ssr-live-pill">LIVE</span>
+      ${
+        tickerLeadPost
+          ? `<a href="/post/${escapeHtml(tickerLeadPost.id)}" style="color:#F1F5F9; text-decoration:none; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(tickerLeadPost.title)}</a>`
+          : `<span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">J&amp;K &amp; All-India Jobs, Admit Cards, Results &amp; CSC Updates</span>`
+      }
+    </div>
+  </div>
+  <header class="csc-ssr-header">
+    <div class="csc-ssr-header-row">
+      <a href="/" class="csc-ssr-brand">
+        <span class="csc-ssr-logo-box" aria-hidden="true">CD</span>
+        <span>CSC DOST</span>
+      </a>
+      <nav aria-label="Primary sections" class="csc-ssr-desk-nav">
+        <a href="/jobs">Jobs</a>
+        <a href="/education">Admissions</a>
+        <a href="/schemes">Schemes</a>
+        <a href="/services">Services</a>
+        <a href="/tools">Tools</a>
+        <a href="/calculators">Calculators</a>
+        <a href="/deadlines">Deadlines</a>
       </nav>
     </div>
-    <div style="background:#FFFBEB; border-top:1px solid #FDE68A; padding:6px 16px; text-align:center; font-size:11.5px; color:#78350F; font-weight:600;">
-      Independent citizen portal — not an official government website. <a href="/disclaimer" style="color:#B45309; font-weight:700; text-decoration:underline;">Read Disclaimer →</a>
+    <div class="csc-ssr-disclosure">
+      <div class="csc-ssr-disclosure-inner">
+        <span>Independent citizen portal — not an official government website.</span>
+        <a href="/disclaimer" style="color:#2455E6; font-weight:700; text-decoration:underline;">Read Disclaimer →</a>
+      </div>
     </div>
   </header>
-  <div style="max-width:1180px; margin:0 auto;">
 
-  <main class="ssr-homepage-wrapper" style="padding:0 0 24px 0;">
-    <section style="background:linear-gradient(135deg,#101A36,#1C2C66); color:#ffffff; padding:20px 14px 44px 14px;">
-      <h1 style="font-size:21px; font-weight:800; line-height:1.25; margin:0 0 6px 0; color:#ffffff;">
-        Every government update, <span style="color:#F59E0B;">one trusted place</span>
-      </h1>
-      <p style="font-size:13px; color:#CBD5E1; margin:0 0 12px 0;">
-        J&amp;K and all-India jobs, results and CSC services.
-      </p>
-      <div style="display:flex; flex-wrap:wrap; gap:6px;">
-        <a href="/jobs?org=JKSSB" style="background:rgba(255,255,255,0.14); color:#ffffff; font-size:11px; font-weight:600; padding:4px 10px; border-radius:999px; text-decoration:none;">JKSSB</a>
-        <a href="/jobs?org=SSC" style="background:rgba(255,255,255,0.14); color:#ffffff; font-size:11px; font-weight:600; padding:4px 10px; border-radius:999px; text-decoration:none;">SSC</a>
-        <a href="/jobs?org=RRB" style="background:rgba(255,255,255,0.14); color:#ffffff; font-size:11px; font-weight:600; padding:4px 10px; border-radius:999px; text-decoration:none;">Railway</a>
-        <a href="/jobs?org=Indian+Army" style="background:rgba(255,255,255,0.14); color:#ffffff; font-size:11px; font-weight:600; padding:4px 10px; border-radius:999px; text-decoration:none;">Army</a>
-        <a href="/service/csc-pmkisan" style="background:rgba(255,255,255,0.14); color:#ffffff; font-size:11px; font-weight:600; padding:4px 10px; border-radius:999px; text-decoration:none;">PM-KISAN</a>
-        <a href="/service/csc-aadhaar" style="background:rgba(255,255,255,0.14); color:#ffffff; font-size:11px; font-weight:600; padding:4px 10px; border-radius:999px; text-decoration:none;">Aadhaar</a>
+  <main class="ssr-homepage-wrapper" style="flex:1; width:100%;">
+    <div class="csc-ssr-hero-band">
+      <section class="csc-ssr-hero" aria-labelledby="ssr-hero-h1">
+        <div class="csc-ssr-hero-content">
+          <h1 id="ssr-hero-h1">
+            Every government update, <span style="color:#F59E0B;">one trusted place</span>
+          </h1>
+          <p class="csc-ssr-hero-sub">
+            J&amp;K and all-India jobs, results and CSC services.
+          </p>
+          <form role="search" action="/jobs" method="get" class="csc-ssr-search">
+            <input type="search" name="q" aria-label="Search jobs, schemes or CSC services" placeholder="Search JKSSB, SSC, PM-KISAN, PAN..." />
+            <button type="submit">Go</button>
+          </form>
+          <div class="csc-ssr-chips">
+            <a href="/jobs?org=JKSSB" class="csc-ssr-chip">JKSSB</a>
+            <a href="/jobs?org=SSC" class="csc-ssr-chip">SSC</a>
+            <a href="/jobs?org=RRB" class="csc-ssr-chip">Railway</a>
+            <a href="/jobs?org=Indian+Army" class="csc-ssr-chip">Army</a>
+            <a href="/service/csc-pmkisan" class="csc-ssr-chip">PM-KISAN</a>
+            <a href="/service/csc-aadhaar" class="csc-ssr-chip">Aadhaar</a>
+          </div>
+        </div>
+      </section>
+
+      <div class="csc-ssr-stats-wrap">
+        <section aria-label="Highlights" class="csc-ssr-stats">
+          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary);">1,200+</strong><span style="font-size:10.5px; color:var(--text-muted);">Vacancies</span></div>
+          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary);">Daily</strong><span style="font-size:10.5px; color:var(--text-muted);">Updates</span></div>
+          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary);">40+</strong><span style="font-size:10.5px; color:var(--text-muted);">Services</span></div>
+          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary);">Free</strong><span style="font-size:10.5px; color:var(--text-muted);">Alerts</span></div>
+        </section>
       </div>
-    </section>
+    </div>
 
-    <div style="padding:0 12px;">
-      <section aria-label="Highlights" style="margin-top:-32px; margin-bottom:14px; display:grid; grid-template-columns:repeat(4,1fr); gap:6px; text-align:center;">
-        <div style="background:#ffffff; border:1px solid #E3E8F2; border-radius:12px; padding:8px 4px;"><strong style="display:block; font-size:12px;">1,200+</strong><span style="font-size:10px; color:#5B6478;">Vacancies</span></div>
-        <div style="background:#ffffff; border:1px solid #E3E8F2; border-radius:12px; padding:8px 4px;"><strong style="display:block; font-size:12px;">Daily</strong><span style="font-size:10px; color:#5B6478;">Updates</span></div>
-        <div style="background:#ffffff; border:1px solid #E3E8F2; border-radius:12px; padding:8px 4px;"><strong style="display:block; font-size:12px;">40+</strong><span style="font-size:10px; color:#5B6478;">Services</span></div>
-        <div style="background:#ffffff; border:1px solid #E3E8F2; border-radius:12px; padding:8px 4px;"><strong style="display:block; font-size:12px;">Free</strong><span style="font-size:10px; color:#5B6478;">Alerts</span></div>
-      </section>
-
-      <section aria-labelledby="ssr-about-intro" style="background:#ffffff; border:1px solid #E3E8F2; border-radius:14px; padding:14px; margin-bottom:14px;">
-        <h2 id="ssr-about-intro" style="font-size:15px; font-weight:800; margin:0 0 6px 0;">What CSC DOST Is</h2>
-        <p style="font-size:13px; color:#475569; margin:0; line-height:1.6;">
-          CSC DOST (www.cscdost.com) is an independent citizen-information and Common Services Center (CSC) facilitation portal for Jammu &amp; Kashmir and all-India applicants. We publish verified summaries of JKSSB, SSC, RRB, Indian Army, Kashmir University, Cluster University Srinagar, and IGNOU circulars alongside government welfare guides, citizen calculators, and browser-local document resizing tools.
-        </p>
-      </section>
-
-      <section aria-label="Categories" style="margin-bottom:14px;">
-        <h2 style="font-size:15px; font-weight:800; margin:0 0 8px 0;">Browse All Categories</h2>
-        <div style="display:grid; grid-template-columns:repeat(4,1fr); gap:8px;">
+    <div class="csc-ssr-container">
+      <section aria-labelledby="ssr-categories-heading" style="margin-bottom:14px;">
+        <h2 id="ssr-categories-heading" style="font-size:15px; font-weight:800; margin:0 0 8px 0; color:var(--text-primary);">Categories</h2>
+        <div class="csc-ssr-cat-grid">
           ${categoryCards
             .map(
               (card) => `
-            <a href="${card.href}" style="display:block; text-align:center; background:#ffffff; border:1px solid #E3E8F2; border-radius:12px; padding:10px 4px; text-decoration:none; font-size:11px; font-weight:700; color:#101A36;">
-              ${card.title}
+            <a href="${card.href}" class="csc-ssr-cat-card">
+              <span aria-hidden="true" style="font-size:20px; line-height:1;">${card.emoji}</span>
+              <span style="font-size:11px; font-weight:700; line-height:1.2;">${card.title}</span>
             </a>`
             )
             .join('')}
@@ -1649,36 +1689,36 @@ export function renderHomepageSubstantiveHtml(
 
       ${closingSoonHtml}
 
-      <section aria-labelledby="ssr-recruitment-heading" style="background:#ffffff; border:1px solid #E3E8F2; border-radius:14px; padding:14px; margin-bottom:14px;">
+      <section aria-labelledby="ssr-recruitment-heading" style="background:var(--bg-card); border:1px solid var(--border-default); border-radius:14px; padding:14px; margin-bottom:14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
-          <h2 id="ssr-recruitment-heading" style="font-size:16px; font-weight:800; margin:0;">Latest Job &amp; Recruitment Updates</h2>
-          <a href="/jobs" style="font-size:12px; font-weight:700; color:#2455E6; text-decoration:none;">All Jobs →</a>
+          <h2 id="ssr-recruitment-heading" style="font-size:16px; font-weight:800; margin:0;">Latest updates</h2>
+          <a href="/jobs" aria-label="View all jobs" style="font-size:12px; font-weight:700; color:#2455E6; text-decoration:none;">All Jobs →</a>
         </div>
         <ul data-ssr-feed="jobs" style="list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:8px;">
           ${latestJobsList
             .map((post) => {
               const org = post.org || resolvePostOrg(post);
               return `
-            <li style="border-bottom:1px solid #E3E8F2; padding-bottom:6px; display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px;">
-              <a href="/post/${escapeHtml(post.id)}" style="font-size:13px; font-weight:600; color:#101A36; text-decoration:none;">${escapeHtml(post.title)}</a>
-              <span style="font-size:11px; color:#5B6478;">${escapeHtml(org)}${post.lastDate ? ` · Last date: ${escapeHtml(post.lastDate)}` : ''}</span>
+            <li style="border-bottom:1px solid var(--border-default); padding-bottom:6px; display:flex; flex-wrap:wrap; justify-content:space-between; gap:6px;">
+              <a href="/post/${escapeHtml(post.id)}" style="font-size:13px; font-weight:600; color:var(--text-primary); text-decoration:none;">${escapeHtml(post.title)}</a>
+              <span style="font-size:11px; color:var(--text-muted);">${escapeHtml(org)}${post.lastDate ? ` · Last date: ${escapeHtml(post.lastDate)}` : ''}</span>
             </li>`;
             })
             .join('')}
         </ul>
       </section>
 
-      <section aria-labelledby="ssr-education-heading" style="background:#ffffff; border:1px solid #E3E8F2; border-radius:14px; padding:14px; margin-bottom:14px;">
+      <section aria-labelledby="ssr-education-heading" style="background:var(--bg-card); border:1px solid var(--border-default); border-radius:14px; padding:14px; margin-bottom:14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
           <h2 id="ssr-education-heading" style="font-size:15px; font-weight:800; margin:0;">Admissions, Exam Forms &amp; IGNOU</h2>
-          <a href="/education" style="font-size:12px; font-weight:700; color:#2455E6; text-decoration:none;">All Education →</a>
+          <a href="/education" aria-label="View all education notices" style="font-size:12px; font-weight:700; color:#2455E6; text-decoration:none;">All Education →</a>
         </div>
         <ul style="list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:6px;">
           ${educationPosts
             .map(
               (post) => `
-            <li style="border-bottom:1px solid #E3E8F2; padding-bottom:6px;">
-              <a href="/post/${escapeHtml(post.id)}" style="font-size:13px; font-weight:600; color:#101A36; text-decoration:none;">${escapeHtml(post.title)}</a>
+            <li style="border-bottom:1px solid var(--border-default); padding-bottom:6px;">
+              <a href="/post/${escapeHtml(post.id)}" style="font-size:13px; font-weight:600; color:var(--text-primary); text-decoration:none;">${escapeHtml(post.title)}</a>
             </li>`
             )
             .join('')}
@@ -1687,15 +1727,15 @@ export function renderHomepageSubstantiveHtml(
 
       <section aria-labelledby="ssr-services-heading" style="margin-bottom:14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-          <h2 id="ssr-services-heading" style="font-size:15px; font-weight:800; margin:0;">CSC E-Services</h2>
-          <a href="/services" style="font-size:12px; font-weight:700; color:#2455E6; text-decoration:none;">All Services →</a>
+          <h2 id="ssr-services-heading" style="font-size:15px; font-weight:800; margin:0;">CSC services</h2>
+          <a href="/services" aria-label="View all CSC citizen services" style="font-size:12px; font-weight:700; color:#2455E6; text-decoration:none;">All Services →</a>
         </div>
         <div style="display:grid; grid-template-columns:repeat(2,1fr); gap:8px;">
           ${featuredServices
             .slice(0, 6)
             .map(
               (svc) => `
-            <a href="/service/${escapeHtml(svc.id)}" style="background:#ffffff; border:1px solid #E3E8F2; border-radius:12px; padding:10px; text-decoration:none; font-size:12px; font-weight:700; color:#101A36;">
+            <a href="/service/${escapeHtml(svc.id)}" style="background:var(--bg-card); border:1px solid var(--border-default); border-radius:12px; padding:10px; text-decoration:none; font-size:12px; font-weight:700; color:var(--text-primary);">
               ${escapeHtml(svc.name)}
             </a>`
             )
@@ -1705,65 +1745,68 @@ export function renderHomepageSubstantiveHtml(
 
       <section aria-labelledby="ssr-tools-heading" style="margin-bottom:14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:8px;">
-          <h2 id="ssr-tools-heading" style="font-size:15px; font-weight:800; margin:0;">Free Citizen Document Tools &amp; Calculators</h2>
-          <a href="/tools" style="font-size:12px; font-weight:700; color:#2455E6; text-decoration:none;">Tools Hub →</a>
+          <h2 id="ssr-tools-heading" style="font-size:15px; font-weight:800; margin:0;">Free tools</h2>
+          <a href="/tools" aria-label="View all free document tools" style="font-size:12px; font-weight:700; color:#2455E6; text-decoration:none;">Tools Hub →</a>
         </div>
         <div style="display:grid; grid-template-columns:repeat(2,1fr); gap:8px;">
           ${TOOLS_LIST.map(
             (tool) => `
-            <a href="/tools/${escapeHtml(tool.id)}" style="background:#ffffff; border:1px solid #E3E8F2; border-radius:12px; padding:10px; text-decoration:none; font-size:12px; font-weight:700; color:#101A36;">
+            <a href="/tools/${escapeHtml(tool.id)}" style="background:var(--bg-card); border:1px solid var(--border-default); border-radius:12px; padding:10px; text-decoration:none; font-size:12px; font-weight:700; color:var(--text-primary);">
               ${escapeHtml(tool.name)}
             </a>`
           ).join('')}
-          <a href="/calculators" style="background:#ffffff; border:1px solid #E3E8F2; border-radius:12px; padding:10px; text-decoration:none; font-size:12px; font-weight:700; color:#2455E6;">
+          <a href="/calculators" style="background:var(--bg-card); border:1px solid var(--border-default); border-radius:12px; padding:10px; text-decoration:none; font-size:12px; font-weight:700; color:#2455E6;">
             Age, Fee &amp; Percentage Calculators →
           </a>
         </div>
       </section>
 
-      <section aria-labelledby="ssr-schemes-heading" style="background:#ffffff; border:1px solid #E3E8F2; border-radius:14px; padding:14px; margin-bottom:14px;">
+      <section aria-labelledby="ssr-schemes-heading" style="background:var(--bg-card); border:1px solid var(--border-default); border-radius:14px; padding:14px; margin-bottom:14px;">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
           <h2 id="ssr-schemes-heading" style="font-size:15px; font-weight:800; margin:0;">Featured Government Scheme Guides</h2>
-          <a href="/schemes" style="font-size:12px; font-weight:700; color:#2455E6; text-decoration:none;">All Schemes →</a>
+          <a href="/schemes" aria-label="View all government schemes" style="font-size:12px; font-weight:700; color:#2455E6; text-decoration:none;">All Schemes →</a>
         </div>
         <ul style="list-style:none; padding:0; margin:0; display:flex; flex-direction:column; gap:10px;">
           ${popularSchemes
             .map(
               (guide) => `
-            <li style="border-bottom:1px solid #E3E8F2; padding-bottom:8px;">
-              <a href="/scheme/${escapeHtml(guide.id)}" style="font-size:13px; font-weight:700; color:#101A36; text-decoration:none; display:block; margin-bottom:2px;">${escapeHtml(guide.title)}</a>
-              <span style="font-size:12px; color:#5B6478;">${escapeHtml(guide.summary)}</span>
+            <li style="border-bottom:1px solid var(--border-default); padding-bottom:8px;">
+              <a href="/scheme/${escapeHtml(guide.id)}" style="font-size:13px; font-weight:700; color:var(--text-primary); text-decoration:none; display:block; margin-bottom:2px;">${escapeHtml(guide.title)}</a>
+              <span style="font-size:12px; color:var(--text-muted);">${escapeHtml(guide.summary)}</span>
             </li>`
             )
             .join('')}
         </ul>
       </section>
 
-      <section aria-labelledby="ssr-operator-heading" style="background:#ffffff; border:1px solid #E3E8F2; border-radius:14px; padding:14px; margin-bottom:14px;">
-        <h2 id="ssr-operator-heading" style="font-size:15px; font-weight:800; margin:0 0 6px 0;">Who runs this site</h2>
-        <p style="font-size:13px; color:#334155; margin:0 0 6px 0; line-height:1.6;">
-          CSC DOST is operated by <strong>Wasim Ahmad Khanday</strong>, Authorized Common Services Center Village Level Entrepreneur (<strong>CSC VLE ID: 212515670018</strong> · MSME: UDYAM-JK-01-0041957).
-        </p>
-        <p style="font-size:13px; color:#475569; margin:0;">
-          Center Address: Sangran Qazigund, District Anantnag, Jammu &amp; Kashmir 192221 · Helpline Phone: <a href="tel:+917006833767" style="color:#2455E6; font-weight:600; text-decoration:none;">+91 70068 33767</a> · Email: <a href="mailto:urnxtfd@gmail.com" style="color:#2455E6; font-weight:600; text-decoration:none;">urnxtfd@gmail.com</a>.
-        </p>
-      </section>
-
       <section aria-labelledby="ssr-alerts-heading" style="background:#101A36; color:#ffffff; border-radius:14px; padding:16px; margin-bottom:14px;">
         <h2 id="ssr-alerts-heading" style="font-size:16px; font-weight:800; color:#ffffff; margin:0 0 4px 0;">
-          Free instant alerts
+          Get instant J&amp;K job &amp; result alerts
         </h2>
         <p style="font-size:12px; color:#CBD5E1; margin:0 0 12px 0;">
-          Join our WhatsApp group for daily job notices, results and J&amp;K updates.
+          Daily official notifications, admit cards and closing reminders straight on your phone.
         </p>
         <div style="display:flex; gap:8px;">
-          <a href="${escapeHtml(waUrl)}" target="_blank" rel="noopener noreferrer" style="background:#0F9D6B; color:#ffffff; font-weight:700; font-size:13px; padding:9px 14px; border-radius:10px; text-decoration:none;">WhatsApp</a>
+          <a href="${escapeHtml(waUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex; align-items:center; justify-content:center; min-height:44px; background:#047857; color:#ffffff; font-weight:700; font-size:13px; padding:9px 14px; border-radius:10px; text-decoration:none;">${alertsConfig?.whatsappType === 'channel' ? 'WhatsApp Channel' : 'WhatsApp Group'}</a>
           ${
             telegramUrl
-              ? `<a href="${escapeHtml(telegramUrl)}" target="_blank" rel="noopener noreferrer" style="background:rgba(255,255,255,0.14); color:#ffffff; font-weight:700; font-size:13px; padding:9px 14px; border-radius:10px; text-decoration:none;">Telegram</a>`
-              : `<span style="background:rgba(255,255,255,0.1); color:#CBD5E1; font-weight:700; font-size:12px; padding:9px 12px; border-radius:10px;">Telegram Coming soon</span>`
+              ? `<a href="${escapeHtml(telegramUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex; align-items:center; justify-content:center; min-height:44px; background:rgba(255,255,255,0.14); color:#ffffff; font-weight:700; font-size:13px; padding:9px 14px; border-radius:10px; text-decoration:none;">Telegram Alerts</a>`
+              : `<span style="display:inline-flex; align-items:center; justify-content:center; min-height:44px; background:rgba(255,255,255,0.1); color:#E2E8F0; font-weight:700; font-size:12px; padding:9px 12px; border-radius:10px;">Telegram · Soon</span>`
           }
         </div>
+      </section>
+
+      <section aria-labelledby="ssr-about-intro" style="background:var(--bg-card); border:1px solid var(--border-default); border-radius:14px; padding:14px; margin-bottom:14px;">
+        <h2 id="ssr-about-intro" style="font-size:15px; font-weight:800; margin:0 0 6px 0;">What CSC DOST Is</h2>
+        <p style="font-size:13px; color:var(--text-secondary); margin:0 0 8px 0; line-height:1.6;">
+          CSC DOST (www.cscdost.com) is an independent citizen-information and Common Services Center (CSC) facilitation portal for Jammu &amp; Kashmir and all-India applicants. We publish verified summaries of JKSSB, SSC, RRB, Indian Army, Kashmir University, Cluster University Srinagar, and IGNOU circulars alongside government welfare guides, citizen calculators, and browser-local document resizing tools.
+        </p>
+        <p style="font-size:13px; color:var(--text-secondary); margin:0 0 6px 0; line-height:1.6;">
+          Operated by <strong>Wasim Ahmad Khanday</strong>, Authorized Common Services Center Village Level Entrepreneur (<strong>CSC VLE ID: 212515670018</strong> · MSME: UDYAM-JK-01-0041957).
+        </p>
+        <p style="font-size:13px; color:var(--text-secondary); margin:0;">
+          Center Address: Sangran Qazigund, District Anantnag, Jammu &amp; Kashmir 192221 · Helpline Phone: <a href="tel:+917006833767" style="color:#2455E6; font-weight:600; text-decoration:none;">+91 70068 33767</a> · Email: <a href="mailto:urnxtfd@gmail.com" style="color:#2455E6; font-weight:600; text-decoration:none;">urnxtfd@gmail.com</a>.
+        </p>
       </section>
 
       <footer style="background:#101A36; color:#E2E8F0; border-radius:14px; padding:14px; font-size:12px; line-height:1.6;">
@@ -1786,7 +1829,6 @@ export function renderHomepageSubstantiveHtml(
       </footer>
     </div>
   </main>
-  </div>
   </div>
   `;
 }

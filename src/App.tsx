@@ -338,24 +338,46 @@ export default function App() {
     }
   };
 
-  // Defer non-critical background pings so initial paint & hydration stay unblocked on mobile 4G
+  // Defer non-critical background pings strictly until after window.load + idle so FCP/LCP stay unblocked
   useEffect(() => {
     if (!initialBootstrap?.settings) {
       fetchPublicData();
     }
-    const scheduleIdle = (cb: () => void) => {
-      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
-        const id = (window as any).requestIdleCallback(cb, { timeout: 2500 });
-        return () => (window as any).cancelIdleCallback?.(id);
-      }
-      const timer = globalThis.setTimeout(cb, 1500);
-      return () => globalThis.clearTimeout(timer);
-    };
-    const cancelIdle = scheduleIdle(() => {
+    let cancelled = false;
+    let cancelIdle: (() => void) | null = null;
+
+    const runBackgroundPings = () => {
+      if (cancelled) return;
       fetch('/api/tracker/view', { method: 'POST' }).catch(() => {});
       refreshUnreadCount();
-    });
-    return cancelIdle;
+    };
+
+    const scheduleAfterLoad = () => {
+      if (cancelled) return;
+      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+        const id = (window as any).requestIdleCallback(runBackgroundPings, { timeout: 2500 });
+        cancelIdle = () => (window as any).cancelIdleCallback?.(id);
+      } else {
+        const timer = globalThis.setTimeout(runBackgroundPings, 1500);
+        cancelIdle = () => globalThis.clearTimeout(timer);
+      }
+    };
+
+    if (typeof document !== 'undefined' && document.readyState === 'complete') {
+      scheduleAfterLoad();
+      return () => {
+        cancelled = true;
+        cancelIdle?.();
+      };
+    }
+
+    const onLoad = () => scheduleAfterLoad();
+    window.addEventListener('load', onLoad, { once: true });
+    return () => {
+      cancelled = true;
+      window.removeEventListener('load', onLoad);
+      cancelIdle?.();
+    };
   }, []);
 
   useEffect(() => {
