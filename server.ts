@@ -181,6 +181,7 @@ import {
   ServiceClusterOverrideRecord,
   getDbRevision,
   onDbMutated,
+  flushPendingDbWrites,
 } from './src/dbServer';
 import { BoundedMemoryCache, safeJsonForHtmlScript } from './src/server/responseCache';
 import { buildHomepageFeedData } from './src/utils/homepageFeed';
@@ -244,6 +245,12 @@ const RAW_PORT = (process.env.PORT || '').trim();
 const PORT: number | string = RAW_PORT && !/^\d+$/.test(RAW_PORT) ? RAW_PORT : Number(RAW_PORT) || 3000;
 
 declare const __EMBEDDED_DIST_INDEX_HTML__: string | undefined;
+declare const __CSC_BUILD_VERSION__: string | undefined;
+
+const CSC_BUILD_VERSION =
+  (typeof __CSC_BUILD_VERSION__ === 'string' && __CSC_BUILD_VERSION__.trim()) ||
+  (process.env.CSC_BUILD_VERSION || '').trim() ||
+  'dev-local';
 
 const RAW_EMBEDDED_DIST_INDEX_HTML =
   typeof __EMBEDDED_DIST_INDEX_HTML__ === 'string' ? __EMBEDDED_DIST_INDEX_HTML__ : '';
@@ -389,41 +396,87 @@ function invalidatePublicCaches(reason = 'mutation'): void {
 
 onDbMutated(() => invalidatePublicCaches('db-write'));
 
+// Attach non-sensitive build version header & block internal/backup/config paths unconditionally
+app.use((req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-CSC-Build', CSC_BUILD_VERSION);
+  const p = (req.path || '/').toLowerCase();
+  if (
+    p === '/backups' ||
+    p.startsWith('/backups/') ||
+    p === '/deploy' ||
+    p.startsWith('/deploy/') ||
+    (IS_PRODUCTION_RUNTIME && (p === '/_dev-export' || p.startsWith('/_dev-export/'))) ||
+    p === '/data' ||
+    p.startsWith('/data/') ||
+    p === '/.env' ||
+    p.startsWith('/.env.') ||
+    p === '/.git' ||
+    p.startsWith('/.git/') ||
+    p === '/server.js' ||
+    p === '/server.cjs' ||
+    p === '/server.js.map' ||
+    p === '/server.cjs.map' ||
+    p === '/server.ts' ||
+    p === '/package.json' ||
+    p === '/package-lock.json' ||
+    p === '/tsconfig.json'
+  ) {
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    return res.status(404).type('text/plain; charset=utf-8').send('Not Found');
+  }
+  return next();
+});
+
 // Lightweight health check endpoints (zero sensitive internals exposed, never cached)
 app.get(['/api/health', '/health', '/_health'], (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
   res.setHeader('Pragma', 'no-cache');
   res.status(200).json({
     status: 'ok',
+    version: CSC_BUILD_VERSION,
     timestamp: new Date().toISOString(),
     uptimeSeconds: Math.floor((Date.now() - SERVER_STARTED_AT_MS) / 1000),
   });
 });
 
-// Strict no-store caching policy on admin, auth, payment, private user, and mutation endpoints
+// Strict no-store caching policy on admin, staff, auth, payment, private user, and mutation endpoints
 app.use((req: Request, res: Response, next: NextFunction) => {
   const p = req.path.toLowerCase();
+  const hasAuthHeader = Boolean(req.headers.authorization || req.headers['x-admin-token']);
+  const requestsUnpublished = req.query.includeAll === '1' || req.query.includeUnpublished === '1';
   const isPrivateOrMutation =
-    req.method !== 'GET' && req.method !== 'HEAD' ||
+    (req.method !== 'GET' && req.method !== 'HEAD') ||
+    hasAuthHeader ||
+    requestsUnpublished ||
     p.startsWith('/api/admin') ||
+    p.startsWith('/api/staff') ||
     p.startsWith('/api/payu') ||
     p.startsWith('/api/razorpay') ||
     p.startsWith('/api/upi') ||
     p.startsWith('/api/appointments') ||
+    p.startsWith('/api/applications') ||
+    p.startsWith('/api/requests') ||
     p.startsWith('/api/contact') ||
     p.startsWith('/api/track') ||
     p.startsWith('/api/push') ||
     p.startsWith('/api/whatsapp') ||
     p.startsWith('/api/events') ||
     p.startsWith('/api/tracker') ||
+    p.startsWith('/api/notifications/center') ||
+    p.startsWith('/notifications/center') ||
+    p.startsWith('/api/audit') ||
     p === '/admin' ||
     p === '/staff' ||
     p === '/apply' ||
+    p === '/dev/thumbnails' ||
     p.startsWith('/track');
 
   if (isPrivateOrMutation) {
     res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
+    if (hasAuthHeader) {
+      res.setHeader('Vary', 'Authorization, Cookie');
+    }
   }
   next();
 });
@@ -7015,6 +7068,7 @@ app.post('/api/thumbnails/save', async (req: Request, res: Response) => {
     });
 
     syncCustomPostsAndThumbnailsInMemory();
+    invalidatePublicCaches(`thumbnail-save:${postId}`);
 
     res.json({
       success: true,
@@ -7224,6 +7278,7 @@ app.post('/api/posts', async (req: Request, res: Response) => {
     }
 
     syncCustomPostsAndThumbnailsInMemory();
+    invalidatePublicCaches(`upsert-post:${slug}`);
 
     // Auto-trigger Web Push ONLY when a post transitions to 'published' for the first time (never on edits)
     let autoPushResult: any = null;
@@ -8254,7 +8309,9 @@ if (IS_PRODUCTION_RUNTIME) {
 
     if (indexHtml) {
       const reqPathLower = (req.path || '/').toLowerCase();
+      const hasAuthHeader = Boolean(req.headers.authorization || req.headers['x-admin-token']);
       const isPrivateRoute =
+        hasAuthHeader ||
         reqPathLower === '/admin' ||
         reqPathLower === '/staff' ||
         reqPathLower === '/apply' ||
@@ -8278,14 +8335,17 @@ if (IS_PRODUCTION_RUNTIME) {
 
       try {
         const { html: dynamicHtml, isNotFound, cacheControl } = renderDynamicMetaHtml(indexHtml, req);
+        const effectiveCacheControl = isPrivateRoute
+          ? 'private, no-store, no-cache, must-revalidate'
+          : cacheControl;
         res.setHeader('Content-Type', 'text/html; charset=utf-8');
-        res.setHeader('Cache-Control', cacheControl);
+        res.setHeader('Cache-Control', effectiveCacheControl);
         res.setHeader('X-CSC-Html-Source', htmlSource);
         res.setHeader('X-CSC-Cache', isPrivateRoute || isNotFound ? 'BYPASS' : 'MISS');
 
         if (!isPrivateRoute && !isNotFound) {
-          const ttlMs = cacheControl.includes('s-maxage=300') ? 300_000 : 60_000;
-          ssrHtmlCache.set(cacheKey, { html: dynamicHtml, isNotFound, cacheControl }, {
+          const ttlMs = effectiveCacheControl.includes('s-maxage=300') ? 300_000 : 60_000;
+          ssrHtmlCache.set(cacheKey, { html: dynamicHtml, isNotFound, cacheControl: effectiveCacheControl }, {
             ttlMs,
             tags: ['ssr', reqPathLower === '/' ? 'homepage' : 'page'],
             sizeBytes: Buffer.byteLength(dynamicHtml, 'utf-8'),
@@ -8309,6 +8369,34 @@ if (IS_PRODUCTION_RUNTIME) {
 // Setup Vite Dev Server / Local Development HTTP Listener
 async function startServer() {
   if (!IS_PRODUCTION_RUNTIME) {
+    // Dev-only allowlisted download route for the generated Hostinger deployment archives (never mounted in production)
+    const DEV_EXPORT_FILES: Record<string, { fileName: string; contentType: string }> = {
+      'cscdost-hostinger-deploy.tar.gz': {
+        fileName: 'cscdost-hostinger-deploy.tar.gz',
+        contentType: 'application/gzip',
+      },
+      'cscdost-hostinger-deploy.zip': {
+        fileName: 'cscdost-hostinger-deploy.zip',
+        contentType: 'application/zip',
+      },
+    };
+    app.get('/_dev-export/:archive', (req: Request, res: Response) => {
+      const key = String(req.params.archive || '');
+      const spec = DEV_EXPORT_FILES[key];
+      if (!spec) {
+        return res.status(404).type('text/plain; charset=utf-8').send('Not Found');
+      }
+      const deployDir = path.resolve(process.cwd(), 'deploy');
+      const targetPath = path.resolve(deployDir, spec.fileName);
+      if (!targetPath.startsWith(deployDir + path.sep) || !fs.existsSync(targetPath)) {
+        return res.status(404).type('text/plain; charset=utf-8').send('Package not found');
+      }
+      res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+      res.setHeader('Content-Type', spec.contentType);
+      res.setHeader('Content-Disposition', `attachment; filename="${spec.fileName}"`);
+      return res.sendFile(targetPath);
+    });
+
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
@@ -8396,12 +8484,35 @@ async function startServer() {
     const onListen = () => {
       const distStatus = HAS_DISK_BUILT_INDEX ? 'ready(disk)' : EMBEDDED_DIST_INDEX_HTML ? 'ready(embedded)' : 'missing';
       const listenTarget = typeof PORT === 'string' ? PORT : `http://0.0.0.0:${PORT}`;
-      console.log(`🚀 CSC DOST Server successfully started on ${listenTarget} (mode=${IS_PRODUCTION_RUNTIME ? 'production' : 'development'}, dist=${distStatus})`);
+      console.log(`🚀 CSC DOST Server successfully started on ${listenTarget} (mode=${IS_PRODUCTION_RUNTIME ? 'production' : 'development'}, dist=${distStatus}, build=${CSC_BUILD_VERSION})`);
     };
     const httpServer = app.listen(PORT, onListen);
     httpServer.on('error', (err) => {
       console.error('[CSC DOST] HTTP server listen error:', err);
     });
+
+    if (!(globalThis as any).__cscShutdownHandlersInstalled) {
+      (globalThis as any).__cscShutdownHandlersInstalled = true;
+      let shuttingDown = false;
+      const gracefulShutdown = (signal: string) => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        try {
+          flushPendingDbWrites();
+        } catch (flushErr) {
+          console.error(`[CSC DOST] Error flushing DB during ${signal}:`, flushErr);
+        }
+        httpServer.close(() => {
+          process.exit(0);
+        });
+        setTimeout(() => process.exit(0), 2500).unref();
+      };
+      process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+      process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+      process.on('beforeExit', () => {
+        flushPendingDbWrites();
+      });
+    }
   }
 }
 

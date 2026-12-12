@@ -5,7 +5,29 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig, type Plugin, type ResolvedConfig} from 'vite';
 
-function buildExpressServerPlugin(): Plugin {
+function generateBuildVersion(): string {
+  if (process.env.CSC_BUILD_VERSION && process.env.CSC_BUILD_VERSION.trim()) {
+    return process.env.CSC_BUILD_VERSION.trim();
+  }
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `csc-${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}`;
+}
+
+function buildVersionMetaPlugin(buildVersion: string): Plugin {
+  return {
+    name: 'csc-dost-build-version-meta',
+    transformIndexHtml(html) {
+      const metaTag = `    <meta name="csc-build" content="${buildVersion}" />\n`;
+      if (html.includes('name="csc-build"')) {
+        return html.replace(/<meta\s+name="csc-build"\s+content="[^"]*"\s*\/?>/i, `<meta name="csc-build" content="${buildVersion}" />`);
+      }
+      return html.replace(/<\/head>/i, `${metaTag}  </head>`);
+    },
+  };
+}
+
+function buildExpressServerPlugin(buildVersion: string): Plugin {
   let resolvedConfig: ResolvedConfig | null = null;
   return {
     name: 'csc-dost-build-express-server',
@@ -39,6 +61,7 @@ function buildExpressServerPlugin(): Plugin {
         sourcemap: true,
         define: {
           __EMBEDDED_DIST_INDEX_HTML__: JSON.stringify(distIndexHtml),
+          __CSC_BUILD_VERSION__: JSON.stringify(buildVersion),
         },
       };
 
@@ -46,16 +69,22 @@ function buildExpressServerPlugin(): Plugin {
       await esbuild({...sharedOptions, format: 'cjs', sourcemap: true, outfile: rootServerPath});
 
       console.log(
-        `[build-express-server] Bundled CJS ${path.relative(rootDir, rootServerPath)} with embedded ${path.relative(rootDir, distIndexPath)}`
+        `[build-express-server] Bundled CJS ${path.relative(rootDir, rootServerPath)} (version=${buildVersion}) with embedded ${path.relative(rootDir, distIndexPath)}`
       );
     },
   };
 }
 
 export default defineConfig(() => {
+  const buildVersion = generateBuildVersion();
   return {
     base: '/',
-    plugins: [react(), tailwindcss(), buildExpressServerPlugin()],
+    plugins: [
+      react(),
+      tailwindcss(),
+      buildVersionMetaPlugin(buildVersion),
+      buildExpressServerPlugin(buildVersion),
+    ],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
@@ -78,25 +107,33 @@ export default defineConfig(() => {
       rollupOptions: {
         output: {
           manualChunks(id) {
-            if (id.includes('node_modules')) {
-              if (id.includes('pdfjs-dist')) return 'vendor-pdfjs';
-              if (id.includes('pdf-lib') || id.includes('@pdf-lib')) return 'vendor-pdf-lib';
-              if (id.includes('jszip')) return 'vendor-jszip';
-              if (id.includes('qrcode')) return 'vendor-qrcode';
-              if (id.includes('firebase')) return 'vendor-firebase';
-              if (id.includes('@supabase')) return 'vendor-supabase';
-              if (id.includes('lucide-react')) return 'vendor-lucide';
+            const normId = id.replace(/\\/g, '/');
+            if (normId.includes('node_modules')) {
+              if (normId.includes('pdfjs-dist')) return 'vendor-pdfjs';
+              if (normId.includes('pdf-lib') || normId.includes('@pdf-lib')) return 'vendor-pdf-lib';
+              if (normId.includes('jszip')) return 'vendor-jszip';
+              if (normId.includes('qrcode')) return 'vendor-qrcode';
+              if (normId.includes('firebase')) return 'vendor-firebase';
+              if (normId.includes('@supabase')) return 'vendor-supabase';
+              if (normId.includes('lucide-react')) return 'vendor-lucide';
               if (
-                id.includes('/react/') ||
-                id.includes('/react-dom/') ||
-                id.includes('/scheduler/')
+                normId.includes('/react/') ||
+                normId.includes('/react-dom/') ||
+                normId.includes('/scheduler/')
               ) {
                 return 'vendor-react';
               }
             }
-            if (id.includes('/src/data/sarkariData')) return 'data-sarkari';
-            if (id.includes('/src/data/guidesData')) return 'data-guides';
-            if (id.includes('/src/servicesData')) return 'data-services';
+            if (
+              normId.includes('/src/data/sarkariMeta') ||
+              normId.includes('/src/data/sarkariMigration') ||
+              normId.includes('/src/data/servicesMeta')
+            ) {
+              return 'portal-meta';
+            }
+            if (/\/src\/data\/sarkariData\.tsx?$/i.test(normId)) return 'data-sarkari';
+            if (/\/src\/data\/guidesData\.tsx?$/i.test(normId)) return 'data-guides';
+            if (/\/src\/servicesData\.tsx?$/i.test(normId)) return 'data-services';
             return undefined;
           },
         },

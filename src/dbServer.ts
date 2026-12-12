@@ -228,6 +228,63 @@ function initDb() {
   }
 }
 
+let deferredMetricsFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingViewsDelta = 0;
+const pendingServiceDemandDeltas = new Map<
+  string,
+  { views: number; clicks: number; enquiries: number; lastViewedAt: string }
+>();
+const pendingFormDownloadDeltas = new Map<
+  string,
+  { clicks: number; lastDownloadedAt: string }
+>();
+
+function hasPendingMetricDeltas(): boolean {
+  return (
+    pendingViewsDelta > 0 ||
+    pendingServiceDemandDeltas.size > 0 ||
+    pendingFormDownloadDeltas.size > 0
+  );
+}
+
+function clearPendingMetricDeltas(): void {
+  pendingViewsDelta = 0;
+  pendingServiceDemandDeltas.clear();
+  pendingFormDownloadDeltas.clear();
+}
+
+function applyPendingMetricDeltas(target: DatabaseSchema): void {
+  if (pendingViewsDelta > 0) {
+    target.views = (Number(target.views) || 0) + pendingViewsDelta;
+  }
+  if (pendingServiceDemandDeltas.size > 0) {
+    if (!target.serviceStats || typeof target.serviceStats !== 'object') {
+      target.serviceStats = {};
+    }
+    for (const [serviceId, delta] of pendingServiceDemandDeltas.entries()) {
+      const prev = target.serviceStats[serviceId] || { views: 0, clicks: 0, enquiries: 0 };
+      target.serviceStats[serviceId] = {
+        views: (Number(prev.views) || 0) + delta.views,
+        clicks: (Number(prev.clicks) || 0) + delta.clicks,
+        enquiries: (Number(prev.enquiries) || 0) + delta.enquiries,
+        lastViewedAt: delta.lastViewedAt || prev.lastViewedAt,
+      };
+    }
+  }
+  if (pendingFormDownloadDeltas.size > 0) {
+    if (!target.formDownloadStats || typeof target.formDownloadStats !== 'object') {
+      target.formDownloadStats = {};
+    }
+    for (const [slug, delta] of pendingFormDownloadDeltas.entries()) {
+      const prev = target.formDownloadStats[slug] || { clicks: 0 };
+      target.formDownloadStats[slug] = {
+        clicks: (Number(prev.clicks) || 0) + delta.clicks,
+        lastDownloadedAt: delta.lastDownloadedAt || prev.lastDownloadedAt,
+      };
+    }
+  }
+}
+
 export function getDb(): DatabaseSchema {
   initDb();
   const now = Date.now();
@@ -245,6 +302,10 @@ export function getDb(): DatabaseSchema {
       }
       const content = fs.readFileSync(DB_PATH, 'utf-8');
       const parsed = normalizeLoadedDb(JSON.parse(content));
+      // Preserve any unsaved debounced counter increments on top of externally updated disk data
+      if (hasPendingMetricDeltas()) {
+        applyPendingMetricDeltas(parsed);
+      }
       memoryDb = parsed;
       lastLoadedMtimeMs = stat.mtimeMs;
       return parsed;
@@ -258,12 +319,10 @@ export function getDb(): DatabaseSchema {
   return memoryDb;
 }
 
-let deferredMetricsFlushTimer: ReturnType<typeof setTimeout> | null = null;
-
 function writeDbToDiskSilent(data: DatabaseSchema): void {
   try {
     initDb();
-    const tempPath = `${DB_PATH}.tmp`;
+    const tempPath = `${DB_PATH}.${process.pid}.tmp`;
     fs.writeFileSync(tempPath, JSON.stringify(data, null, 2), 'utf-8');
     fs.renameSync(tempPath, DB_PATH);
     try {
@@ -281,22 +340,68 @@ export function saveDb(data: DatabaseSchema): void {
     clearTimeout(deferredMetricsFlushTimer);
     deferredMetricsFlushTimer = null;
   }
+  // Pending metric deltas were already applied to memoryDb (`data`), so clear before persisting
+  clearPendingMetricDeltas();
   writeDbToDiskSilent(data);
   notifyDbMutated();
+}
+
+/**
+ * Flush any buffered view/download/service counter deltas safely to disk.
+ * Re-reads disk first if modified externally so debounced counters can NEVER
+ * overwrite newer article, post, or admin database changes.
+ */
+export function flushPendingDbWrites(): boolean {
+  if (deferredMetricsFlushTimer) {
+    clearTimeout(deferredMetricsFlushTimer);
+    deferredMetricsFlushTimer = null;
+  }
+  if (!hasPendingMetricDeltas()) {
+    return false;
+  }
+
+  try {
+    initDb();
+    let targetDb: DatabaseSchema | null = memoryDb;
+    let reloadedFromDisk = false;
+
+    if (fs.existsSync(DB_PATH)) {
+      const stat = fs.statSync(DB_PATH);
+      if (!targetDb || stat.mtimeMs !== lastLoadedMtimeMs) {
+        const content = fs.readFileSync(DB_PATH, 'utf-8');
+        targetDb = normalizeLoadedDb(JSON.parse(content));
+        reloadedFromDisk = true;
+      }
+    }
+
+    if (!targetDb) {
+      targetDb = JSON.parse(JSON.stringify(DEFAULT_DB));
+      reloadedFromDisk = true;
+    }
+
+    if (reloadedFromDisk) {
+      applyPendingMetricDeltas(targetDb);
+    }
+
+    memoryDb = targetDb;
+    clearPendingMetricDeltas();
+    writeDbToDiskSilent(targetDb);
+    return true;
+  } catch (err) {
+    console.warn('Deferred metrics flush warning:', err);
+    return false;
+  }
 }
 
 /**
  * Debounced write for high-frequency counters (views, service clicks, download clicks)
  * so traffic spikes never trigger synchronous disk writes or flush public SSR caches.
  */
-function saveDbMetricsDeferred(data: DatabaseSchema): void {
-  memoryDb = data;
+function scheduleMetricsFlush(): void {
   if (deferredMetricsFlushTimer) return;
   deferredMetricsFlushTimer = setTimeout(() => {
     deferredMetricsFlushTimer = null;
-    if (memoryDb) {
-      writeDbToDiskSilent(memoryDb);
-    }
+    flushPendingDbWrites();
   }, 15000);
   if (typeof (deferredMetricsFlushTimer as any).unref === 'function') {
     (deferredMetricsFlushTimer as any).unref();
@@ -611,7 +716,8 @@ export function deleteGalleryItem(id: string): boolean {
 export function incrementViews(): number {
   const db = getDb();
   db.views = (db.views || 0) + 1;
-  saveDbMetricsDeferred(db);
+  pendingViewsDelta += 1;
+  scheduleMetricsFlush();
   return db.views;
 }
 
@@ -1998,16 +2104,32 @@ export function recordServiceDemandEvent(
     db.serviceStats = {};
   }
   const cleanId = String(serviceId || '').trim();
+  const nowIso = new Date().toISOString();
   const prev = db.serviceStats[cleanId] || { views: 0, clicks: 0, enquiries: 0 };
+  const addViews = eventType === 'view' ? 1 : 0;
+  const addClicks = eventType === 'click' ? 1 : 0;
+  const addEnquiries = eventType === 'enquiry' ? 1 : 0;
   const next: ServiceDemandRecord = {
-    views: prev.views + (eventType === 'view' ? 1 : 0),
-    clicks: prev.clicks + (eventType === 'click' ? 1 : 0),
-    enquiries: prev.enquiries + (eventType === 'enquiry' ? 1 : 0),
-    lastViewedAt: new Date().toISOString(),
+    views: prev.views + addViews,
+    clicks: prev.clicks + addClicks,
+    enquiries: prev.enquiries + addEnquiries,
+    lastViewedAt: nowIso,
   };
   if (cleanId) {
     db.serviceStats[cleanId] = next;
-    saveDbMetricsDeferred(db);
+    const prevDelta = pendingServiceDemandDeltas.get(cleanId) || {
+      views: 0,
+      clicks: 0,
+      enquiries: 0,
+      lastViewedAt: nowIso,
+    };
+    pendingServiceDemandDeltas.set(cleanId, {
+      views: prevDelta.views + addViews,
+      clicks: prevDelta.clicks + addClicks,
+      enquiries: prevDelta.enquiries + addEnquiries,
+      lastViewedAt: nowIso,
+    });
+    scheduleMetricsFlush();
   }
   return next;
 }
@@ -2062,14 +2184,23 @@ export function incrementFormDownloadClick(slug: string): FormDownloadStatsRecor
     db.formDownloadStats = {};
   }
   const cleanSlug = String(slug || '').trim();
+  const nowIso = new Date().toISOString();
   const prev = db.formDownloadStats[cleanSlug] || { clicks: 0 };
   const next: FormDownloadStatsRecord = {
     clicks: (Number(prev.clicks) || 0) + 1,
-    lastDownloadedAt: new Date().toISOString(),
+    lastDownloadedAt: nowIso,
   };
   if (cleanSlug) {
     db.formDownloadStats[cleanSlug] = next;
-    saveDbMetricsDeferred(db);
+    const prevDelta = pendingFormDownloadDeltas.get(cleanSlug) || {
+      clicks: 0,
+      lastDownloadedAt: nowIso,
+    };
+    pendingFormDownloadDeltas.set(cleanSlug, {
+      clicks: prevDelta.clicks + 1,
+      lastDownloadedAt: nowIso,
+    });
+    scheduleMetricsFlush();
   }
   return next;
 }
