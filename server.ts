@@ -122,6 +122,10 @@ import {
   upsertCustomSarkariPost,
   getCustomSarkariPosts,
   deleteCustomSarkariPost,
+  getFormArticleOverrides,
+  upsertFormArticleOverride,
+  getFormDownloadStats,
+  incrementFormDownloadClick,
   WhatsAppPublishStatus,
   getWhatsAppPublisherConfig,
   saveWhatsAppPublisherConfig,
@@ -4501,6 +4505,7 @@ syncCustomPostsAndThumbnailsInMemory();
 function getAllMergedSarkariPosts(): SarkariItem[] {
   const thumbnailsMap = getPostThumbnailsMap();
   const healthOverrides = getPostHealthOverrides();
+  const formOverrides = getFormArticleOverrides();
   const mergedMap = new Map<string, SarkariItem>();
 
   for (const item of SARKARI_DATA) {
@@ -4519,6 +4524,7 @@ function getAllMergedSarkariPosts(): SarkariItem[] {
     .map((item) => {
       const savedThumb = thumbnailsMap[item.id];
       const ov = healthOverrides[item.id];
+      const formOv = formOverrides[item.id];
       let next: SarkariItem = item;
       if (savedThumb && savedThumb.thumbnailUrl) {
         next = {
@@ -4548,6 +4554,31 @@ function getAllMergedSarkariPosts(): SarkariItem[] {
           updatedAt: ov.updatedAt || next.updatedAt,
         };
       }
+      if (formOv) {
+        const mergedFormArticle = next.formArticle
+          ? {
+              ...next.formArticle,
+              ...(formOv.formArticle || {}),
+              documentMeta: {
+                ...next.formArticle.documentMeta,
+                ...((formOv.formArticle && formOv.formArticle.documentMeta) || {}),
+              },
+            }
+          : undefined;
+        next = {
+          ...next,
+          title: formOv.title || next.title,
+          seoTitle: formOv.seoTitle !== undefined ? formOv.seoTitle : next.seoTitle,
+          seoDescription: formOv.seoDescription !== undefined ? formOv.seoDescription : next.seoDescription,
+          shortInfo: formOv.shortInfo || formOv.seoDescription || next.shortInfo,
+          publicationStatus: formOv.publicationStatus || next.publicationStatus,
+          updatedAt: formOv.updatedAt || next.updatedAt,
+          faq: Array.isArray(formOv.faq) ? formOv.faq : next.faq,
+          thumbnailUrl: mergedFormArticle?.featuredImageUrl || next.thumbnailUrl,
+          officialNotificationUrl: mergedFormArticle?.pdfUrl || next.officialNotificationUrl,
+          formArticle: mergedFormArticle,
+        };
+      }
       return next;
     })
     .sort(
@@ -4556,6 +4587,303 @@ function getAllMergedSarkariPosts(): SarkariItem[] {
         parseSarkariDateSortValue(a.postDate || a.documentDate)
     );
 }
+
+// Helper: Resolve real public PDF path safely inside PUBLIC_DIR/downloads or DIST_DIR/downloads
+function resolveStoredPublicAsset(relativeUrlPath: string): { exists: boolean; fileSizeBytes: number; fileSizeFormatted: string } {
+  try {
+    const cleanRel = String(relativeUrlPath || '').split('?')[0].replace(/^\/+/, '');
+    if (!cleanRel || cleanRel.includes('..')) {
+      return { exists: false, fileSizeBytes: 0, fileSizeFormatted: '' };
+    }
+    const candidates = [
+      path.resolve(PUBLIC_DIR, cleanRel),
+      path.resolve(DIST_DIR, cleanRel),
+    ];
+    for (const resolved of candidates) {
+      const allowedPublic = resolved.startsWith(path.resolve(PUBLIC_DIR) + path.sep);
+      const allowedDist = resolved.startsWith(path.resolve(DIST_DIR) + path.sep);
+      if (!allowedPublic && !allowedDist) continue;
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
+        const bytes = fs.statSync(resolved).size;
+        const kb = Math.max(1, Math.round(bytes / 1024));
+        const formatted = kb >= 1024 ? `${(bytes / (1024 * 1024)).toFixed(2)} MB` : `Approximately ${kb} KB`;
+        return { exists: true, fileSizeBytes: bytes, fileSizeFormatted: formatted };
+      }
+    }
+  } catch {}
+  return { exists: false, fileSizeBytes: 0, fileSizeFormatted: '' };
+}
+
+function isValidAdminSafeUrl(raw: string): boolean {
+  const clean = String(raw || '').trim();
+  if (!clean) return false;
+  if (clean.startsWith('/downloads/') || clean.startsWith('/images/')) {
+    return !clean.includes('..');
+  }
+  try {
+    const u = new URL(clean);
+    return u.protocol === 'https:' || u.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function isValidYouTubeUrlOrEmpty(raw: string): boolean {
+  const clean = String(raw || '').trim();
+  if (!clean) return true;
+  try {
+    const u = new URL(clean);
+    const host = u.hostname.replace(/^www\./i, '').toLowerCase();
+    return (
+      (u.protocol === 'https:' || u.protocol === 'http:') &&
+      (host === 'youtube.com' || host === 'm.youtube.com' || host === 'youtu.be' || host === 'youtube-nocookie.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Public: Verify PDF existence & fetch real download stats for a form article
+app.get('/api/form-articles/:slug/meta', (req: Request, res: Response) => {
+  const slug = String(req.params.slug || '').trim();
+  if (!/^[a-z0-9-]+$/i.test(slug)) {
+    return res.status(400).json({ success: false, message: 'Invalid article slug' });
+  }
+  const merged = getAllMergedSarkariPosts();
+  const item = merged.find((p) => p.id === slug && p.formArticle);
+  if (!item || !item.formArticle) {
+    return res.status(404).json({ success: false, message: 'Form article not found' });
+  }
+  const pdfInfo = resolveStoredPublicAsset(item.formArticle.pdfUrl);
+  const stats = getFormDownloadStats()[slug] || { clicks: 0 };
+  return res.json({
+    success: true,
+    slug,
+    exists: pdfInfo.exists,
+    fileSizeBytes: pdfInfo.fileSizeBytes,
+    fileSizeFormatted: pdfInfo.fileSizeFormatted || item.formArticle.documentMeta.fileSize,
+    downloadCount: stats.clicks || 0,
+    pdfUrl: item.formArticle.pdfUrl,
+    featuredImageUrl: item.formArticle.featuredImageUrl,
+    youtubeVideoUrl: item.formArticle.youtubeVideoUrl || '',
+  });
+});
+
+// Public: Record an actual PDF download click (only when file genuinely exists)
+app.post('/api/form-articles/:slug/download-click', (req: Request, res: Response) => {
+  const slug = String(req.params.slug || '').trim();
+  if (!/^[a-z0-9-]+$/i.test(slug)) {
+    return res.status(400).json({ success: false, message: 'Invalid article slug' });
+  }
+  const merged = getAllMergedSarkariPosts();
+  const item = merged.find((p) => p.id === slug && p.formArticle && isPublishedSarkariItem(p));
+  if (!item || !item.formArticle) {
+    return res.status(404).json({ success: false, message: 'Form article not found' });
+  }
+  const pdfInfo = resolveStoredPublicAsset(item.formArticle.pdfUrl);
+  if (!pdfInfo.exists) {
+    return res.status(404).json({ success: false, message: 'PDF file does not exist on server' });
+  }
+  const updated = incrementFormDownloadClick(slug);
+  return res.json({ success: true, clicks: updated.clicks, lastDownloadedAt: updated.lastDownloadedAt });
+});
+
+// Admin: List all downloadable form articles with live PDF status & download stats
+app.get('/api/admin/form-articles', authenticateAdmin, (_req: Request, res: Response) => {
+  const merged = getAllMergedSarkariPosts().filter((p) => Boolean(p.formArticle));
+  const allStats = getFormDownloadStats();
+  const articles = merged.map((item) => {
+    const pdfInfo = resolveStoredPublicAsset(item.formArticle!.pdfUrl);
+    const st = allStats[item.id] || { clicks: 0 };
+    return {
+      slug: item.id,
+      item,
+      pdfExists: pdfInfo.exists,
+      fileSizeFormatted: pdfInfo.fileSizeFormatted || item.formArticle!.documentMeta.fileSize,
+      downloadClicks: st.clicks || 0,
+      lastDownloadedAt: st.lastDownloadedAt,
+    };
+  });
+  return res.json({ success: true, articles });
+});
+
+// Admin: Update title, content, YouTube URL, important links, SEO, and publish/unpublish status
+app.put('/api/admin/form-articles/:slug', authenticateAdmin, (req: Request, res: Response) => {
+  const slug = String(req.params.slug || '').trim();
+  if (!/^[a-z0-9-]+$/i.test(slug)) {
+    return res.status(400).json({ success: false, message: 'Invalid article slug' });
+  }
+  const merged = getAllMergedSarkariPosts();
+  const target = merged.find((p) => p.id === slug && p.formArticle);
+  if (!target || !target.formArticle) {
+    return res.status(404).json({ success: false, message: 'Form article not found' });
+  }
+
+  const body = req.body || {};
+  const fa = body.formArticle || {};
+
+  if (fa.youtubeVideoUrl !== undefined && !isValidYouTubeUrlOrEmpty(fa.youtubeVideoUrl)) {
+    return res.status(400).json({ success: false, message: 'Please enter a valid YouTube URL or leave blank.' });
+  }
+
+  if (Array.isArray(fa.importantLinks)) {
+    for (const lnk of fa.importantLinks) {
+      if (!lnk || !isValidAdminSafeUrl(lnk.url)) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid URL in Important Links: ${String(lnk?.label || lnk?.url || '')}`,
+        });
+      }
+    }
+  }
+
+  if (fa.pdfUrl && !isValidAdminSafeUrl(fa.pdfUrl)) {
+    return res.status(400).json({ success: false, message: 'Invalid PDF URL.' });
+  }
+  if (fa.featuredImageUrl && !isValidAdminSafeUrl(fa.featuredImageUrl)) {
+    return res.status(400).json({ success: false, message: 'Invalid featured image URL.' });
+  }
+
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, '0');
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const yyyy = now.getFullYear();
+
+  const saved = upsertFormArticleOverride(slug, {
+    title: typeof body.title === 'string' && body.title.trim() ? body.title.trim() : target.title,
+    seoTitle: typeof body.seoTitle === 'string' ? body.seoTitle.trim() : target.seoTitle,
+    seoDescription: typeof body.seoDescription === 'string' ? body.seoDescription.trim() : target.seoDescription,
+    shortInfo: typeof body.seoDescription === 'string' && body.seoDescription.trim() ? body.seoDescription.trim() : target.shortInfo,
+    publicationStatus: body.publicationStatus === 'draft' ? 'draft' : 'published',
+    updatedAt: `${dd}/${mm}/${yyyy}`,
+    formArticle: {
+      ...(fa.featuredImageUrl ? { featuredImageUrl: String(fa.featuredImageUrl).trim() } : {}),
+      ...(fa.pdfUrl ? { pdfUrl: String(fa.pdfUrl).trim() } : {}),
+      ...(fa.pdfFileName ? { pdfFileName: String(fa.pdfFileName).trim() } : {}),
+      youtubeVideoUrl: typeof fa.youtubeVideoUrl === 'string' ? fa.youtubeVideoUrl.trim() : target.formArticle.youtubeVideoUrl || '',
+      ...(Array.isArray(fa.introParagraphs) ? { introParagraphs: fa.introParagraphs.map(String) } : {}),
+      ...(Array.isArray(fa.whatIsCbdcParagraphs) ? { whatIsCbdcParagraphs: fa.whatIsCbdcParagraphs.map(String) } : {}),
+      ...(Array.isArray(fa.whoShouldFill) ? { whoShouldFill: fa.whoShouldFill.map(String) } : {}),
+      ...(Array.isArray(fa.howToFillSteps) ? { howToFillSteps: fa.howToFillSteps.map(String) } : {}),
+      ...(Array.isArray(fa.importantNoticeLines) ? { importantNoticeLines: fa.importantNoticeLines.map(String) } : {}),
+      ...(Array.isArray(fa.importantLinks) ? { importantLinks: fa.importantLinks } : {}),
+    },
+  });
+
+  return res.json({ success: true, override: saved });
+});
+
+// Admin: Upload & replace PDF permanently (validated PDF magic bytes + confined path)
+app.post('/api/admin/form-articles/:slug/upload-pdf', authenticateAdmin, (req: Request, res: Response) => {
+  try {
+    const slug = String(req.params.slug || '').trim();
+    if (!/^[a-z0-9-]+$/i.test(slug)) {
+      return res.status(400).json({ success: false, message: 'Invalid article slug' });
+    }
+    const { fileName, contentBase64 } = req.body || {};
+    if (!contentBase64 || typeof contentBase64 !== 'string') {
+      return res.status(400).json({ success: false, message: 'Missing PDF content.' });
+    }
+    const buf = Buffer.from(contentBase64, 'base64');
+    if (buf.length < 100 || buf.length > 15 * 1024 * 1024) {
+      return res.status(400).json({ success: false, message: 'PDF must be between 100 bytes and 15 MB.' });
+    }
+    // Strict PDF magic-byte check (%PDF-)
+    if (buf.subarray(0, 5).toString('ascii') !== '%PDF-') {
+      return res.status(400).json({ success: false, message: 'Uploaded file is not a valid PDF document.' });
+    }
+
+    const rawBase = path.basename(String(fileName || 'JK-AAY-PHH-CBDC-Form-2026.pdf')).replace(/[^a-zA-Z0-9._-]/g, '-');
+    const safeFileName = rawBase.toLowerCase().endsWith('.pdf') ? rawBase : `${rawBase}.pdf`;
+    const publicDownloadsDir = path.resolve(PUBLIC_DIR, 'downloads');
+    fs.mkdirSync(publicDownloadsDir, { recursive: true });
+
+    const targetPublicPath = path.resolve(publicDownloadsDir, safeFileName);
+    if (!targetPublicPath.startsWith(publicDownloadsDir + path.sep)) {
+      return res.status(400).json({ success: false, message: 'Invalid target file path.' });
+    }
+    fs.writeFileSync(targetPublicPath, buf);
+
+    // Mirror into dist/downloads if production dist directory exists
+    if (fs.existsSync(DIST_DIR)) {
+      const distDownloadsDir = path.resolve(DIST_DIR, 'downloads');
+      fs.mkdirSync(distDownloadsDir, { recursive: true });
+      const targetDistPath = path.resolve(distDownloadsDir, safeFileName);
+      if (targetDistPath.startsWith(distDownloadsDir + path.sep)) {
+        fs.writeFileSync(targetDistPath, buf);
+      }
+    }
+
+    const kb = Math.max(1, Math.round(buf.length / 1024));
+    const fileSizeFormatted = kb >= 1024 ? `${(buf.length / (1024 * 1024)).toFixed(2)} MB` : `Approximately ${kb} KB`;
+    const pdfUrl = `/downloads/${safeFileName}`;
+
+    upsertFormArticleOverride(slug, {
+      formArticle: {
+        pdfUrl,
+        pdfFileName: safeFileName,
+        documentMeta: { fileSize: fileSizeFormatted },
+      },
+    });
+
+    return res.json({ success: true, pdfUrl, pdfFileName: safeFileName, fileSizeFormatted });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err?.message || 'Failed to save uploaded PDF.' });
+  }
+});
+
+// Admin: Upload & replace Featured Banner Image permanently (validated JPEG/PNG/WebP magic bytes + confined path)
+app.post('/api/admin/form-articles/:slug/upload-image', authenticateAdmin, (req: Request, res: Response) => {
+  try {
+    const slug = String(req.params.slug || '').trim();
+    if (!/^[a-z0-9-]+$/i.test(slug)) {
+      return res.status(400).json({ success: false, message: 'Invalid article slug' });
+    }
+    const { contentBase64 } = req.body || {};
+    if (!contentBase64 || typeof contentBase64 !== 'string') {
+      return res.status(400).json({ success: false, message: 'Missing image content.' });
+    }
+    const buf = Buffer.from(contentBase64, 'base64');
+    if (buf.length < 100 || buf.length > 8 * 1024 * 1024) {
+      return res.status(400).json({ success: false, message: 'Image must be under 8 MB.' });
+    }
+
+    let ext = '';
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) ext = '.jpg';
+    else if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) ext = '.png';
+    else if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') ext = '.webp';
+    else {
+      return res.status(400).json({ success: false, message: 'Only JPG, PNG, or WebP images are supported.' });
+    }
+
+    const safeName = `${slug}-banner-${Date.now()}${ext}`;
+    const publicImagesDir = path.resolve(PUBLIC_DIR, 'images');
+    fs.mkdirSync(publicImagesDir, { recursive: true });
+    const targetPublicPath = path.resolve(publicImagesDir, safeName);
+    if (!targetPublicPath.startsWith(publicImagesDir + path.sep)) {
+      return res.status(400).json({ success: false, message: 'Invalid image path.' });
+    }
+    fs.writeFileSync(targetPublicPath, buf);
+
+    if (fs.existsSync(DIST_DIR)) {
+      const distImagesDir = path.resolve(DIST_DIR, 'images');
+      fs.mkdirSync(distImagesDir, { recursive: true });
+      const targetDistPath = path.resolve(distImagesDir, safeName);
+      if (targetDistPath.startsWith(distImagesDir + path.sep)) {
+        fs.writeFileSync(targetDistPath, buf);
+      }
+    }
+
+    const featuredImageUrl = `/images/${safeName}`;
+    upsertFormArticleOverride(slug, {
+      formArticle: { featuredImageUrl },
+    });
+
+    return res.json({ success: true, featuredImageUrl });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, message: err?.message || 'Failed to save banner image.' });
+  }
+});
 
 // Public & Admin Sarkari Posts Feed (Excludes draft/archived/merged unless includeAll=1)
 app.get('/api/sarkari-posts', (req: Request, res: Response) => {
@@ -6825,7 +7153,12 @@ function renderDynamicMetaHtml(rawHtml: string, req: Request): { html: string; i
       title = formatPostSeoTitle(item);
       description = formatPostSeoDescription(item);
       const thumbHash = computeThumbnailVersionHash(item);
-      ogImage = `${baseOrigin}/api/og-image/${encodeURIComponent(item.id)}.png?v=${thumbHash}`;
+      const customFeatured = item.formArticle?.featuredImageUrl;
+      ogImage = customFeatured
+        ? (/^https?:\/\//i.test(customFeatured)
+            ? customFeatured
+            : `${baseOrigin}${customFeatured.startsWith('/') ? customFeatured : `/${customFeatured}`}`)
+        : `${baseOrigin}/api/og-image/${encodeURIComponent(item.id)}.png?v=${thumbHash}`;
       canonicalUrl = `${SITE_ORIGIN}/post/${item.id}`;
       const isDuplicatePost = Boolean(item.duplicateOfId) || Boolean(KNOWN_DUPLICATE_MAP[item.id]);
       robotsContent =
@@ -6834,9 +7167,16 @@ function renderDynamicMetaHtml(rawHtml: string, req: Request): { html: string; i
           : 'index, follow';
       ogType = 'article';
       articlePublishedDate = toIsoDate(item.postDate);
+      const isSchemePost = item.category === 'govt_schemes' || item.noticeType === 'scheme';
       const isIgnouPost = isIgnouItem(item);
       const isEducationPost = isEducationSarkariItem(item);
-      breadcrumbItems = isIgnouPost
+      breadcrumbItems = isSchemePost
+        ? [
+            { name: 'Home', url: `${SITE_ORIGIN}/` },
+            { name: 'Government Schemes', url: `${SITE_ORIGIN}/schemes` },
+            { name: item.title, url: canonicalUrl }
+          ]
+        : isIgnouPost
         ? [
             { name: 'Home', url: `${SITE_ORIGIN}/` },
             { name: 'Education & Admissions', url: `${SITE_ORIGIN}/education` },
@@ -7082,7 +7422,7 @@ function renderDynamicMetaHtml(rawHtml: string, req: Request): { html: string; i
 
   // Final meta-length safeguard (< 60 char title, < 155 char description)
   title = formatSeoTitle(title, '', 59);
-  description = formatSeoDescription(description, 154);
+  description = formatSeoDescription(description, 160);
 
   // Escape HTML / XML special characters
   const escAttr = (s: string) => String(s || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -7372,6 +7712,9 @@ app.use(
       if (lower.endsWith('sw.js')) {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       } else if (lower.endsWith('.txt') || lower.endsWith('.xml') || lower.endsWith('.webmanifest') || lower.endsWith('.json')) {
+        res.setHeader('Cache-Control', 'public, max-age=3600');
+      } else if (lower.endsWith('.pdf')) {
+        res.setHeader('Content-Type', 'application/pdf');
         res.setHeader('Cache-Control', 'public, max-age=3600');
       } else if (/\.(png|jpg|jpeg|webp|avif|svg|ico|woff2?|ttf)$/i.test(lower)) {
         res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');

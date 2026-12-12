@@ -846,6 +846,13 @@ export function deriveTimelineForPost(
 export function getCategoryBreadcrumb(
   item: SarkariItem
 ): { sectionLabel: string; sectionPath: string; categoryLabel: string } {
+  if (item.category === 'govt_schemes' || item.noticeType === 'scheme') {
+    return {
+      sectionLabel: 'Government Schemes',
+      sectionPath: '/schemes',
+      categoryLabel: item.title,
+    };
+  }
   const isEdu = isEducationNotice(item);
   return {
     sectionLabel: isEdu ? 'Education & Admissions' : 'Jobs & Recruitment',

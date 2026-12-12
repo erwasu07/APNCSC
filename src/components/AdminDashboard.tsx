@@ -86,6 +86,7 @@ import AdminWhatsAppAlerts from './AdminWhatsAppAlerts';
 import AdminContentHealthTab from './AdminContentHealthTab';
 import AdminGuideVerificationTab from './AdminGuideVerificationTab';
 import AdminServiceFactsTab from './AdminServiceFactsTab';
+import AdminFormArticlesTab from './AdminFormArticlesTab';
 
 interface AdminDashboardProps {
   cafeName: string;
@@ -109,6 +110,7 @@ type NavSectionId =
   | 'content_health'
   | 'service_facts'
   | 'guide_verification'
+  | 'form_articles'
   | 'alerts'
   | 'reports';
 
@@ -2379,6 +2381,11 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
       subtitle: 'Review [VERIFY] markers on draft guides, confirm details on official portals, and publish live.',
       breadcrumb: 'Operations / Guide Verification'
     },
+    form_articles: {
+      title: 'Form Articles & Downloadable PDFs',
+      subtitle: 'Manage J&K CBDC Ration Card Form & PDF guides: edit content, replace PDF/banner, set YouTube video URL, view real download clicks, and publish/unpublish.',
+      breadcrumb: 'Operations / Form Articles'
+    },
     alerts: {
       title: 'Owner WhatsApp Alerts',
       subtitle: 'Manage owner-only WhatsApp monitor summaries, urgent alerts, quiet hours, and delivery logs.',
@@ -2508,6 +2515,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
     { id: 'content_health', label: 'Content Health', icon: FileCheck },
     { id: 'service_facts', label: 'Service Facts', icon: SlidersHorizontal },
     { id: 'guide_verification', label: 'Guide Verification', icon: BookOpen },
+    { id: 'form_articles', label: 'Form Articles & PDFs', icon: Download },
     { id: 'alerts', label: 'Alerts', icon: MessageSquare },
     { id: 'reports', label: 'Reports & Export', icon: FileSpreadsheet }
   ];
@@ -4497,6 +4505,15 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
           {activeNav === 'guide_verification' && (
             <section aria-label="Guide Verification and Publishing" className="space-y-4">
               <AdminGuideVerificationTab adminToken={getSafeSession('csc_admin_token')} />
+            </section>
+          )}
+
+          {/* ================================================================ */}
+          {/* 8C4. FORM ARTICLES & DOWNLOADABLE PDFS MANAGER                   */}
+          {/* ================================================================ */}
+          {activeNav === 'form_articles' && (
+            <section aria-label="Form Articles and Downloadable PDFs" className="space-y-4">
+              <AdminFormArticlesTab adminToken={getSafeSession('csc_admin_token')} />
             </section>
           )}
 

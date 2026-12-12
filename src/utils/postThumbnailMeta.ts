@@ -109,11 +109,21 @@ export function computeThumbnailVersionHash(item: SarkariItem, customNow?: Date)
 }
 
 export function getPostOgImageUrl(item: SarkariItem, baseOrigin = ''): string {
+  const featured = item.formArticle?.featuredImageUrl;
+  if (featured && typeof featured === 'string' && featured.trim()) {
+    const clean = featured.trim();
+    if (/^https?:\/\//i.test(clean)) return clean;
+    return `${baseOrigin}${clean.startsWith('/') ? clean : `/${clean}`}`;
+  }
   const v = computeThumbnailVersionHash(item);
   return `${baseOrigin}/api/og-image/${encodeURIComponent(item.id)}.png?v=${v}`;
 }
 
 export function getPostListThumbnailUrl(item: SarkariItem, format: 'webp' | 'png' = 'webp'): string {
+  const featured = item.formArticle?.featuredImageUrl;
+  if (featured && typeof featured === 'string' && featured.trim()) {
+    return featured.trim();
+  }
   const v = computeThumbnailVersionHash(item);
   return `/api/og-image/${encodeURIComponent(item.id)}.${format}?size=card&v=${v}`;
 }

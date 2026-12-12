@@ -33,6 +33,25 @@ interface DatabaseSchema {
   serviceStats?: Record<string, ServiceDemandRecord>;
   approvedServiceMerges?: Record<string, ApprovedServiceMerge>;
   contentHealthLogs?: ContentHealthLog[];
+  formArticleOverrides?: Record<string, FormArticleOverrideRecord>;
+  formDownloadStats?: Record<string, FormDownloadStatsRecord>;
+}
+
+export interface FormArticleOverrideRecord {
+  slug: string;
+  title?: string;
+  seoTitle?: string;
+  seoDescription?: string;
+  shortInfo?: string;
+  publicationStatus?: 'published' | 'draft';
+  updatedAt?: string;
+  faq?: Array<{ question: string; answer: string }>;
+  formArticle?: Record<string, any>;
+}
+
+export interface FormDownloadStatsRecord {
+  clicks: number;
+  lastDownloadedAt?: string;
 }
 
 const DEFAULT_DB: DatabaseSchema = {
@@ -97,7 +116,9 @@ const DEFAULT_DB: DatabaseSchema = {
   serviceClusterOverrides: {},
   serviceStats: {},
   approvedServiceMerges: {},
-  contentHealthLogs: []
+  contentHealthLogs: [],
+  formArticleOverrides: {},
+  formDownloadStats: {}
 };
 
 let memoryDb: DatabaseSchema | null = null;
@@ -153,6 +174,8 @@ export function getDb(): DatabaseSchema {
       if (!parsed.serviceStats || typeof parsed.serviceStats !== 'object') parsed.serviceStats = {};
       if (!parsed.approvedServiceMerges || typeof parsed.approvedServiceMerges !== 'object') parsed.approvedServiceMerges = {};
       if (!Array.isArray(parsed.contentHealthLogs)) parsed.contentHealthLogs = [];
+      if (!parsed.formArticleOverrides || typeof parsed.formArticleOverrides !== 'object') parsed.formArticleOverrides = {};
+      if (!parsed.formDownloadStats || typeof parsed.formDownloadStats !== 'object') parsed.formDownloadStats = {};
 
       // Normalize legacy placeholder settings email on disk to urnxtfd@gmail.com
       const curEmail = String(parsed.settings?.email || '').trim().toLowerCase();
@@ -1914,6 +1937,64 @@ export function getServiceDemandStats(): Record<string, ServiceDemandRecord> {
   const db = getDb();
   return db.serviceStats && typeof db.serviceStats === 'object' ? db.serviceStats : {};
 }
+
+export function getFormArticleOverrides(): Record<string, FormArticleOverrideRecord> {
+  const db = getDb();
+  return db.formArticleOverrides && typeof db.formArticleOverrides === 'object'
+    ? db.formArticleOverrides
+    : {};
+}
+
+export function upsertFormArticleOverride(
+  slug: string,
+  patch: Partial<FormArticleOverrideRecord>
+): FormArticleOverrideRecord {
+  const db = getDb();
+  if (!db.formArticleOverrides || typeof db.formArticleOverrides !== 'object') {
+    db.formArticleOverrides = {};
+  }
+  const cleanSlug = String(slug || '').trim();
+  const prev = db.formArticleOverrides[cleanSlug] || { slug: cleanSlug };
+  const merged: FormArticleOverrideRecord = {
+    ...prev,
+    ...patch,
+    slug: cleanSlug,
+    formArticle: {
+      ...(prev.formArticle || {}),
+      ...(patch.formArticle || {}),
+    },
+    updatedAt: patch.updatedAt || prev.updatedAt,
+  };
+  db.formArticleOverrides[cleanSlug] = merged;
+  saveDb(db);
+  return merged;
+}
+
+export function getFormDownloadStats(): Record<string, FormDownloadStatsRecord> {
+  const db = getDb();
+  return db.formDownloadStats && typeof db.formDownloadStats === 'object'
+    ? db.formDownloadStats
+    : {};
+}
+
+export function incrementFormDownloadClick(slug: string): FormDownloadStatsRecord {
+  const db = getDb();
+  if (!db.formDownloadStats || typeof db.formDownloadStats !== 'object') {
+    db.formDownloadStats = {};
+  }
+  const cleanSlug = String(slug || '').trim();
+  const prev = db.formDownloadStats[cleanSlug] || { clicks: 0 };
+  const next: FormDownloadStatsRecord = {
+    clicks: (Number(prev.clicks) || 0) + 1,
+    lastDownloadedAt: new Date().toISOString(),
+  };
+  if (cleanSlug) {
+    db.formDownloadStats[cleanSlug] = next;
+    saveDb(db);
+  }
+  return next;
+}
+
 
 
 

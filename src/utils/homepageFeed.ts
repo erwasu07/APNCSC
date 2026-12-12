@@ -38,6 +38,7 @@ export interface HomepageFeedData {
 export function isJkPriorityItem(item: SarkariItem): boolean {
   if (item.jkDomicile) return true;
   if (
+    item.category === 'govt_schemes' ||
     item.category === 'jkssb' ||
     item.category === 'banking_jobs' ||
     item.category === 'cluster_univ' ||
@@ -124,6 +125,8 @@ export function buildHomepageFeedData(
       st.stage === 'date_sheet'
     ) {
       admit_card.push(item);
+    } else if (item.category === 'govt_schemes' || item.noticeType === 'scheme' || item.stage === 'scheme') {
+      jobs.push(item);
     } else if (isEducationSarkariItem(item)) {
       admission.push(item);
     } else if (isRecruitmentSarkariItem(item)) {

@@ -48,6 +48,7 @@ import {
   isStaleOver90Days,
 } from '../utils/postLifecycle';
 import { formatPostSeoTitle, SITE_ORIGIN } from '../utils/seoConfig';
+import FormArticleView from './post/FormArticleView';
 import './post/post-bulletin.css';
 
 interface SarkariDedicatedPageViewProps {
@@ -81,7 +82,14 @@ const SSC_TIMETABLE_ROWS = [
   },
 ];
 
-export default function SarkariDedicatedPageView({
+export default function SarkariDedicatedPageView(props: SarkariDedicatedPageViewProps) {
+  if (props.item.formArticle) {
+    return <FormArticleView item={props.item} onNavigateRoute={props.onNavigateRoute} />;
+  }
+  return <SarkariBulletinPageView {...props} />;
+}
+
+function SarkariBulletinPageView({
   item,
   allPosts,
   onApplyService,

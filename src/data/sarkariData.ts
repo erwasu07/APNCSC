@@ -115,10 +115,68 @@ export interface VerificationEvidence {
   correctionHistory?: string[];
 }
 
+export interface FormArticleDocumentMeta {
+  documentName: string;
+  stateUt: string;
+  beneficiaryCategory: string;
+  fileFormat: string;
+  fileSize: string;
+  totalPages: string;
+  paperSize: string;
+  downloadFee: string;
+}
+
+export interface FormArticleRequiredDetailRow {
+  field: string;
+  details: string;
+}
+
+export interface FormArticleLinkItem {
+  id: string;
+  label: string;
+  buttonText: string;
+  url: string;
+  kind?: 'download_pdf' | 'preview_pdf' | 'external';
+  highlight?: boolean;
+}
+
+export interface FormArticleGuideBlock {
+  heading: string;
+  intro: string;
+  steps: string[];
+  buttonText: string;
+  url: string;
+}
+
+export interface FormArticleConfig {
+  featuredImageUrl: string;
+  featuredImageAlt: string;
+  pdfUrl: string;
+  pdfFileName: string;
+  documentMeta: FormArticleDocumentMeta;
+  youtubeVideoUrl?: string;
+  youtubeSectionHeading?: string;
+  introParagraphs: string[];
+  whatIsCbdcHeading?: string;
+  whatIsCbdcParagraphs: string[];
+  whoShouldFillHeading?: string;
+  whoShouldFill: string[];
+  requiredDetailsHeading?: string;
+  requiredDetailsTable: FormArticleRequiredDetailRow[];
+  howToFillHeading?: string;
+  howToFillSteps: string[];
+  digitalRationCardGuide: FormArticleGuideBlock;
+  aadhaarMobileCheckGuide: FormArticleGuideBlock;
+  importantLinks: FormArticleLinkItem[];
+  importantNoticeLines: string[];
+  keywords?: string[];
+  whatsappShareHeader?: string;
+}
+
 export interface SarkariItem {
   id: string;
   title: string;
-  category: 'jkssb' | 'jobs' | 'admit_cards' | 'results' | 'answer_keys' | 'syllabus' | 'admissions' | 'exam_forms' | 'cluster_univ' | 'ignou' | 'nta' | 'ssc_jobs' | 'rrb_jobs' | 'army_jobs' | 'banking_jobs';
+  category: 'jkssb' | 'jobs' | 'admit_cards' | 'results' | 'answer_keys' | 'syllabus' | 'admissions' | 'exam_forms' | 'cluster_univ' | 'ignou' | 'nta' | 'ssc_jobs' | 'rrb_jobs' | 'army_jobs' | 'banking_jobs' | 'govt_schemes';
   institution?: string;             // e.g. 'IGNOU', 'JKSSB', 'University of Kashmir'
   learnerGroup?: string;            // e.g. 'ODL', 'Online', 'ODL / Online', 'GOAL', 'E-Vidya Bharti', 'Regional Centre Srinagar'
   noticeType?: NoticeType;
@@ -200,9 +258,14 @@ export interface SarkariItem {
   applicationMode?: 'online' | 'offline' | 'hybrid';
   postalAddress?: string;
   envelopeSuperscription?: string;
+  seoTitle?: string;
+  seoDescription?: string;
+  seoKeywords?: string[];
+  formArticle?: FormArticleConfig;
 }
 
 export const SARKARI_CATEGORIES = {
+  govt_schemes: { label: 'Government Schemes', color: 'border-emerald-600 text-emerald-700 bg-emerald-50 dark:bg-emerald-950/40' },
   jkssb: { label: 'JKSSB Jobs', color: 'border-indigo-600 text-indigo-700 bg-indigo-50 dark:bg-indigo-950/40' },
   banking_jobs: { label: 'Banking Jobs', color: 'border-teal-600 text-teal-700 bg-teal-50 dark:bg-teal-950/40' },
   jobs: { label: 'Latest Jobs', color: 'border-blue-500 text-blue-600 bg-blue-50 dark:bg-blue-950/30' },
@@ -248,6 +311,295 @@ export function parseSarkariDateSortValue(dateStr?: string): number {
 }
 
 const RAW_SARKARI_DATA: SarkariItem[] = [
+  // 🏛️ GOVERNMENT SCHEMES — J&K RATION CARD CBDC FORM 2026 (AAY & PHH BENEFICIARY COLLECTION FORM PDF)
+  {
+    id: 'jk-ration-card-cbdc-form-2026-pdf-download',
+    title: 'J&K Ration Card CBDC Form 2026 – AAY & PHH Beneficiary Collection Form PDF Download',
+    category: 'govt_schemes',
+    org: 'J&K Food, Civil Supplies & Consumer Affairs (FCS&CA)',
+    institution: 'Department of Food, Civil Supplies & Consumer Affairs, Jammu & Kashmir',
+    department: 'Public Distribution System (PDS) — Jammu & Kashmir',
+    postType: 'Scheme',
+    noticeType: 'scheme',
+    stage: 'scheme',
+    status: 'Open',
+    publicationStatus: 'published',
+    isNew: true,
+    jkDomicile: true,
+    postDate: '12/12/2026',
+    updatedAt: '12/12/2026',
+    advertisementNo: 'AAY/PHH CBDC Collection Form (1 Page, A4)',
+    recruitmentYear: '2026',
+    seoTitle: 'J&K CBDC Ration Card Form 2026 PDF Download | AAY & PHH',
+    seoDescription:
+      'Download the J&K AAY and PHH CBDC Ration Card Collection Form 2026 PDF for free. Check required details, form filling process and digital ration card download.',
+    seoKeywords: [
+      'JK CBDC Form PDF Download',
+      'J&K Ration Card Form 2026',
+      'AAY PHH CBDC Collection Form',
+      'BPL Ration Card Form Jammu Kashmir',
+      'CBDC Beneficiary Details Form',
+      'Kashmir Ration Card New Update',
+      'Digital Ration Card Download JK',
+      'CBDC Form Download Kashmir',
+      'Jammu Kashmir Smart PDS',
+      'Aadhaar Mobile Number Check',
+    ],
+    thumbnailUrl: '/images/jk-cbdc-ration-banner-2026.jpg',
+    shortInfo:
+      'Download the J&K AAY and PHH CBDC Ration Card Collection Form 2026 PDF for free. Check required details, form filling process and digital ration card download.',
+    summary:
+      'Ration card beneficiaries belonging to AAY (Antyodaya Anna Yojana) and PHH (Priority Household) categories in Jammu and Kashmir may be asked by their local ration dealers to submit a CBDC Beneficiary Details Collection Form. Download the original 1-page A4 PDF free of cost, check required details, digital ration card steps, and Aadhaar mobile verification links.',
+    eligibility: 'AAY (Antyodaya Anna Yojana) and PHH (Priority Household) ration card holders in Jammu & Kashmir who have been instructed by their concerned ration dealer or Food Department.',
+    totalPosts: 'AAY & PHH Ration Card Beneficiaries (J&K)',
+    officialLink: 'https://fcsca.jk.gov.in/',
+    officialNotificationUrl: '/downloads/JK-AAY-PHH-CBDC-Form-2026.pdf',
+    officialApplicationUrl: 'https://jk.smartpds.nic.in/',
+    fees: {
+      genObc: 'Free (₹0 PDF Download)',
+      scSt: 'Free (₹0 PDF Download)',
+    },
+    applicationMode: 'offline',
+    howToApply: [
+      'Download the PDF using the download button.',
+      'Print the document on A4 paper.',
+      'Enter the Head of Family details.',
+      'Enter your ration card number.',
+      'Select the correct beneficiary category.',
+      'Enter family member details as per Aadhaar.',
+      'Enter the Aadhaar-linked mobile numbers.',
+      'Select the appropriate phone type.',
+      'Verify all entered information.',
+      'Sign or provide a thumb impression and enter the date.',
+      'Submit it to the authorized ration dealer if instructed.',
+    ],
+    documentsRequired: [
+      'J&K Ration Card Number / Digital Ration Card copy (AAY or PHH)',
+      'Aadhaar Card details of Head of Family and all listed family members',
+      'Aadhaar-linked active mobile numbers for family members',
+      'Phone type information (Smartphone or Normal Phone) for each member',
+    ],
+    faq: [
+      {
+        question: 'What is the CBDC Ration Card Form?',
+        answer:
+          'The AAY/PHH CBDC Collection Form (Household & Mobile Connectivity Details Form) is a 1-page form used to collect Head of Family details, ration card category (AAY or PHH), family member names as per Aadhaar, Aadhaar numbers, Aadhaar-linked mobile numbers, and phone type (Smartphone or Normal Phone).',
+      },
+      {
+        question: 'Who needs to fill out the CBDC Form?',
+        answer:
+          'AAY (Antyodaya Anna Yojana) and PHH (Priority Household) ration card holders in Jammu & Kashmir who have been asked by their authorized local ration dealer (Fair Price Shop storekeeper) or the Food, Civil Supplies & Consumer Affairs Department should confirm and fill out the form.',
+      },
+      {
+        question: 'How can I download the CBDC Form PDF?',
+        answer:
+          'Click the green "Download CBDC Form PDF" button at the top of this page to download the original 1-page A4 PDF (JK-AAY-PHH-CBDC-Form-2026.pdf) directly to your phone or computer. You can also preview or print it right from this page.',
+      },
+      {
+        question: 'Is the CBDC Form available free of cost?',
+        answer:
+          'Yes, downloading the blank AAY/PHH CBDC Collection Form PDF from CSC DOST is 100% free of cost with no login or fee required.',
+      },
+      {
+        question: 'Where should I submit the completed form?',
+        answer:
+          'After printing and filling out the form on A4 paper, submit it only to your authorized ration dealer (Fair Price Shop / Ration Storekeeper) or the concerned FCS&CA office if instructed. Always confirm submission instructions locally before handing over personal details.',
+      },
+      {
+        question: 'How can I download my digital ration card?',
+        answer:
+          'Visit the official Jammu & Kashmir Smart PDS portal at https://jk.smartpds.nic.in/, navigate to the Ration Card / Beneficiary details option, enter your Ration Card Number or required credentials, and download or print your digital ration card.',
+      },
+      {
+        question: 'How can I check my Aadhaar-linked mobile number?',
+        answer:
+          'Visit the official UIDAI portal at https://uidai.gov.in/en, open "Verify Email/Mobile Number" under Aadhaar Services, enter your 12-digit Aadhaar number and mobile number along with the captcha, and check whether your mobile number is linked.',
+      },
+      {
+        question: 'What if I do not have a smartphone?',
+        answer:
+          'The CBDC Collection Form specifically includes two checkboxes under Phone Type: "Smartphone" and "Normal". If a family member uses a basic feature phone or does not own a smartphone, simply tick "Normal" and confirm any further guidance with your local ration dealer.',
+      },
+      {
+        question: 'Will my ration card be cancelled if I do not submit the form?',
+        answer:
+          'No official cancellation rule is assumed or stated on this portal. Beneficiaries should confirm directly with their authorized ration storekeeper or the Food, Civil Supplies & Consumer Affairs Department whether submission is required for their ration depot or household.',
+      },
+      {
+        question: 'What is the last date for submission?',
+        answer:
+          'No uniform statewide last date is printed on the blank CBDC collection form. Submission timelines may vary by district, tehsil, or ration store, so please check directly with your concerned ration dealer or FCS&CA office.',
+      },
+    ],
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '12/12/2026',
+      lastVerified: '12/12/2026',
+      officialNotificationUrl: '/downloads/JK-AAY-PHH-CBDC-Form-2026.pdf',
+      officialApplicationUrl: 'https://jk.smartpds.nic.in/',
+      sourceHistory: [
+        'Original 1-page AAY/PHH CBDC Collection Form PDF (149 KB, A4) uploaded and verified on 12/12/2026; official portals jk.smartpds.nic.in, uidai.gov.in/en, and fcsca.jk.gov.in linked.',
+      ],
+    },
+    formArticle: {
+      featuredImageUrl: '/images/jk-cbdc-ration-banner-2026.jpg',
+      featuredImageAlt: 'J&K Ration Card Update 2026 – AAY & PHH CBDC Form Free PDF Download Banner',
+      pdfUrl: '/downloads/JK-AAY-PHH-CBDC-Form-2026.pdf',
+      pdfFileName: 'JK-AAY-PHH-CBDC-Form-2026.pdf',
+      documentMeta: {
+        documentName: 'AAY/PHH CBDC Collection Form',
+        stateUt: 'Jammu & Kashmir',
+        beneficiaryCategory: 'AAY & PHH',
+        fileFormat: 'PDF',
+        fileSize: 'Approximately 149 KB',
+        totalPages: '01',
+        paperSize: 'A4',
+        downloadFee: 'Free',
+      },
+      youtubeVideoUrl: '',
+      youtubeSectionHeading: 'Watch Complete CBDC Form Filling Process',
+      introParagraphs: [
+        'Ration card beneficiaries belonging to AAY (Antyodaya Anna Yojana) and PHH (Priority Household) categories in Jammu and Kashmir may be asked by their local ration dealers to submit a CBDC Beneficiary Details Collection Form.',
+        'This form collects household information, family member details and mobile connectivity information.',
+        'Beneficiaries who have been instructed to submit this form can download a blank copy from this page, print it and complete the required details.',
+      ],
+      whatIsCbdcHeading: 'What is CBDC?',
+      whatIsCbdcParagraphs: [
+        'CBDC stands for Central Bank Digital Currency, also known in India as the Digital Rupee (e₹). It is the digital form of India’s official legal tender issued by the Reserve Bank of India (RBI), holding the same sovereign value as physical currency notes.',
+        'In the Public Distribution System (PDS), CBDC (Digital Rupee) is being explored as a transparent, purpose-specific digital voucher or subsidy mechanism. By linking beneficiary households with verified mobile and Aadhaar details, departments can assess mobile phone readiness (smartphone vs. basic/normal phone) before piloting or rolling out digital ration distribution or direct benefit workflows.',
+      ],
+      whoShouldFillHeading: 'Who Should Fill Out This Form?',
+      whoShouldFill: [
+        'AAY (Antyodaya Anna Yojana) Ration Card Holders in Jammu & Kashmir',
+        'PHH (Priority Household) Ration Card Holders in Jammu & Kashmir',
+        'Eligible beneficiaries specifically instructed by their concerned ration dealer or Food, Civil Supplies & Consumer Affairs Department',
+      ],
+      requiredDetailsHeading: 'Required Details in the CBDC Collection Form',
+      requiredDetailsTable: [
+        { field: '1. Name of Head of Family', details: 'Full name of the Head of Family (HOF) exactly as printed on the Ration Card and Aadhaar.' },
+        { field: '2. Ration Card Number', details: 'Valid 12-digit / J&K Smart PDS Ration Card (RC) Number.' },
+        { field: '3. Beneficiary Category (AAY/PHH)', details: 'Tick either AAY (Antyodaya Anna Yojana) or PHH (Priority Household) checkbox.' },
+        { field: '4. Family Member Names as per Aadhaar', details: 'Full name of the Head of Family (Row 1) and up to 9 additional family members exactly as per Aadhaar.' },
+        { field: '5. Relationship with Head of Family', details: 'Row 1 is pre-marked Self (HOF); mention relationship (Spouse, Son, Daughter, Father, Mother, etc.) for other members.' },
+        { field: '6. Mobile Number Linked with Aadhaar', details: 'Active 10-digit mobile number registered/linked with each family member’s Aadhaar.' },
+        { field: '7. Aadhaar Number', details: '12-digit Aadhaar Number of each listed beneficiary member.' },
+        { field: '8. Phone Type (Smartphone or Normal Phone)', details: 'Tick either Smartphone or Normal checkbox for each member’s mobile handset.' },
+        { field: '9. Signature or Thumb Impression', details: 'Signature or clear thumb impression of the Head of Family (HOF) at the bottom left.' },
+        { field: '10. Date', details: 'Date of filling and signing the collection form at the bottom right.' },
+      ],
+      howToFillHeading: 'How to Fill the CBDC Form?',
+      howToFillSteps: [
+        'Step 1: Download the PDF using the download button.',
+        'Step 2: Print the document on A4 paper.',
+        'Step 3: Enter the Head of Family details.',
+        'Step 4: Enter your ration card number.',
+        'Step 5: Select the correct beneficiary category.',
+        'Step 6: Enter family member details as per Aadhaar.',
+        'Step 7: Enter the Aadhaar-linked mobile numbers.',
+        'Step 8: Select the appropriate phone type.',
+        'Step 9: Verify all entered information.',
+        'Step 10: Sign or provide a thumb impression and enter the date.',
+        'Step 11: Submit it to the authorized ration dealer if instructed.',
+      ],
+      digitalRationCardGuide: {
+        heading: 'How to Download Digital Ration Card?',
+        intro:
+          'If you do not have your Ration Card Number handy or want to verify your AAY/PHH category and family members listed on your card, you can check or download your J&K Digital Ration Card online via the official Smart PDS portal:',
+        steps: [
+          'Open the official Jammu & Kashmir Smart PDS portal using the button below (https://jk.smartpds.nic.in/).',
+          'Go to the Ration Card Details / Citizen Services section on the homepage.',
+          'Select your District, Tehsil/Area, or enter your existing Ration Card Number and captcha code.',
+          'View your complete household beneficiary details, confirm your AAY or PHH category, and save or print the digital copy.',
+        ],
+        buttonText: 'Download Digital Ration Card',
+        url: 'https://jk.smartpds.nic.in/',
+      },
+      aadhaarMobileCheckGuide: {
+        heading: 'How to Check Aadhaar Linked Mobile Number?',
+        intro:
+          'The CBDC Collection Form asks for each member’s Aadhaar-linked mobile number. You can verify whether your mobile number is registered with Aadhaar in seconds on the official UIDAI website:',
+        steps: [
+          'Visit the official UIDAI website (https://uidai.gov.in/en) using the button below.',
+          'Navigate to My Aadhaar → Aadhaar Services → Verify Email/Mobile Number.',
+          'Enter the 12-digit Aadhaar Number, the 10-digit mobile number you want to verify, and the security captcha.',
+          'Submit to instantly confirm whether that mobile number is already verified and linked with your Aadhaar.',
+        ],
+        buttonText: 'Check Aadhaar Linked Mobile Number',
+        url: 'https://uidai.gov.in/en',
+      },
+      importantLinks: [
+        {
+          id: 'link-cbdc-pdf',
+          label: 'CBDC Collection Form PDF',
+          buttonText: 'Download Now',
+          url: '/downloads/JK-AAY-PHH-CBDC-Form-2026.pdf',
+          kind: 'download_pdf',
+          highlight: true,
+        },
+        {
+          id: 'link-cbdc-preview',
+          label: 'CBDC Form Preview',
+          buttonText: 'View PDF',
+          url: '/downloads/JK-AAY-PHH-CBDC-Form-2026.pdf',
+          kind: 'preview_pdf',
+        },
+        {
+          id: 'link-smartpds',
+          label: 'Digital Ration Card',
+          buttonText: 'Visit Smart PDS',
+          url: 'https://jk.smartpds.nic.in/',
+          kind: 'external',
+        },
+        {
+          id: 'link-uidai',
+          label: 'Aadhaar Mobile Verification',
+          buttonText: 'Check on UIDAI',
+          url: 'https://uidai.gov.in/en',
+          kind: 'external',
+        },
+        {
+          id: 'link-fcsca',
+          label: 'J&K Food Department',
+          buttonText: 'Visit FCS&CA J&K',
+          url: 'https://fcsca.jk.gov.in/',
+          kind: 'external',
+        },
+        {
+          id: 'link-youtube',
+          label: 'YouTube Channel',
+          buttonText: 'Watch on YouTube',
+          url: 'https://www.youtube.com/@cscdostt',
+          kind: 'external',
+        },
+        {
+          id: 'link-whatsapp',
+          label: 'WhatsApp Group',
+          buttonText: 'Join WhatsApp Group',
+          url: 'https://chat.whatsapp.com/GqeYfcw1sdN0EQtGvVR1fI',
+          kind: 'external',
+        },
+      ],
+      importantNoticeLines: [
+        'Beneficiaries are advised to confirm the latest instructions with their concerned ration storekeeper or Food, Civil Supplies and Consumer Affairs Department before submitting personal information.',
+        'Never share OTPs, banking passwords or confidential information with unauthorized persons.',
+        'CSC DOST (cscdost.com) is an independent information portal and does not collect or store beneficiaries’ Aadhaar numbers, ration card numbers, or completed application forms.',
+      ],
+      keywords: [
+        'JK CBDC Form PDF Download',
+        'J&K Ration Card Form 2026',
+        'AAY PHH CBDC Collection Form',
+        'BPL Ration Card Form Jammu Kashmir',
+        'CBDC Beneficiary Details Form',
+        'Kashmir Ration Card New Update',
+        'Digital Ration Card Download JK',
+        'CBDC Form Download Kashmir',
+        'Jammu Kashmir Smart PDS',
+        'Aadhaar Mobile Number Check',
+      ],
+    },
+  },
   // 📰 DAILY OFFICIAL UPDATE VERIFIED 11/12/2026 IST (Approved & Published — 12 Official Notices)
   {
     "id": "upsc-epfo-apfc-admit-card-2026",

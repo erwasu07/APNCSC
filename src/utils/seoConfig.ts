@@ -175,6 +175,11 @@ const POST_EXACT_SEO_MAP: Record<string, { title: string; description: string }>
     description:
       'J&K Bank Banking Associates 2026 (JKB/HR/Rectt/2026-493) for 1,033 posts (J&K UT domiciles). Apply 07/11/2026–26/11/2026; fee ₹600/₹800 excluding GST.',
   },
+  'jk-ration-card-cbdc-form-2026-pdf-download': {
+    title: 'J&K CBDC Ration Card Form 2026 PDF Download | AAY & PHH',
+    description:
+      'Download the J&K AAY and PHH CBDC Ration Card Collection Form 2026 PDF for free. Check required details, form filling process and digital ration card download.',
+  },
 };
 
 /**
@@ -183,11 +188,13 @@ const POST_EXACT_SEO_MAP: Record<string, { title: string; description: string }>
 export function formatPostSeoTitle(item: {
   id: string;
   title: string;
+  seoTitle?: string;
   learnerGroup?: string;
   session?: string;
   advertisementNo?: string;
   postDate?: string;
 }): string {
+  if (item.seoTitle && item.seoTitle.trim()) return item.seoTitle.trim();
   const exact = POST_EXACT_SEO_MAP[item.id];
   if (exact) return exact.title;
 
@@ -243,12 +250,14 @@ export function formatSeoDescription(
 export function formatPostSeoDescription(item: {
   id: string;
   title: string;
+  seoDescription?: string;
   shortInfo?: string;
   summary?: string;
   advertisementNo?: string;
   lastDate?: string;
   totalPosts?: string | number;
 }): string {
+  if (item.seoDescription && item.seoDescription.trim()) return item.seoDescription.trim();
   const exact = POST_EXACT_SEO_MAP[item.id];
   if (exact) return exact.description;
 
@@ -550,7 +559,7 @@ export function applyClientSeo(meta: RouteSeoMeta): void {
 
   try {
     const safeTitle = formatSeoTitle(meta.title, '', 59);
-    const safeDesc = formatSeoDescription(meta.description, 154);
+    const safeDesc = formatSeoDescription(meta.description, 160);
 
     document.title = safeTitle;
 

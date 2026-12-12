@@ -71,10 +71,130 @@ function escapeHtml(str: unknown): string {
     .replace(/'/g, '&#039;');
 }
 
+function renderFormArticleSubstantiveHtml(item: SarkariItem): string {
+  const cfg = item.formArticle!;
+  const safeTitle = escapeHtml(item.title);
+  const safePdfUrl = escapeHtml(cfg.pdfUrl || '/downloads/JK-AAY-PHH-CBDC-Form-2026.pdf');
+  const safePdfName = escapeHtml(cfg.pdfFileName || 'JK-AAY-PHH-CBDC-Form-2026.pdf');
+  const safeImgUrl = escapeHtml(cfg.featuredImageUrl || '/images/jk-cbdc-ration-banner-2026.jpg');
+  const safeImgAlt = escapeHtml(cfg.featuredImageAlt || item.title);
+  const faqs = Array.isArray(item.faq) ? item.faq : [];
+
+  const faqSchemaJson = JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'FAQPage',
+    mainEntity: faqs.map((f) => ({
+      '@type': 'Question',
+      name: f.question,
+      acceptedAnswer: { '@type': 'Answer', text: f.answer },
+    })),
+  }).replace(/</g, '\\u003c');
+
+  const meta = cfg.documentMeta;
+  return `
+  ${renderPrimaryCategoryNavHtml('schemes')}
+  <main class="ssr-article-wrapper" style="max-width:960px; margin:0 auto; padding:16px 16px 32px 16px; font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; color:#101A36; line-height:1.6;">
+    <nav aria-label="Breadcrumb" style="font-size:13px; color:#64748b; margin-bottom:16px;">
+      <a href="/" style="color:#101A36; font-weight:600; text-decoration:none;">Home</a>
+      <span style="margin:0 6px;">/</span>
+      <a href="/schemes" style="color:#101A36; font-weight:600; text-decoration:none;">Government Schemes</a>
+      <span style="margin:0 6px;">/</span>
+      <span style="color:#101A36; font-weight:700;">${safeTitle}</span>
+    </nav>
+
+    <h1 style="font-size:28px; font-weight:800; color:#101A36; margin:0 0 16px 0; line-height:1.25;">${safeTitle}</h1>
+
+    <section aria-label="Download CBDC Form PDF" style="background:#f0fdf7; border:2px solid #0f9d6b; border-radius:14px; padding:18px; margin-bottom:24px;">
+      <h2 style="font-size:18px; font-weight:800; margin:0 0 10px 0;">Free PDF Download — ${escapeHtml(meta.documentName)}</h2>
+      <p style="margin:0 0 12px 0; font-size:14px;">
+        <strong>State/UT:</strong> ${escapeHtml(meta.stateUt)} |
+        <strong>Category:</strong> ${escapeHtml(meta.beneficiaryCategory)} |
+        <strong>Format:</strong> ${escapeHtml(meta.fileFormat)} (${escapeHtml(meta.fileSize)}, ${escapeHtml(meta.totalPages)} Page, ${escapeHtml(meta.paperSize)}) |
+        <strong>Fee:</strong> ${escapeHtml(meta.downloadFee)}
+      </p>
+      <div style="display:flex; flex-wrap:wrap; gap:10px;">
+        <a href="${safePdfUrl}" download="${safePdfName}" style="display:inline-block; background:#0f9d6b; color:#fff; font-weight:800; padding:12px 20px; border-radius:10px; text-decoration:none;">Download CBDC Form PDF</a>
+        <a href="${safePdfUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background:#2455e6; color:#fff; font-weight:700; padding:12px 18px; border-radius:10px; text-decoration:none;">Preview PDF</a>
+      </div>
+    </section>
+
+    <figure style="margin:0 0 24px 0;">
+      <img src="${safeImgUrl}" alt="${safeImgAlt}" style="width:100%; height:auto; border-radius:12px; display:block;" />
+    </figure>
+
+    <section style="margin-bottom:24px;">
+      <h2 style="font-size:22px; font-weight:800;">Introduction</h2>
+      ${cfg.introParagraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join('\n')}
+    </section>
+
+    <section style="margin-bottom:24px;">
+      <h2 style="font-size:22px; font-weight:800;">${escapeHtml(cfg.whatIsCbdcHeading || 'What is CBDC?')}</h2>
+      ${cfg.whatIsCbdcParagraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join('\n')}
+    </section>
+
+    <section style="margin-bottom:24px;">
+      <h2 style="font-size:22px; font-weight:800;">${escapeHtml(cfg.whoShouldFillHeading || 'Who Should Fill Out This Form?')}</h2>
+      <ul>${cfg.whoShouldFill.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>
+    </section>
+
+    <section style="margin-bottom:24px;">
+      <h2 style="font-size:22px; font-weight:800;">${escapeHtml(cfg.requiredDetailsHeading || 'Required Details')}</h2>
+      <table style="width:100%; border-collapse:collapse; border:1px solid #e3e8f2;">
+        <thead><tr style="background:#101A36; color:#fff;"><th style="padding:10px; text-align:left;">Field</th><th style="padding:10px; text-align:left;">Details</th></tr></thead>
+        <tbody>
+          ${cfg.requiredDetailsTable.map((r) => `<tr><td style="padding:10px; border-top:1px solid #e3e8f2; font-weight:700;">${escapeHtml(r.field)}</td><td style="padding:10px; border-top:1px solid #e3e8f2;">${escapeHtml(r.details)}</td></tr>`).join('')}
+        </tbody>
+      </table>
+    </section>
+
+    <section style="margin-bottom:24px;">
+      <h2 style="font-size:22px; font-weight:800;">${escapeHtml(cfg.howToFillHeading || 'How to Fill the CBDC Form?')}</h2>
+      <ol>${cfg.howToFillSteps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
+    </section>
+
+    <section style="margin-bottom:24px;">
+      <h2 style="font-size:22px; font-weight:800;">${escapeHtml(cfg.digitalRationCardGuide.heading)}</h2>
+      <p>${escapeHtml(cfg.digitalRationCardGuide.intro)}</p>
+      <ol>${cfg.digitalRationCardGuide.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
+      <p><a href="${escapeHtml(cfg.digitalRationCardGuide.url)}" target="_blank" rel="noopener noreferrer" style="font-weight:700; color:#2455e6;">${escapeHtml(cfg.digitalRationCardGuide.buttonText)}</a></p>
+    </section>
+
+    <section style="margin-bottom:24px;">
+      <h2 style="font-size:22px; font-weight:800;">${escapeHtml(cfg.aadhaarMobileCheckGuide.heading)}</h2>
+      <p>${escapeHtml(cfg.aadhaarMobileCheckGuide.intro)}</p>
+      <ol>${cfg.aadhaarMobileCheckGuide.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
+      <p><a href="${escapeHtml(cfg.aadhaarMobileCheckGuide.url)}" target="_blank" rel="noopener noreferrer" style="font-weight:700; color:#101A36;">${escapeHtml(cfg.aadhaarMobileCheckGuide.buttonText)}</a></p>
+    </section>
+
+    <section style="margin-bottom:24px;">
+      <h2 style="font-size:22px; font-weight:800;">Important Links</h2>
+      <ul>
+        ${cfg.importantLinks.map((l) => `<li><strong>${escapeHtml(l.label)}:</strong> <a href="${escapeHtml(l.url)}" ${l.kind === 'download_pdf' ? `download="${safePdfName}"` : 'target="_blank" rel="noopener noreferrer"'}>${escapeHtml(l.buttonText)}</a></li>`).join('')}
+      </ul>
+    </section>
+
+    ${faqs.length > 0 ? `
+    <section style="margin-bottom:24px;">
+      <h2 style="font-size:22px; font-weight:800;">Frequently Asked Questions</h2>
+      ${faqs.map((f, i) => `<div style="margin-bottom:12px;"><h3 style="font-size:16px; margin:0 0 4px 0;">Q${i + 1}. ${escapeHtml(f.question)}</h3><p style="margin:0;">${escapeHtml(f.answer)}</p></div>`).join('')}
+    </section>` : ''}
+
+    <aside role="note" style="background:#fffbeb; border:2px solid #f59e0b; border-radius:12px; padding:16px; color:#78350f;">
+      <h2 style="font-size:18px; margin:0 0 8px 0;">Important Notice</h2>
+      <ul>${cfg.importantNoticeLines.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>
+    </aside>
+
+    ${faqs.length > 0 ? `<script type="application/ld+json">${faqSchemaJson}</script>` : ''}
+  </main>`;
+}
+
 export function renderPostSubstantiveHtml(
   item: SarkariItem,
   allPosts: SarkariItem[] = SARKARI_DATA
 ): string {
+  if (item.formArticle) {
+    return renderFormArticleSubstantiveHtml(item);
+  }
   const computed = computeSarkariStatus(item);
   const effectiveType = resolveEffectiveTemplateType(item, computed);
   const nonAppTemplate = isNonApplicationTemplateType(effectiveType);

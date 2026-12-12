@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import { PUBLISHED_GUIDE_ARTICLES as STATIC_GUIDE_ARTICLES, GuideArticle } from '../data/guidesData';
+import { useSyncedSarkariPosts } from '../utils/postDataSync';
 import { useLanguage } from '../contexts/LanguageContext';
 import SchemeDetailView from './schemes/SchemeDetailView';
 import {
@@ -48,10 +49,21 @@ export default function GuidesKnowledgeHub({
   onNavigateRoute,
 }: GuidesKnowledgeHubProps) {
   const { language, t } = useLanguage();
+  const syncedPosts = useSyncedSarkariPosts();
   const [guidesList, setGuidesList] = useState<GuideArticle[]>(STATIC_GUIDE_ARTICLES);
   const [selectedArticle, setSelectedArticle] = useState<GuideArticle | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
+
+  const schemePosts = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return syncedPosts.filter((p) => {
+      if (p.category !== 'govt_schemes' && p.noticeType !== 'scheme') return false;
+      if (selectedCategory !== 'All' && selectedCategory !== 'State Services') return false;
+      if (!q) return true;
+      return `${p.title} ${p.shortInfo || ''} ${p.summary || ''} ${p.org || ''}`.toLowerCase().includes(q);
+    });
+  }, [syncedPosts, searchQuery, selectedCategory]);
 
   useEffect(() => {
     let cancelled = false;
@@ -330,7 +342,7 @@ export default function GuidesKnowledgeHub({
         </div>
 
         {/* Scheme & Guide Cards Grid */}
-        {filteredArticles.length === 0 ? (
+        {filteredArticles.length === 0 && schemePosts.length === 0 ? (
           <Card className="p-8 text-center space-y-3">
             <p className="text-base font-bold text-[var(--text-primary)] m-0">
               {t.schemesNoMatchTitle}
@@ -348,6 +360,60 @@ export default function GuidesKnowledgeHub({
           </Card>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5 lg:gap-4">
+            {schemePosts.map((post) => (
+              <Card
+                key={post.id}
+                statusStripe="open"
+                interactive
+                className="p-4 sm:p-5 flex flex-col justify-between gap-4 text-start"
+              >
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <Chip variant="verified">Government Schemes</Chip>
+                    <span className="text-xs font-semibold text-[#0F9D6B]">
+                      Free PDF Form
+                    </span>
+                  </div>
+
+                  <a
+                    href={`/post/${post.id}`}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && e.button === 0) {
+                        e.preventDefault();
+                        handleBreadcrumbNavigate(`/post/${post.id}`);
+                      }
+                    }}
+                    className="block group no-underline space-y-2"
+                  >
+                    <h2 className="text-base sm:text-lg font-extrabold text-[var(--text-primary)] group-hover:text-[#1F9D6B] transition-colors leading-snug m-0">
+                      {post.title}
+                    </h2>
+                    <p className="text-sm text-[var(--text-secondary)] leading-relaxed line-clamp-3 m-0">
+                      {post.shortInfo}
+                    </p>
+                  </a>
+
+                  <div className="pt-2 border-t border-[var(--border-default)] flex items-center justify-between text-xs">
+                    <span className="font-semibold text-[var(--text-muted)]">
+                      Updated {post.updatedAt || post.postDate}
+                    </span>
+                    <a
+                      href={`/post/${post.id}`}
+                      onClick={(e) => {
+                        if (!e.metaKey && !e.ctrlKey && e.button === 0) {
+                          e.preventDefault();
+                          handleBreadcrumbNavigate(`/post/${post.id}`);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 font-bold text-[#1F9D6B] hover:underline no-underline"
+                    >
+                      <span>Open Guide &amp; PDF</span>
+                      <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </a>
+                  </div>
+                </div>
+              </Card>
+            ))}
             {filteredArticles.map((article) => {
               const isScheme = article.category === 'Central Scheme';
               const localizedTitle = getLocalizedArticleTitle(article);
