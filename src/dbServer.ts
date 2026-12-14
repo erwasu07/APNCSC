@@ -2783,6 +2783,14 @@ export interface AutoSyncSourceHealth {
   lastDirectError?: string;
   lastStatus: AutoSyncSourceStatus;
   lastHttpStatus?: number;
+  /** Exact URL that actually yielded extracted notices (kept separate from any failing secondary subpage!) */
+  successfulEndpointUrl?: string;
+  /** HTTP status code of the actual successful extraction endpoint (e.g. 200) */
+  successfulHttpStatus?: number;
+  /** Secondary or failed endpoint URL if an additional/primary URL returned an error */
+  lastFailedEndpointUrl?: string;
+  /** HTTP status code of the failed endpoint (never overwrites successfulHttpStatus!) */
+  lastFailedHttpStatus?: number;
   lastErrorCategory?: AutoSyncErrorCategory;
   lastDiagnosticDetail?: string;
   extractionMethodUsed?: string;
@@ -2792,6 +2800,8 @@ export interface AutoSyncSourceHealth {
   consecutiveFailures: number;
   lastError?: string;
   rawLinksDiscoveredLastRun?: number;
+  /** Count of raw links directly extracted from this portal itself (0 when only central fallback was used) */
+  uniqueDirectLinksLastRun?: number;
   itemsFoundLastRun?: number;
 }
 
@@ -2847,8 +2857,12 @@ export interface AutoSyncRunRecord {
   sourcesSucceeded: number;
   /** Strictly non-restricted failures (DNS/TLS/Timeout/HTTP 404/5xx without fallback) */
   sourcesFailed: number;
-  /** Total notice links discovered across portals during THIS exact run */
+  /** Deduplicated raw notice links discovered across portals during THIS exact run (shared central fallback URLs counted ONCE, never multiplied across 21 RRBs) */
   rawLinksDiscovered?: number;
+  /** Un-deduplicated raw link total before central fallback deduplication (kept for transparency) */
+  rawLinksBeforeFallbackDedup?: number;
+  /** Count of unique verified notice URLs / canonical notices within the active window */
+  uniqueVerifiedNoticesCount?: number;
   candidatesExtracted: number;
   publishedCount: number;
   updatedCount: number;

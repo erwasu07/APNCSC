@@ -345,7 +345,8 @@ export const RRB_REGIONAL_SOURCES: OfficialPortalSource[] = [
     rrbRegionTag: 'prayagraj',
     url: 'https://www.rrbald.gov.in/',
     publicPortalUrl: 'https://www.rrbald.gov.in/',
-    fallbackUrls: ['https://rrbald.gov.in/', 'https://rrbpryj.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
+    additionalUrls: ['https://rrbpryj.gov.in/'],
+    fallbackUrls: ['https://rrbald.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
     parserType: 'html_table',
     extractionMethodLabel: 'Regional RRB Table + Central CEN Fallback',
     defaultCategory: 'rrb_jobs',
@@ -726,16 +727,38 @@ function inferPortalMetaFromHost(
   };
 }
 
+function isStaticFileCdnHost(hostname: string): boolean {
+  const h = normalizeHost(hostname);
+  return (
+    h.endsWith('.s3waas.gov.in') ||
+    h.startsWith('cdnbbsr.') ||
+    h.startsWith('cdn.') ||
+    h.startsWith('cdn3.') ||
+    h.startsWith('static.') ||
+    h.startsWith('assets.') ||
+    h.startsWith('files.') ||
+    h.startsWith('media.') ||
+    h.includes('digialm.com')
+  );
+}
+
 /**
  * Dynamically merges CORE_OFFICIAL_SOURCES, all 21 RRB_REGIONAL_SOURCES,
- * and every verified official portal linked across existing posts in SARKARI_DATA + customPosts.
+ * and every verified official portal linked across existing published posts in SARKARI_DATA + customPosts.
  */
 export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
   const result: OfficialPortalSource[] = [
     ...CORE_OFFICIAL_SOURCES,
     ...RRB_REGIONAL_SOURCES,
   ];
-  const coveredHosts = new Set<string>();
+  const coveredHosts = new Set<string>([
+    // Already covered by dedicated existing_portal definitions below (prevents duplicate 50th pending portals!)
+    'ugcnet.nta.nic.in',
+    'exams.nta.nic.in',
+    'dgt.gov.in',
+    'msde.gov.in',
+    'joinindiancoastguard.cdac.in',
+  ]);
   for (const s of result) {
     for (const u of [s.url, s.publicPortalUrl, ...(s.additionalUrls || []), ...(s.fallbackUrls || [])]) {
       if (!u) continue;
@@ -745,7 +768,11 @@ export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
     }
   }
 
-  const allPosts: SarkariItem[] = [...(getCustomSarkariPosts() as SarkariItem[]), ...SARKARI_DATA];
+  // Only published custom posts + static SARKARI_DATA seed monitored portals (never unreviewed drafts!)
+  const publishedCustomPosts = (getCustomSarkariPosts() as SarkariItem[]).filter(
+    (p) => p && p.publicationStatus !== 'draft'
+  );
+  const allPosts: SarkariItem[] = [...publishedCustomPosts, ...SARKARI_DATA];
   const discoveredByHost = new Map<string, { url: string; samplePost: SarkariItem }>();
 
   for (const post of allPosts) {
@@ -758,6 +785,7 @@ export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
         const normHost = normalizeHost(u.hostname);
         if (coveredHosts.has(normHost) || discoveredByHost.has(normHost)) continue;
         if (!isOfficialDomainShape(u.hostname)) continue;
+        if (isStaticFileCdnHost(u.hostname)) continue;
         // Monitor the portal root (not individual deep PDF links) so new notices are discovered
         const portalRoot = `${u.protocol}//${u.hostname}/`;
         discoveredByHost.set(normHost, { url: portalRoot, samplePost: post });
@@ -812,21 +840,20 @@ export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
       parserType = 'nta_s3waas';
       extractionMethodLabel = 'JEE Main S3WaaS Public Notices + NTA Central Fallback';
     } else if (host === 'csirnet.nta.nic.in') {
+      // Verified live: root `/` returns HTTP 200 with active Public Notices & PDFs (`/public-notices/` returns HTTP 404!)
       primaryUrl = 'https://csirnet.nta.nic.in/';
       publicPortalUrl = 'https://csirnet.nta.nic.in/';
-      additionalUrls = ['https://csirnet.nta.nic.in/public-notices/'];
-      fallbackUrls = NTA_CENTRAL_FALLBACK_URLS;
+      fallbackUrls = ['https://csirnet.nta.nic.in/archive/', ...NTA_CENTRAL_FALLBACK_URLS];
       fallbackParserType = 'html_table';
       centralFallbackFilterPattern = '\\bcsir\\b|joint\\s+csir';
       parserType = 'nta_s3waas';
       extractionMethodLabel = 'CSIR NET S3WaaS Public Notices + NTA Central Fallback';
     } else if (host === 'ugcnet.nta.ac.in') {
-      // Active Dec 2026 UGC NET portal migrated to ugcnet.nta.nic.in (ugcnet.nta.ac.in holds archived June 2025 links)
+      // Verified live: active Dec 2026 UGC NET portal on `ugcnet.nta.nic.in/` returns HTTP 200 (`/public-notices/` returns HTTP 404!)
       // Preserve source ID `portal-ugcnet-nta-ac-in` for scan history continuity while scanning active official ugcnet.nta.nic.in first!
       primaryUrl = 'https://ugcnet.nta.nic.in/';
       publicPortalUrl = 'https://ugcnet.nta.nic.in/';
-      additionalUrls = ['https://ugcnet.nta.nic.in/public-notices/'];
-      fallbackUrls = ['https://ugcnet.nta.ac.in/', ...NTA_CENTRAL_FALLBACK_URLS];
+      fallbackUrls = ['https://ugcnet.nta.nic.in/archive/', 'https://ugcnet.nta.ac.in/', ...NTA_CENTRAL_FALLBACK_URLS];
       fallbackParserType = 'html_table';
       centralFallbackFilterPattern = '\\bugc\\s*-?\\s*net\\b';
       parserType = 'nta_s3waas';
@@ -843,17 +870,18 @@ export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
       parserType = 'nsp_scholarships';
       extractionMethodLabel = 'NSP Dedicated Announcements & Active Schemes Adapter';
     } else if (host === 'apprenticeshipindia.gov.in') {
-      // Official NAPS portal + permitted public opportunities API + MSDE official notices fallback
+      // Official NAPS portal + permitted public opportunities API + verified live DGT (dgt.gov.in/en) official notices fallback
       primaryUrl = 'https://www.apprenticeshipindia.gov.in/';
       publicPortalUrl = 'https://www.apprenticeshipindia.gov.in/';
       fallbackUrls = [
         'https://api.apprenticeshipindia.gov.in/opportunities?page=1&page_size=15',
-        'https://www.msde.gov.in/',
+        'https://dgt.gov.in/en',
       ];
       fallbackParserType = 'naps_api';
-      centralFallbackFilterPattern = '\\bapprentice|naps\\b|skill\\s+india|dgt\\b|iti\\b|craftsmen';
+      centralFallbackFilterPattern =
+        '\\bapprentice|naps\\b|skill\\s+india|dgt\\b|iti\\b|craftsmen|training|recruitment|advertisement|extension';
       parserType = 'naps_api';
-      extractionMethodLabel = 'NAPS Official Portal + Public Opportunities API & MSDE Fallback';
+      extractionMethodLabel = 'NAPS Official Portal + Public Opportunities API & DGT Fallback';
     } else if (host === 'exam.ignou.ac.in' || host === 'onlinerr.ignou.ac.in' || host === 'ignou.samarth.edu.in' || host === 'ignouadmission.samarth.edu.in') {
       fallbackUrls = ['https://www.ignou.ac.in/announcements/0?nav=6'];
       centralFallbackFilterPattern =
@@ -873,14 +901,24 @@ export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
       fallbackParserType = 'wp_json_or_html';
       parserType = 'wp_json_or_html';
       extractionMethodLabel = 'IBPS Registration Portal + Official IBPS Feed Fallback';
-    } else if (host === 'fcsca.jk.gov.in' || host === 'jk.smartpds.nic.in') {
+    } else if (host === 'fcsca.jk.gov.in') {
+      primaryUrl = 'https://fcsca.jk.gov.in/';
+      publicPortalUrl = 'https://fcsca.jk.gov.in/';
+      additionalUrls = ['https://fcsca.jk.gov.in/orders-notifications/', 'https://fcsca.jk.gov.in/whats-new/'];
       parserType = 'html_table';
-      extractionMethodLabel = 'J&K FCS&CA Table & Notice Adapter';
+      extractionMethodLabel = 'J&K FCS&CA Orders & Notice Table Adapter';
+    } else if (host === 'jk.smartpds.nic.in') {
+      primaryUrl = 'https://jk.smartpds.nic.in/';
+      publicPortalUrl = 'https://jk.smartpds.nic.in/';
+      fallbackUrls = ['https://fcsca.jk.gov.in/orders-notifications/', 'https://fcsca.jk.gov.in/'];
+      parserType = 'html_table';
+      extractionMethodLabel = 'J&K SmartPDS + FCS&CA Notice Adapter';
     } else if (host === 'cgept.parikshasaarthi.in') {
       primaryUrl = 'https://cgept.parikshasaarthi.in/';
-      fallbackUrls = ['https://joinindiancoastguard.cdac.in/cgept/'];
+      publicPortalUrl = 'https://cgept.parikshasaarthi.in/';
+      fallbackUrls = ['https://joinindiancoastguard.cdac.in/cgept/', 'https://joinindiancoastguard.cdac.in/'];
       parserType = 'html_table';
-      extractionMethodLabel = 'Coast Guard CGEPT Portal Adapter';
+      extractionMethodLabel = 'Coast Guard CGEPT + Official CDAC Portal Adapter';
     }
 
     result.push({

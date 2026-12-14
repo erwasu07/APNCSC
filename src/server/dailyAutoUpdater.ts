@@ -54,6 +54,7 @@ import {
 import {
   loadFullExistingCorpus,
   evaluateCandidateAgainstDatabase,
+  normalizeOfficialUrl,
   type ExistingCorpusSnapshot,
 } from './dedupEngine';
 import {
@@ -1051,10 +1052,10 @@ export function extractLinksFromPortalHtml(
     const rawHref = decodeHtmlEntities(match[1]).trim();
     if (!rawHref || /^(?:javascript:|mailto:|tel:|data:)/i.test(rawHref)) continue;
 
-    const anchorText = sanitizeExtractedNoticeTitle(stripHtmlToCleanText(match[2]));
-    if (!anchorText || anchorText.length < 14 || anchorText.length > 260) continue;
-    if (NOISE_ANCHOR_REGEX.test(anchorText)) continue;
-    if (BOILERPLATE_LINK_REGEX.test(anchorText) || BOILERPLATE_LINK_REGEX.test(rawHref)) continue;
+    let anchorText = sanitizeExtractedNoticeTitle(stripHtmlToCleanText(match[2]));
+    const startIdx = Math.max(0, match.index - 220);
+    const endIdx = Math.min(html.length, match.index + match[0].length + 220);
+    const surroundingText = stripHtmlToCleanText(html.slice(startIdx, endIdx));
 
     let absUrl: string;
     let parsedUrl: URL;
@@ -1069,6 +1070,28 @@ export function extractLinksFromPortalHtml(
     if ((parsedUrl.pathname === '/' || parsedUrl.pathname === '') && !parsedUrl.search) continue;
 
     const isPdfUrl = /\.pdf(?:$|\?)|\/pdf\/|\/viewfile\/|\/foldermanager\/notification\/|\/attachment\//i.test(absUrl);
+
+    // Classic Indian govt & Regional RRB pages often wrap "Click Here" / "View" / "Download" inside <li>/<p>/<marquee>
+    if (!anchorText || anchorText.length < 14 || GENERIC_ACTION_LINK_REGEX.test(anchorText)) {
+      const cleanedContext = sanitizeExtractedNoticeTitle(
+        surroundingText
+          .replace(/\b(?:click\s*here(?:\s*to\s*(?:view|download|apply))?|download\s*pdf|view\s*details?|read\s*more|new!?)\b/gi, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+      );
+      if (
+        cleanedContext.length >= 16 &&
+        cleanedContext.length <= 240 &&
+        (isPdfUrl || Boolean(source.rrbRegionTag) || RELEVANT_NOTICE_REGEX.test(cleanedContext))
+      ) {
+        anchorText = cleanedContext;
+      }
+    }
+
+    if (!anchorText || anchorText.length < 14 || anchorText.length > 260) continue;
+    if (NOISE_ANCHOR_REGEX.test(anchorText)) continue;
+    if (BOILERPLATE_LINK_REGEX.test(anchorText) || BOILERPLATE_LINK_REGEX.test(rawHref)) continue;
+
     if (!isPdfUrl && !RELEVANT_NOTICE_REGEX.test(anchorText)) continue;
     // Require non-PDF anchors to look like real notices (at least 4 words OR contain a date/year/advt no.)
     const wordCount = anchorText.split(/\s+/).filter(Boolean).length;
@@ -1076,11 +1099,7 @@ export function extractLinksFromPortalHtml(
       continue;
     }
 
-    // Look in a small 220-char window before/after the anchor for a date column (e.g. table row date)
-    const startIdx = Math.max(0, match.index - 180);
-    const endIdx = Math.min(html.length, match.index + match[0].length + 180);
-    const surroundingText = stripHtmlToCleanText(html.slice(startIdx, endIdx));
-    const dateHint = parseIndianDateString(surroundingText);
+    const dateHint = parseIndianDateString(stripNonPublicationDatePhrases(surroundingText));
 
     seenUrls.add(absUrl);
     discovered.push({
@@ -1100,7 +1119,93 @@ export function extractLinksFromPortalHtml(
     });
   }
 
+  // 4. Classic onclick="window.open('...pdf')" / location.href handlers (common on Regional RRB & NIC portals)
+  if (discovered.length < 35) {
+    const onclickRegex =
+      /onclick\s*=\s*["'][^"']*(?:window\.open|location\.href\s*=)\s*\(?\s*['"]([^'"]+(?:\.pdf|notice|result|cen|notif|download|circular|order)[^'"]*)['"]/gi;
+    let ocMatch: RegExpExecArray | null;
+    while ((ocMatch = onclickRegex.exec(html)) !== null && discovered.length < 40) {
+      const rawTarget = decodeHtmlEntities(ocMatch[1]).trim();
+      if (!rawTarget || /^(?:javascript:|mailto:|tel:|#)/i.test(rawTarget)) continue;
+      let absUrl: string;
+      try {
+        absUrl = new URL(rawTarget, baseUrl).toString();
+      } catch {
+        continue;
+      }
+      if (!/^https?:\/\//i.test(absUrl) || seenUrls.has(absUrl)) continue;
+      const startIdx = Math.max(0, ocMatch.index - 220);
+      const endIdx = Math.min(html.length, ocMatch.index + ocMatch[0].length + 220);
+      const surroundingText = stripHtmlToCleanText(html.slice(startIdx, endIdx));
+      const title = sanitizeExtractedNoticeTitle(
+        surroundingText.replace(/\b(?:click\s*here|view|download|new!?)\b/gi, ' ')
+      );
+      if (!title || title.length < 14 || title.length > 260) continue;
+      if (NOISE_ANCHOR_REGEX.test(title) || BOILERPLATE_LINK_REGEX.test(title) || BOILERPLATE_LINK_REGEX.test(absUrl)) continue;
+      const isPdfUrl = /\.pdf(?:$|\?)|\/pdf\/|\/viewfile\/|\/attachment\//i.test(absUrl);
+      if (!isPdfUrl && !RELEVANT_NOTICE_REGEX.test(title)) continue;
+      const dateHint = parseIndianDateString(stripNonPublicationDatePhrases(surroundingText));
+      seenUrls.add(absUrl);
+      discovered.push({
+        sourceId: source.id,
+        sourceName: source.name,
+        org: source.org,
+        defaultCategory: source.defaultCategory,
+        jkDomicile: source.jkDomicile,
+        rrbRegionTag: source.rrbRegionTag,
+        title: title.slice(0, 240),
+        noticeUrl: absUrl,
+        portalUrl: displayPortalUrl,
+        publishedDateHint: dateHint,
+        publishedDateHintSource: dateHint ? 'surrounding_text' : undefined,
+        snippet: surroundingText.slice(0, 320),
+        isPdfUrl,
+      });
+    }
+  }
+
   return discovered;
+}
+
+/**
+ * Extracts up to 2 same-origin notice/announcement/update <iframe> URLs from classic Indian
+ * government & regional RRB websites that embed scrolling noticeboards inside iframes.
+ * Strictly same-hostname only (never follows external/third-party iframes).
+ */
+export function extractSameOriginNoticeIframeUrls(html: string, baseUrl: string): string[] {
+  const urls: string[] = [];
+  const seen = new Set<string>();
+  let baseNormHost = '';
+  try {
+    baseNormHost = getNormalizedHostname(baseUrl);
+  } catch {
+    return urls;
+  }
+  if (!baseNormHost) return urls;
+
+  const iframeRegex = /<iframe\b[^>]*src\s*=\s*["']([^"'#]+)["'][^>]*>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = iframeRegex.exec(html)) !== null && urls.length < 2) {
+    const rawSrc = decodeHtmlEntities(m[1]).trim();
+    if (!rawSrc || /^(?:javascript:|about:|data:)/i.test(rawSrc)) continue;
+    try {
+      const resolved = new URL(rawSrc, baseUrl);
+      if (resolved.protocol !== 'https:' && resolved.protocol !== 'http:') continue;
+      if (getNormalizedHostname(resolved.toString()) !== baseNormHost) continue;
+      if (/youtube|maps|facebook|twitter|captcha|analytics|banner|header|footer|counter/i.test(resolved.pathname)) {
+        continue;
+      }
+      if (!/(?:notice|news|whats|update|scroll|cen|recruit|result|latest|notif|marquee|board|announc|bulletin|order|circular)/i.test(resolved.pathname + resolved.search)) {
+        continue;
+      }
+      const abs = resolved.toString();
+      if (!seen.has(abs) && abs !== baseUrl) {
+        seen.add(abs);
+        urls.push(abs);
+      }
+    } catch {}
+  }
+  return urls;
 }
 
 const GENERIC_ACTION_LINK_REGEX =
@@ -2038,6 +2143,8 @@ interface SinglePortalScanOutcome {
   brokenLinks: AutoSyncBrokenLinkLog[];
   candidates: ExtractedNoticeCandidate[];
   rawDiscoveredCount: number;
+  /** Canonical URLs discovered on this portal so run-level counters deduplicate shared central fallback mirrors cleanly */
+  discoveredNoticeUrls: string[];
 }
 
 function getNormalizedHostname(rawUrl: string): string {
@@ -2079,6 +2186,10 @@ async function scanSinglePortal(params: {
 
   let anyHttp200 = false;
   let lastHttpStatus: number | undefined;
+  let successfulEndpointUrl: string | undefined;
+  let successfulHttpStatus: number | undefined;
+  let lastFailedEndpointUrl: string | undefined;
+  let lastFailedHttpStatus: number | undefined;
   let usedIpv4Fallback = false;
   let usedVerifiedCaChain = false;
   let usedCentralFallback = false;
@@ -2088,6 +2199,7 @@ async function scanSinglePortal(params: {
   let directFailureLog: AutoSyncFailedSourceLog | null = null;
   const rawDiscovered: RawDiscoveredNotice[] = [];
   const seenNoticeUrls = new Set<string>();
+  const discoveredNoticeIframes = new Set<string>();
   const brokenLinks: AutoSyncBrokenLinkLog[] = [];
   const extractedCandidates: ExtractedNoticeCandidate[] = [];
 
@@ -2100,7 +2212,8 @@ async function scanSinglePortal(params: {
     contentType: string,
     finalUrl: string,
     parserOverride?: PortalParserType,
-    isCentralFallback = false
+    isCentralFallback = false,
+    responseHttpStatus = 200
   ) => {
     const isJson =
       contentType.includes('application/json') ||
@@ -2197,10 +2310,18 @@ async function scanSinglePortal(params: {
       }
     }
 
-    if (found.length === 0 && !isJson && detectJsRenderedShell(bodyText)) {
-      sawJsShell = true;
+    if (found.length === 0 && !isJson) {
+      if (detectJsRenderedShell(bodyText)) {
+        sawJsShell = true;
+      }
+      if (!isCentralFallback) {
+        for (const iframeUrl of extractSameOriginNoticeIframeUrls(bodyText, finalUrl)) {
+          discoveredNoticeIframes.add(iframeUrl);
+        }
+      }
     }
 
+    let addedCount = 0;
     let addedFromFallback = 0;
     for (const item of found) {
       if (isCentralFallback) {
@@ -2212,7 +2333,20 @@ async function scanSinglePortal(params: {
       if (!seenNoticeUrls.has(item.noticeUrl)) {
         seenNoticeUrls.add(item.noticeUrl);
         rawDiscovered.push(item);
+        addedCount++;
         if (isCentralFallback) addedFromFallback++;
+      }
+    }
+    if (addedCount > 0) {
+      if (!isCentralFallback) {
+        // Record the actual successful DIRECT endpoint & its HTTP 200 status (never overwritten by secondary 404s!)
+        if (!successfulEndpointUrl || usedCentralFallback) {
+          successfulEndpointUrl = finalUrl;
+          successfulHttpStatus = responseHttpStatus || 200;
+        }
+      } else if (!successfulEndpointUrl) {
+        successfulEndpointUrl = finalUrl;
+        successfulHttpStatus = responseHttpStatus || 200;
       }
     }
     if (isCentralFallback && addedFromFallback > 0) {
@@ -2243,6 +2377,8 @@ async function scanSinglePortal(params: {
     if (res.status) lastHttpStatus = res.status;
 
     if (!res.ok) {
+      lastFailedEndpointUrl = ep.url;
+      lastFailedHttpStatus = res.status;
       lastFail = {
         sourceId: src.id,
         sourceName: src.name,
@@ -2262,7 +2398,7 @@ async function scanSinglePortal(params: {
     }
 
     anyHttp200 = true;
-    collectFromResponse(res.text || '', res.contentType || '', res.finalUrl, 'cusrinagar_partial', false);
+    collectFromResponse(res.text || '', res.contentType || '', res.finalUrl, 'cusrinagar_partial', false, res.status || 200);
   }
 
   // 2. Fetch primary URL + any configured additional notice/result subpages
@@ -2306,6 +2442,8 @@ async function scanSinglePortal(params: {
         if (exactHost && isTransportFailure(res.errorCategory)) {
           deadExactHosts.add(exactHost);
         }
+        lastFailedEndpointUrl = tryUrl;
+        lastFailedHttpStatus = res.status;
         lastFail = {
           sourceId: src.id,
           sourceName: src.name,
@@ -2325,7 +2463,32 @@ async function scanSinglePortal(params: {
       }
 
       anyHttp200 = true;
-      collectFromResponse(res.text || '', res.contentType || '', res.finalUrl, undefined, false);
+      collectFromResponse(res.text || '', res.contentType || '', res.finalUrl, undefined, false, res.status || 200);
+    }
+  }
+
+  // 2b. If direct HTTP 200 homepage yielded 0 notices but embedded same-origin notice <iframe>(s)
+  //     (common on classic 21 Regional RRB & NIC portals), fetch those same-origin iframes directly!
+  if (rawDiscovered.length === 0 && discoveredNoticeIframes.size > 0) {
+    for (const iframeUrl of Array.from(discoveredNoticeIframes).slice(0, 2)) {
+      const iframeHost = getExactHost(iframeUrl);
+      if (iframeHost && deadExactHosts.has(iframeHost)) continue;
+      const res = await safeFetchOfficialResource({
+        url: iframeUrl,
+        allowedHosts,
+        maxBytes: MAX_HTML_BYTES,
+        expectBinary: false,
+        maxAttempts: 1,
+        timeoutMs: Math.min(runtimeCfg.timeoutMs, 12000),
+        fetchImpl,
+      });
+      if (res.usedIpv4Fallback) usedIpv4Fallback = true;
+      if (res.usedVerifiedCaChain) usedVerifiedCaChain = true;
+      if (res.ok) {
+        anyHttp200 = true;
+        collectFromResponse(res.text || '', res.contentType || '', res.finalUrl, undefined, false, res.status || 200);
+        if (rawDiscovered.length > 0) break;
+      }
     }
   }
 
@@ -2344,7 +2507,7 @@ async function scanSinglePortal(params: {
         Boolean(
           src.rrbRegionTag ||
             src.centralFallbackFilterPattern ||
-            /ssc\.gov\.in|nta\.ac\.in|exams\.nta\.nic\.in|rrb\.indianrailways\.gov\.in|rrbapply\.gov\.in|ignou\.ac\.in|msde\.gov\.in/i.test(
+            /ssc\.gov\.in|nta\.ac\.in|exams\.nta\.nic\.in|rrb\.indianrailways\.gov\.in|rrbapply\.gov\.in|ignou\.ac\.in|msde\.gov\.in|dgt\.gov\.in|fcsca\.jk\.gov\.in|joinindiancoastguard\.cdac\.in/i.test(
               fbUrl
             )
         );
@@ -2375,6 +2538,10 @@ async function scanSinglePortal(params: {
       if (res.status) lastHttpStatus = res.status;
 
       if (!res.ok) {
+        if (!lastFailedEndpointUrl) {
+          lastFailedEndpointUrl = fbUrl;
+          lastFailedHttpStatus = res.status;
+        }
         if (!lastFail) {
           lastFail = {
             sourceId: src.id,
@@ -2401,7 +2568,8 @@ async function scanSinglePortal(params: {
         res.contentType || '',
         res.finalUrl,
         parserForFallback,
-        isSharedCentralUrl
+        isSharedCentralUrl,
+        res.status || 200
       );
       if (rawDiscovered.length > 0) break;
     }
@@ -2446,6 +2614,10 @@ async function scanSinglePortal(params: {
       lastCheckedAt: now.toISOString(),
       lastStatus: isRestricted ? 'restricted' : 'failing',
       lastHttpStatus: failRecord.statusCode,
+      successfulEndpointUrl: undefined,
+      successfulHttpStatus: undefined,
+      lastFailedEndpointUrl: failRecord.url || lastFailedEndpointUrl,
+      lastFailedHttpStatus: failRecord.statusCode ?? lastFailedHttpStatus,
       lastErrorCategory: failRecord.errorCategory || (isRestricted ? 'http_restricted' : 'network'),
       lastDiagnosticDetail: failRecord.underlyingCause || failRecord.error,
       lastDirectError: failRecord.error,
@@ -2456,6 +2628,7 @@ async function scanSinglePortal(params: {
       consecutiveFailures: dryRun ? prevHealth.consecutiveFailures || 0 : (prevHealth.consecutiveFailures || 0) + 1,
       lastError: failRecord.error,
       rawLinksDiscoveredLastRun: 0,
+      uniqueDirectLinksLastRun: 0,
       itemsFoundLastRun: 0,
     };
 
@@ -2470,6 +2643,7 @@ async function scanSinglePortal(params: {
       brokenLinks,
       candidates: extractedCandidates,
       rawDiscoveredCount: 0,
+      discoveredNoticeUrls: [],
     };
   }
 
@@ -2501,6 +2675,10 @@ async function scanSinglePortal(params: {
       lastReachableAt: now.toISOString(),
       lastStatus: 'reachable_no_notices',
       lastHttpStatus: lastHttpStatus || 200,
+      successfulEndpointUrl: undefined,
+      successfulHttpStatus: undefined,
+      lastFailedEndpointUrl,
+      lastFailedHttpStatus,
       lastErrorCategory: emptyCategory,
       lastDiagnosticDetail: emptyReason,
       lastDirectError: directFailureLog?.error,
@@ -2511,6 +2689,7 @@ async function scanSinglePortal(params: {
       consecutiveFailures: dryRun ? prevHealth.consecutiveFailures || 0 : (prevHealth.consecutiveFailures || 0) + 1,
       lastError: emptyReason,
       rawLinksDiscoveredLastRun: 0,
+      uniqueDirectLinksLastRun: 0,
       itemsFoundLastRun: 0,
     };
 
@@ -2522,6 +2701,7 @@ async function scanSinglePortal(params: {
       brokenLinks,
       candidates: extractedCandidates,
       rawDiscoveredCount: 0,
+      discoveredNoticeUrls: [],
     };
   }
 
@@ -2621,11 +2801,16 @@ async function scanSinglePortal(params: {
         continue;
       }
 
-      // Strict publication-date cutoff enforcement (never shifts 10 Dec 2026 notices into 11 Dec 2026)
+      // Strict publication-date cutoff enforcement (NEVER include notices dated before 11 Dec 2026 or undated!)
+      const initialCutoffFloorMs = getInitialCutoffMs(settings);
+      const docDateMs = candidate.documentDate ? ddMmYyyyToIstMidnightMs(candidate.documentDate) : undefined;
+      if (docDateMs !== undefined && docDateMs < initialCutoffFloorMs) {
+        continue;
+      }
       const effectiveDateMs =
         candidate.publishedDateMs ??
         inferUpperBoundHistoricalDateMs(`${candidate.title} ${fetchedText.slice(0, 400)}`);
-      if (effectiveDateMs !== undefined && effectiveDateMs < hardFloorMs) {
+      if (effectiveDateMs === undefined || effectiveDateMs < hardFloorMs || effectiveDateMs < initialCutoffFloorMs) {
         continue;
       }
 
@@ -2640,6 +2825,8 @@ async function scanSinglePortal(params: {
   if (usedVerifiedCaChain) detailTags.push('verified CA chain');
   if (usedCentralFallback) detailTags.push('central official fallback');
   if (usedIpv4Fallback) detailTags.push('IPv4 fallback');
+
+  const discoveredUrlsList = rawDiscovered.map((r) => normalizeOfficialUrl(r.noticeUrl)).filter(Boolean);
 
   // CRITICAL PHASE 3 RULE (Deliverables 1 & 3):
   // NEVER count central fallback success as direct regional portal success, and NEVER advance
@@ -2674,28 +2861,34 @@ async function scanSinglePortal(params: {
       lastDirectSuccessAt: prevHealth.lastDirectSuccessAt,
       lastCentralFallbackAt: now.toISOString(),
       lastStatus: 'central_fallback',
-      lastHttpStatus: directFailureLog?.statusCode || lastHttpStatus || 200,
+      lastHttpStatus: successfulHttpStatus || 200,
+      successfulEndpointUrl: successfulEndpointUrl || undefined,
+      successfulHttpStatus: successfulHttpStatus || 200,
+      lastFailedEndpointUrl: directFailureLog?.url || lastFailedEndpointUrl,
+      lastFailedHttpStatus: directFailureLog?.statusCode ?? lastFailedHttpStatus,
       lastErrorCategory: directFailureLog?.errorCategory,
       lastDirectError: directReason,
       lastError: `Central fallback active (direct error: ${directReason})`,
-      lastDiagnosticDetail: `Central fallback extracted ${rawDiscovered.length} link(s); ${keptFromSource} in window. Direct regional timestamp preserved (${detailTags.join(', ')})`,
+      lastDiagnosticDetail: `Central fallback (${successfulEndpointUrl || 'official mirror'} HTTP ${successfulHttpStatus || 200}) extracted ${rawDiscovered.length} link(s); ${keptFromSource} in window. Direct regional timestamp preserved (${detailTags.join(', ')})`,
       usedIpv4Fallback,
       usedVerifiedCaChain,
       usedCentralFallback: true,
       extractionMethodUsed,
       consecutiveFailures: prevHealth.consecutiveFailures || 0,
       rawLinksDiscoveredLastRun: rawDiscovered.length,
+      uniqueDirectLinksLastRun: 0,
       itemsFoundLastRun: keptFromSource,
     };
 
     return {
       outcome: 'central_fallback',
       updatedHealth,
-      httpStatus: lastHttpStatus || 200,
+      httpStatus: successfulHttpStatus || 200,
       centralFallbackLog,
       brokenLinks,
       candidates: extractedCandidates,
       rawDiscoveredCount: rawDiscovered.length,
+      discoveredNoticeUrls: discoveredUrlsList,
     };
   }
 
@@ -2703,6 +2896,13 @@ async function scanSinglePortal(params: {
   const nextDirectExtractionIso = dryRun
     ? prevHealth.lastDirectSuccessAt || prevHealth.lastSuccessfulExtractionAt || prevHealth.lastSuccessAt
     : now.toISOString();
+
+  // Always report the ACTUAL successful direct endpoint's HTTP status (200), NEVER a failed secondary subpage's 404!
+  const verifiedDirectHttpStatus = successfulHttpStatus || 200;
+  const secondaryNote =
+    lastFailedEndpointUrl && lastFailedEndpointUrl !== successfulEndpointUrl
+      ? `; secondary URL ${lastFailedEndpointUrl} returned HTTP ${lastFailedHttpStatus || 'error'}`
+      : '';
 
   const updatedHealth: AutoSyncSourceHealth = {
     ...prevHealth,
@@ -2715,12 +2915,16 @@ async function scanSinglePortal(params: {
     lastSuccessfulExtractionAt: nextDirectExtractionIso,
     lastDirectSuccessAt: nextDirectExtractionIso,
     lastStatus: 'extracted',
-    lastHttpStatus: lastHttpStatus || 200,
+    lastHttpStatus: verifiedDirectHttpStatus,
+    successfulEndpointUrl: successfulEndpointUrl || src.url,
+    successfulHttpStatus: verifiedDirectHttpStatus,
+    lastFailedEndpointUrl: lastFailedEndpointUrl !== successfulEndpointUrl ? lastFailedEndpointUrl : undefined,
+    lastFailedHttpStatus: lastFailedEndpointUrl !== successfulEndpointUrl ? lastFailedHttpStatus : undefined,
     lastErrorCategory: undefined,
     lastDirectError: undefined,
-    lastDiagnosticDetail: `Directly extracted ${rawDiscovered.length} notice link(s); ${keptFromSource} in active window${
+    lastDiagnosticDetail: `Directly extracted ${rawDiscovered.length} notice link(s) from ${successfulEndpointUrl || src.url} (HTTP ${verifiedDirectHttpStatus}); ${keptFromSource} in active window${
       detailTags.length ? ` (${detailTags.join(', ')})` : ''
-    }`,
+    }${secondaryNote}`,
     usedIpv4Fallback,
     usedVerifiedCaChain,
     usedCentralFallback: false,
@@ -2728,16 +2932,18 @@ async function scanSinglePortal(params: {
     consecutiveFailures: dryRun ? prevHealth.consecutiveFailures || 0 : 0,
     lastError: undefined,
     rawLinksDiscoveredLastRun: rawDiscovered.length,
+    uniqueDirectLinksLastRun: rawDiscovered.length,
     itemsFoundLastRun: keptFromSource,
   };
 
   return {
     outcome: 'extracted',
     updatedHealth,
-    httpStatus: lastHttpStatus || 200,
+    httpStatus: verifiedDirectHttpStatus,
     brokenLinks,
     candidates: extractedCandidates,
     rawDiscoveredCount: rawDiscovered.length,
+    discoveredNoticeUrls: discoveredUrlsList,
   };
 }
 
@@ -2773,16 +2979,33 @@ async function executeDailyContentAutoSyncInternal(
   const centralFallbackSources: AutoSyncFailedSourceLog[] = [];
   const brokenLinks: AutoSyncBrokenLinkLog[] = [];
   const extractedCandidates: ExtractedNoticeCandidate[] = [];
+  const seenRawLinkUrls = new Set<string>();
   let sourcesDirectExtracted = 0;
   let sourcesCentralFallback = 0;
   let sourcesReachableNoNotices = 0;
   let sourcesRestricted = 0;
   let rawLinksDiscovered = 0;
+  let rawLinksBeforeFallbackDedup = 0;
+
+  const normalizeDiscoveredLinkKey = (rawUrl: string): string => {
+    try {
+      const u = new URL(rawUrl.trim());
+      u.hash = '';
+      return `${u.hostname.toLowerCase().replace(/^www\./, '')}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+    } catch {
+      return rawUrl.trim().toLowerCase();
+    }
+  };
 
   if (Array.isArray(options.injectedCandidates)) {
     extractedCandidates.push(...options.injectedCandidates);
     sourcesDirectExtracted = targetSources.length;
-    rawLinksDiscovered = options.injectedCandidates.length;
+    for (const c of options.injectedCandidates) {
+      const k = normalizeDiscoveredLinkKey(c.officialNotificationUrl || c.officialLink || c.title);
+      seenRawLinkUrls.add(k);
+    }
+    rawLinksBeforeFallbackDedup = options.injectedCandidates.length;
+    rawLinksDiscovered = seenRawLinkUrls.size;
   } else {
     const CONCURRENCY = runtimeCfg.concurrency;
     let cursor = 0;
@@ -2803,7 +3026,10 @@ async function executeDailyContentAutoSyncInternal(
           runId,
         });
         sourceHealth[src.id] = res.updatedHealth;
-        rawLinksDiscovered += res.rawDiscoveredCount;
+        rawLinksBeforeFallbackDedup += res.rawDiscoveredCount;
+        for (const u of res.discoveredNoticeUrls) {
+          seenRawLinkUrls.add(normalizeDiscoveredLinkKey(u));
+        }
         if (res.outcome === 'extracted') sourcesDirectExtracted++;
         else if (res.outcome === 'central_fallback') sourcesCentralFallback++;
         else if (res.outcome === 'reachable_no_notices') sourcesReachableNoNotices++;
@@ -2818,6 +3044,7 @@ async function executeDailyContentAutoSyncInternal(
     };
 
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(1, targetSources.length)) }, () => worker()));
+    rawLinksDiscovered = seenRawLinkUrls.size;
   }
 
   return finalizeAutoSyncRun({
@@ -2838,6 +3065,7 @@ async function executeDailyContentAutoSyncInternal(
     sourcesReachableNoNotices,
     sourcesRestricted,
     rawLinksDiscovered,
+    rawLinksBeforeFallbackDedup,
     failedSources,
     restrictedSources,
     reachableEmptySources,
@@ -2866,6 +3094,7 @@ async function finalizeAutoSyncRun(params: {
   sourcesReachableNoNotices: number;
   sourcesRestricted: number;
   rawLinksDiscovered: number;
+  rawLinksBeforeFallbackDedup?: number;
   failedSources: AutoSyncFailedSourceLog[];
   restrictedSources: AutoSyncFailedSourceLog[];
   reachableEmptySources: AutoSyncFailedSourceLog[];
@@ -2892,6 +3121,7 @@ async function finalizeAutoSyncRun(params: {
     sourcesReachableNoNotices,
     sourcesRestricted,
     rawLinksDiscovered,
+    rawLinksBeforeFallbackDedup,
     failedSources,
     restrictedSources,
     reachableEmptySources,
@@ -2907,6 +3137,12 @@ async function finalizeAutoSyncRun(params: {
   const draftItems: AutoSyncItemLog[] = [];
   const duplicateItems: AutoSyncItemLog[] = [];
 
+  // Defense-in-depth strict cutoff guard: NEVER allow undated or pre-11-Dec-2026 notices through!
+  const initialCutoffFloorMs =
+    ddMmYyyyToIstMidnightMs(settings.initialCutoffDateIst || '11/12/2026') ?? Date.UTC(2026, 11, 10, 18, 30, 0);
+  const uniqueVerifiedNoticeKeys = new Set<string>();
+  let validWindowCandidatesCount = 0;
+
   // Reload fresh corpus snapshot and keep updating it in-memory during this run so cross-portal duplicates
   // (e.g., 21 Regional RRBs posting the same CEN notice simultaneously) are deduplicated immediately!
   const corpus: ExistingCorpusSnapshot = loadFullExistingCorpus();
@@ -2920,6 +3156,36 @@ async function finalizeAutoSyncRun(params: {
   };
 
   for (const candidate of extractedCandidates) {
+    // Defense-in-depth: reject any notice missing a verified publication date or dated before 11 Dec 2026 IST
+    const parsedPostDate = parseIndianDateString(candidate.officialPublicationDate || candidate.postDate);
+    const effectiveDateMs = candidate.publishedDateMs ?? ddMmYyyyToIstMidnightMs(parsedPostDate);
+    const parsedDocDate = parseIndianDateString(candidate.documentDate);
+    const docDateMs = ddMmYyyyToIstMidnightMs(parsedDocDate);
+    if (
+      effectiveDateMs === undefined ||
+      effectiveDateMs < initialCutoffFloorMs ||
+      (docDateMs !== undefined && docDateMs < initialCutoffFloorMs)
+    ) {
+      continue;
+    }
+
+    validWindowCandidatesCount++;
+    const normalizedNoticeUrl = (() => {
+      try {
+        const u = new URL((candidate.officialNotificationUrl || candidate.officialLink || '').trim());
+        u.hash = '';
+        return `${u.hostname.toLowerCase().replace(/^www\./, '')}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+      } catch {
+        return (candidate.officialNotificationUrl || candidate.officialLink || '').trim().toLowerCase();
+      }
+    })();
+    const canonicalNoticeKey = candidate.pdfSha256
+      ? `pdf:${candidate.pdfSha256}`
+      : normalizedNoticeUrl
+      ? `url:${normalizedNoticeUrl}`
+      : `meta:${(candidate.org || '').toLowerCase()}|${(candidate.advertisementNo || '').toLowerCase()}|${(candidate.stage || '').toLowerCase()}|${candidate.title.toLowerCase().slice(0, 80)}`;
+    uniqueVerifiedNoticeKeys.add(canonicalNoticeKey);
+
     if (committedMutationsThisRun >= (settings.maxPostsPerRun || 40)) {
       break;
     }
@@ -3249,7 +3515,9 @@ async function finalizeAutoSyncRun(params: {
     sourcesSucceeded,
     sourcesFailed: nonRestrictedFailures.length,
     rawLinksDiscovered,
-    candidatesExtracted: extractedCandidates.length,
+    rawLinksBeforeFallbackDedup: rawLinksBeforeFallbackDedup ?? rawLinksDiscovered,
+    uniqueVerifiedNoticesCount: uniqueVerifiedNoticeKeys.size,
+    candidatesExtracted: validWindowCandidatesCount,
     publishedCount: publishedItems.length,
     updatedCount: updatedItems.length,
     draftsCount: draftItems.length,
@@ -4002,6 +4270,18 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
   const centralFallbackSources: AutoSyncFailedSourceLog[] = [...(job.partialCentralFallbackSources || [])];
   const brokenLinks: AutoSyncBrokenLinkLog[] = [...(job.partialBrokenLinks || [])];
   const extractedCandidates: ExtractedNoticeCandidate[] = [...((job.partialCandidates as ExtractedNoticeCandidate[]) || [])];
+  const seenRawLinkUrls = new Set<string>();
+  let rawLinksBeforeFallbackDedup = job.noticesDiscovered || 0;
+
+  const normalizeBatchLinkKey = (rawUrl: string): string => {
+    try {
+      const u = new URL(rawUrl.trim());
+      u.hash = '';
+      return `${u.hostname.toLowerCase().replace(/^www\./, '')}${u.pathname.replace(/\/+$/, '')}${u.search}`;
+    } catch {
+      return rawUrl.trim().toLowerCase();
+    }
+  };
 
   const remainingIds = job.targetSourceIds.filter((id) => !completedSet.has(id));
 
@@ -4081,11 +4361,16 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
                 lastRunId: runId,
                 lastCheckedAt: batchNow.toISOString(),
                 lastStatus: 'failing' as const,
+                successfulEndpointUrl: undefined,
+                successfulHttpStatus: undefined,
+                lastFailedEndpointUrl: src.url,
+                lastFailedHttpStatus: undefined,
                 lastErrorCategory: diag.category,
                 lastError: diag.summary,
                 lastDirectError: diag.summary,
                 lastDiagnosticDetail: diag.underlyingCause,
                 rawLinksDiscoveredLastRun: 0,
+                uniqueDirectLinksLastRun: 0,
                 itemsFoundLastRun: 0,
               },
               errorMessage: `${src.name}: ${diag.summary}`,
@@ -4093,6 +4378,7 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
               brokenLinks: [],
               candidates: [],
               rawDiscoveredCount: 0,
+              discoveredNoticeUrls: [],
             },
           };
         }
@@ -4130,7 +4416,16 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
       if (outcome.candidates.length) {
         extractedCandidates.push(...outcome.candidates);
       }
-      job.noticesDiscovered += outcome.rawDiscoveredCount;
+      rawLinksBeforeFallbackDedup += outcome.rawDiscoveredCount;
+      if (Array.isArray(outcome.discoveredNoticeUrls) && outcome.discoveredNoticeUrls.length > 0) {
+        for (const u of outcome.discoveredNoticeUrls) {
+          const normKey = normalizeBatchLinkKey(u);
+          if (!seenRawLinkUrls.has(normKey)) {
+            seenRawLinkUrls.add(normKey);
+            job.noticesDiscovered += 1;
+          }
+        }
+      }
     }
 
     // Persist incremental sourceHealth after every batch so dashboard counters stay live!
@@ -4161,7 +4456,7 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
 
     console.log(
       `[AutoSync] Job ${jobId} progress: ${scannedNow}/${job.totalPortals} ` +
-        `(direct=${job.directExtractedCount || 0}, fallback=${job.centralFallbackCount || 0}, empty=${job.reachableEmptyCount}, restricted=${job.restrictedCount}, failed=${job.failedCount}, links=${job.noticesDiscovered})`
+        `(direct=${job.directExtractedCount || 0}, fallback=${job.centralFallbackCount || 0}, empty=${job.reachableEmptyCount}, restricted=${job.restrictedCount}, failed=${job.failedCount}, uniqueRawLinks=${job.noticesDiscovered})`
     );
 
     // Yield briefly between batches so Express HTTP traffic & status polls remain snappy
@@ -4196,6 +4491,7 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
     sourcesReachableNoNotices: job.reachableEmptyCount,
     sourcesRestricted: job.restrictedCount,
     rawLinksDiscovered: job.noticesDiscovered,
+    rawLinksBeforeFallbackDedup,
     failedSources,
     restrictedSources,
     reachableEmptySources,

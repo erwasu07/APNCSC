@@ -341,6 +341,17 @@ export function evaluateCandidateAgainstDatabase(
   const candNormUrl = normalizeOfficialUrl(candidate.officialNotificationUrl);
   const candHasSpecificUrl = isSpecificNoticeUrl(candidate.officialNotificationUrl);
 
+  // Signal 3b: Pending / unreviewed draft URL match in Staff Review Queue
+  if (candHasSpecificUrl && notifUrlHash && corpus.reviewQueueUrls.has(notifUrlHash)) {
+    return {
+      decision: 'duplicate_skip',
+      reason: 'Official notification URL already exists in pending Draft / Staff Review Queue',
+      proposedSlug,
+      urlHashes,
+      compositeKeys,
+    };
+  }
+
   let bestAmendmentTarget: { post: SarkariItem; score: number; reason: string } | null = null;
   let relatedParentPost: SarkariItem | undefined;
 
@@ -482,7 +493,20 @@ export function evaluateCandidateAgainstDatabase(
     if (sim >= 0.90 && postStage === candStage) {
       return {
         decision: 'duplicate_skip',
-        reason: `Near-identical title (${(sim * 100).toFixed(0)}%) matches existing post "${post.id}"`,
+        reason: `Near-identical title (${(sim * 100).toFixed(0)}%) matches existing post "${post.id}" (${post.publicationStatus || 'published'})`,
+        matchedPostId: post.id,
+        matchedPost: post,
+        proposedSlug,
+        urlHashes,
+        compositeKeys,
+      };
+    }
+
+    // Catch exact / near-exact title duplicates against legacy static articles or drafts even if inferred stage differs
+    if (sim >= 0.94 && !candidate.isAmendmentOrExtension) {
+      return {
+        decision: 'duplicate_skip',
+        reason: `Exact/near-identical title (${(sim * 100).toFixed(0)}%) already exists on post "${post.id}" (${post.publicationStatus || 'published'})`,
         matchedPostId: post.id,
         matchedPost: post,
         proposedSlug,
