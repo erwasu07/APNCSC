@@ -2362,9 +2362,9 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
       breadcrumb: 'Operations / Push Publisher'
     },
     review_queue: {
-      title: 'Official Notice Monitor & Review Queue',
-      subtitle: 'Twice-daily (7:00 AM & 6:00 PM IST) official portal checks, flagged drafts, and update proposals.',
-      breadcrumb: 'Operations / Review Queue'
+      title: 'Automated Daily Content Updater & Notice Monitor',
+      subtitle: 'Automated scans at 8:00 AM, 2:00 PM & 8:00 PM IST across JKSSB, SSC, UPSC, IBPS, all 22 RRB portals, Army, J&K Bank, JKBOSE, Universities & verified portals.',
+      breadcrumb: 'Operations / Daily Auto-Updater'
     },
     content_health: {
       title: 'Content Health & Thin-Page Hygiene',

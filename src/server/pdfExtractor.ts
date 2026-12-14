@@ -1,0 +1,575 @@
+import crypto from 'crypto';
+import zlib from 'zlib';
+import type { NoticeStage, NoticeType, SarkariItem } from '../data/sarkariMeta';
+import type { OfficialPortalSource } from './portalSources';
+
+export interface RawDiscoveredNotice {
+  sourceId: string;
+  sourceName: string;
+  org: string;
+  defaultCategory: SarkariItem['category'];
+  jkDomicile?: boolean;
+  title: string;
+  noticeUrl: string;
+  portalUrl: string;
+  publishedDateHint?: string;
+  snippet?: string;
+  isPdfUrl: boolean;
+}
+
+export interface ExtractedNoticeCandidate {
+  sourceId: string;
+  sourceName: string;
+  org: string;
+  title: string;
+  category: SarkariItem['category'];
+  stage: NoticeStage;
+  noticeType: NoticeType;
+  isAmendmentOrExtension: boolean;
+  advertisementNo?: string;
+  examYear?: string;
+  postDate?: string; // DD/MM/YYYY
+  publishedDateMs?: number; // UTC ms derived from IST date
+  startDate?: string;
+  lastDate?: string;
+  eventDate?: string;
+  feeDeadline?: string;
+  correctionWindow?: string;
+  totalPosts?: string;
+  ageLimit?: string;
+  eligibility?: string;
+  fees?: { genObc: string; scSt: string };
+  howToApply?: string[];
+  shortInfo: string;
+  summary: string;
+  officialLink: string;
+  officialNotificationUrl: string;
+  officialApplicationUrl?: string;
+  pdfSha256?: string;
+  jkDomicile?: boolean;
+  confidence: number;
+  uncertainReasons: string[];
+  sourceExcerpt: string;
+}
+
+const MONTHS_MAP: Record<string, number> = {
+  jan: 1, january: 1,
+  feb: 2, february: 2,
+  mar: 3, march: 3,
+  apr: 4, april: 4,
+  may: 5,
+  jun: 6, june: 6,
+  jul: 7, july: 7,
+  aug: 8, august: 8,
+  sep: 9, sept: 9, september: 9,
+  oct: 10, october: 10,
+  nov: 11, november: 11,
+  dec: 12, december: 12,
+};
+
+export function formatDdMmYyyy(day: number, month: number, year: number): string | undefined {
+  if (year < 2024 || year > 2030 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return undefined;
+  }
+  const d = String(day).padStart(2, '0');
+  const m = String(month).padStart(2, '0');
+  return `${d}/${m}/${year}`;
+}
+
+/**
+ * Converts a DD/MM/YYYY date string into midnight IST UTC milliseconds.
+ */
+export function ddMmYyyyToIstMidnightMs(ddmmyyyy?: string): number | undefined {
+  if (!ddmmyyyy) return undefined;
+  const m = ddmmyyyy.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!m) return undefined;
+  const day = parseInt(m[1], 10);
+  const month = parseInt(m[2], 10);
+  const year = parseInt(m[3], 10);
+  // Midnight IST = UTC 00:00 minus 5h30m
+  return Date.UTC(year, month - 1, day, 0, 0, 0) - 5.5 * 3600 * 1000;
+}
+
+export function getTodayIstDdMmYyyy(now: Date = new Date()): string {
+  const ist = new Date(now.getTime() + 19_800_000);
+  return formatDdMmYyyy(ist.getUTCDate(), ist.getUTCMonth() + 1, ist.getUTCFullYear()) || '11/12/2026';
+}
+
+/**
+ * Parses a human-written date from Indian government notices into DD/MM/YYYY.
+ */
+export function parseIndianDateString(input?: string): string | undefined {
+  if (!input) return undefined;
+  const clean = input.replace(/\s+/g, ' ').trim();
+
+  // ISO YYYY-MM-DD
+  const iso = clean.match(/\b(202[4-9]|2030)[-\/.](0?[1-9]|1[0-2])[-\/.](0?[1-9]|[12]\d|3[01])\b/);
+  if (iso) {
+    return formatDdMmYyyy(parseInt(iso[3], 10), parseInt(iso[2], 10), parseInt(iso[1], 10));
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY
+  const dmy = clean.match(/\b(0?[1-9]|[12]\d|3[01])[-\/.](0?[1-9]|1[0-2])[-\/.](202[4-9]|2030)\b/);
+  if (dmy) {
+    return formatDdMmYyyy(parseInt(dmy[1], 10), parseInt(dmy[2], 10), parseInt(dmy[3], 10));
+  }
+
+  // 11 December 2026 / 11th Dec, 2026
+  const dMonY = clean.match(
+    /\b(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?[\s,.-]+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s,.-]+(202[4-9]|2030)\b/i
+  );
+  if (dMonY) {
+    const mon = MONTHS_MAP[dMonY[2].toLowerCase()];
+    if (mon) return formatDdMmYyyy(parseInt(dMonY[1], 10), mon, parseInt(dMonY[3], 10));
+  }
+
+  // December 11, 2026
+  const monDY = clean.match(
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s,.-]+(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?[\s,.-]+(202[4-9]|2030)\b/i
+  );
+  if (monDY) {
+    const mon = MONTHS_MAP[monDY[1].toLowerCase()];
+    if (mon) return formatDdMmYyyy(parseInt(monDY[2], 10), mon, parseInt(monDY[3], 10));
+  }
+
+  // Compact DDMMYYYY inside official PDF filenames (e.g. Notice_14122026.pdf)
+  const compact = clean.match(/(?:^|[^0-9])(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(202[5-9])(?:[^0-9]|$)/);
+  if (compact) {
+    return formatDdMmYyyy(parseInt(compact[1], 10), parseInt(compact[2], 10), parseInt(compact[3], 10));
+  }
+
+  return undefined;
+}
+
+/**
+ * Extracts plain text safely from a downloaded PDF buffer and returns its SHA-256 hash.
+ * Uses pdfjs-dist when available, with a pure-Node Flate/BT-ET text stream fallback.
+ */
+export async function extractTextAndHashFromPdfBuffer(
+  buffer: Buffer
+): Promise<{ sha256: string; text: string; pages: number }> {
+  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+
+  // Verify PDF header magic bytes
+  const header = buffer.subarray(0, 16).toString('latin1');
+  if (!header.includes('%PDF-')) {
+    return { sha256, text: '', pages: 0 };
+  }
+
+  // Attempt 1: pdfjs-dist legacy server-side text extraction (already installed in package.json)
+  try {
+    const pdfjs: any = await import('pdfjs-dist/legacy/build/pdf.mjs').catch(() => null);
+    if (pdfjs && typeof pdfjs.getDocument === 'function') {
+      const loadingTask = pdfjs.getDocument({
+        data: new Uint8Array(buffer),
+        useSystemFonts: true,
+        isEvalSupported: false,
+        disableFontFace: true,
+      });
+      const doc = await loadingTask.promise;
+      const maxPages = Math.min(doc.numPages || 0, 8);
+      const chunks: string[] = [];
+      for (let p = 1; p <= maxPages; p++) {
+        const page = await doc.getPage(p);
+        const content = await page.getTextContent();
+        const pageText = (content.items || [])
+          .map((item: any) => (typeof item?.str === 'string' ? item.str : ''))
+          .join(' ');
+        if (pageText.trim()) chunks.push(pageText.trim());
+      }
+      await doc.destroy().catch(() => {});
+      const joined = chunks.join('\n').replace(/\s+/g, ' ').trim();
+      if (joined.length >= 40) {
+        return { sha256, text: joined.slice(0, 35_000), pages: doc.numPages || maxPages };
+      }
+    }
+  } catch {
+    // Fall through cleanly to pure-Node stream decoder
+  }
+
+  // Attempt 2: Pure-Node PDF FlateDecode + literal text operator extractor
+  try {
+    const raw = buffer.toString('latin1');
+    const extractedParts: string[] = [];
+    const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+    let match: RegExpExecArray | null;
+    let streamCount = 0;
+
+    while ((match = streamRegex.exec(raw)) !== null && streamCount < 40) {
+      streamCount++;
+      const streamBytes = Buffer.from(match[1], 'latin1');
+      let decoded = '';
+      try {
+        decoded = zlib.inflateSync(streamBytes).toString('latin1');
+      } catch {
+        decoded = match[1];
+      }
+      // Pull readable text literals from PDF Tj / TJ operators
+      const textLiterals = decoded.match(/\(([^()\\]{2,200})\)/g) || [];
+      for (const lit of textLiterals) {
+        const clean = lit
+          .slice(1, -1)
+          .replace(/[^\x20-\x7E]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (clean.length >= 2 && /[a-zA-Z0-9]/.test(clean)) {
+          extractedParts.push(clean);
+        }
+      }
+    }
+    const text = extractedParts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 25_000);
+    return { sha256, text, pages: 1 };
+  } catch {
+    return { sha256, text: '', pages: 0 };
+  }
+}
+
+export function stripHtmlToCleanText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Extracts notification / advertisement / CEN / circular reference number from title or body text.
+ */
+export function extractAdvertisementNumber(text: string): string | undefined {
+  const patterns = [
+    /\b(CEN\s*(?:No\.?\s*)?\d{1,3}\s*[\/\-]\s*202\d)\b/i,
+    /\b((?:Advt\.?|Advertisement|Notif(?:ication)?|Employment\s+Notice|Rectt\.?)(?:\s+Notif(?:ication)?)?\s*(?:No\.?|Number)?\s*[:\-]?\s*\d{1,3}\s*(?:of|\/|\-)\s*202\d)\b/i,
+    /\b(?:advt\.?|advertisement|notif(?:ication)?|cen|employment\s+notice|rectt\.?)(?:\s+notif(?:ication)?)?\s*(?:no\.?|number)?\s*[:\-]?\s*([A-Z0-9]{1,8}(?:[\/\-][A-Z0-9]{1,8}){1,3})\b/i,
+    /\b(F\.?\s*No\.?\s*[A-Z0-9\/\-]{4,28})\b/i,
+    /\b(Notice\s*No\.?\s*[A-Z0-9\/\-]{3,24})\b/i,
+  ];
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m && m[1]) {
+      return m[1].replace(/\s+/g, ' ').trim();
+    }
+  }
+  return undefined;
+}
+
+export function extractExamYear(title: string, bodyText: string, fallbackDate?: string): string | undefined {
+  const fromTitle = title.match(/\b(202[5-9]|2030)\b/);
+  if (fromTitle) return fromTitle[1];
+  const fromBody = bodyText.slice(0, 1200).match(/\b(202[5-9]|2030)\b/);
+  if (fromBody) return fromBody[1];
+  const fromDate = fallbackDate?.match(/\b(202[5-9]|2030)\b/);
+  return fromDate ? fromDate[1] : undefined;
+}
+
+/**
+ * Detects whether a notice is a corrigendum / addendum / deadline extension
+ * vs a genuinely new examination stage.
+ */
+export function classifyNoticeStageAndType(
+  title: string,
+  bodyExcerpt: string,
+  source: Pick<OfficialPortalSource, 'defaultCategory' | 'org'>
+): {
+  stage: NoticeStage;
+  noticeType: NoticeType;
+  category: SarkariItem['category'];
+  isAmendmentOrExtension: boolean;
+} {
+  const combined = `${title} ${bodyExcerpt.slice(0, 600)}`.toLowerCase();
+  const titleLower = title.toLowerCase();
+
+  const isAmendmentOrExtension =
+    /\b(corrigendum|addendum|errata|extension\s+of\s+(?:last\s+)?date|date\s+extended|extended\s+(?:up\s*to|till|until)|revised\s+last\s+date|modification\s+notice|amendment\s+notice|postponed|rescheduled|re-scheduled)\b/i.test(
+      titleLower
+    ) ||
+    /\b(corrigendum|addendum|last\s+date\s+(?:is\s+)?(?:hereby\s+)?extended)\b/i.test(combined);
+
+  // Order matters: check specific downstream exam stages before generic recruitment
+  if (/\b(answer\s*key|provisional\s*key|final\s*key|objection\s*(?:window|tracker|link)|response\s*sheet)\b/i.test(titleLower)) {
+    return { stage: 'answer_key', noticeType: 'answer_key', category: 'answer_keys', isAmendmentOrExtension };
+  }
+  if (/\b(admit\s*card|hall\s*ticket|call\s*letter|e-admit|city\s*intimation)\b/i.test(titleLower)) {
+    return { stage: 'admit_card', noticeType: 'admit_card', category: 'admit_cards', isAmendmentOrExtension };
+  }
+  if (/\b(document\s*verification|dv\s*schedule|dv\s*notice|counselling\s*schedule|scrutiny\s*of\s*documents)\b/i.test(titleLower)) {
+    return { stage: 'document_verification', noticeType: 'document_verification', category: source.defaultCategory, isAmendmentOrExtension };
+  }
+  if (/\b(result|selection\s*list|merit\s*list|shortlist|shortlisted|final\s*list|provisional\s*selection|cut[\s-]?off|score\s*card)\b/i.test(titleLower)) {
+    return { stage: 'result', noticeType: 'result', category: 'results', isAmendmentOrExtension };
+  }
+  if (/\b(syllabus|exam\s*pattern|scheme\s*of\s*examination|curriculum)\b/i.test(titleLower)) {
+    return { stage: 'examination', noticeType: 'date_sheet', category: 'syllabus', isAmendmentOrExtension };
+  }
+  if (/\b(date\s*sheet|datesheet|exam(?:ination)?\s*schedule|time\s*table|timetable|exam\s*calendar)\b/i.test(titleLower)) {
+    return {
+      stage: 'date_sheet',
+      noticeType: 'date_sheet',
+      category:
+        source.defaultCategory === 'cluster_univ' || source.defaultCategory === 'ignou' || source.defaultCategory === 'nta'
+          ? source.defaultCategory
+          : 'exam_forms',
+      isAmendmentOrExtension,
+    };
+  }
+  if (/\b(exam(?:ination)?\s*form|re-?evaluation|rechecking|backlog\s*form|supplementary\s*form)\b/i.test(titleLower)) {
+    return {
+      stage: 'exam_form',
+      noticeType: 'exam_form',
+      category: source.defaultCategory === 'cluster_univ' || source.defaultCategory === 'ignou' ? source.defaultCategory : 'exam_forms',
+      isAmendmentOrExtension,
+    };
+  }
+  if (/\b(scholarship|fellowship|stipend|nsp|post[\s-]?matric|pre[\s-]?matric|scheme|ration\s*card|pension|yojana)\b/i.test(titleLower)) {
+    return { stage: 'scheme', noticeType: 'scheme', category: 'govt_schemes', isAmendmentOrExtension };
+  }
+  if (/\b(admission|entrance\s*test|counselling|seat\s*allotment|prospectus|pg\s*admission|ug\s*admission|phd\s*admission|b\.?ed\s*admission)\b/i.test(titleLower)) {
+    return {
+      stage: 'admission',
+      noticeType: 'admission',
+      category: source.defaultCategory === 'cluster_univ' || source.defaultCategory === 'ignou' || source.defaultCategory === 'nta' ? source.defaultCategory : 'admissions',
+      isAmendmentOrExtension,
+    };
+  }
+  if (isAmendmentOrExtension && /\b(correction\s*window|edit\s*window)\b/i.test(titleLower)) {
+    return { stage: 'correction', noticeType: 'correction', category: source.defaultCategory, isAmendmentOrExtension: true };
+  }
+
+  return {
+    stage: 'recruitment',
+    noticeType: 'recruitment',
+    category: source.defaultCategory,
+    isAmendmentOrExtension,
+  };
+}
+
+function extractLabeledDate(text: string, labelPattern: RegExp): string | undefined {
+  const m = text.match(labelPattern);
+  if (!m) return undefined;
+  return parseIndianDateString(m[1] || m[0]);
+}
+
+function extractStructuredFieldsFromText(
+  title: string,
+  bodyText: string
+): {
+  startDate?: string;
+  lastDate?: string;
+  eventDate?: string;
+  feeDeadline?: string;
+  correctionWindow?: string;
+  totalPosts?: string;
+  ageLimit?: string;
+  eligibility?: string;
+  fees?: { genObc: string; scSt: string };
+  howToApply?: string[];
+} {
+  const combined = `${title}\n${bodyText}`;
+
+  const startDate = extractLabeledDate(
+    combined,
+    /(?:opening\s+date|start(?:ing)?\s+date|commencement\s+of\s+(?:online\s+)?application|apply\s+from|online\s+registration\s+starts?)[\s:–-]{0,30}([^\n.;]{6,40})/i
+  );
+  const lastDate = extractLabeledDate(
+    combined,
+    /(?:closing\s+date|last\s+date(?:\s+for\s+(?:submission|applying|online\s+application|receipt))?|extended\s+(?:up\s*to|till|until)|submit(?:ted)?\s+(?:on\s+or\s+)?(?:before|by|up\s*to))[\s:–-]{0,35}([^\n.;]{6,45})/i
+  );
+  const eventDate = extractLabeledDate(
+    combined,
+    /(?:date\s+of\s+(?:examination|exam|cbt|interview|dv|document\s+verification)|exam(?:ination)?\s+(?:scheduled\s+on|date))[\s:–-]{0,30}([^\n.;]{6,45})/i
+  );
+  const feeDeadline = extractLabeledDate(
+    combined,
+    /(?:last\s+date\s+for\s+(?:making\s+)?(?:online\s+)?fee\s+payment|fee\s+payment\s+deadline)[\s:–-]{0,30}([^\n.;]{6,40})/i
+  );
+
+  // Total vacancies
+  let totalPosts: string | undefined;
+  const vacMatch = combined.match(
+    /(?:total\s+(?:no\.?\s+of\s+)?(?:posts|vacancies)|vacancies\s*[:\-]|for\s+filling\s+(?:up\s+)?)\s*(\d{1,6}(?:,\d{3})?)\s*(?:posts|vacancies)?/i
+  );
+  if (vacMatch && vacMatch[1]) {
+    totalPosts = `${vacMatch[1]} Posts`;
+  }
+
+  // Age limit
+  let ageLimit: string | undefined;
+  const ageMatch = combined.match(
+    /(?:age\s+limit|minimum\s+age)[\s:–-]{0,20}([^.\n]{8,95}(?:years|yrs)[^.\n]{0,40})/i
+  );
+  if (ageMatch && ageMatch[1]) {
+    ageLimit = ageMatch[1].replace(/\s+/g, ' ').trim();
+  }
+
+  // Qualification / Eligibility
+  let eligibility: string | undefined;
+  const qualMatch = combined.match(
+    /(?:essential\s+qualification|educational\s+qualification|eligibility\s+criteria|minimum\s+qualification)[\s:–-]{0,20}([^.\n]{12,180})/i
+  );
+  if (qualMatch && qualMatch[1]) {
+    eligibility = qualMatch[1].replace(/\s+/g, ' ').trim();
+  }
+
+  // Application fees
+  let fees: { genObc: string; scSt: string } | undefined;
+  const genFee = combined.match(
+    /(?:general|ur|obc|application\s+fee|fee\s+payable)[^.\n₹Rs]{0,45}(?:Rs\.?|INR|₹)\s*(\d{2,5})/i
+  );
+  const scFee = combined.match(
+    /(?:sc\s*\/\s*st|pwbd|female|reserved\s+categor)[^.\n₹Rs]{0,50}(?:(exempted|nil|free)|(?:Rs\.?|INR|₹)\s*(\d{1,5}))/i
+  );
+  if (genFee || scFee) {
+    fees = {
+      genObc: genFee ? `₹${genFee[1]} (Verify official notice)` : 'Check official notification',
+      scSt: scFee
+        ? scFee[1]
+          ? 'Exempted / Nil (Verify official notice)'
+          : `₹${scFee[2]} (Verify official notice)`
+        : 'Check official notification',
+    };
+  }
+
+  // Only include procedural guidance grounded in the actual portal URL
+  const howToApply: string[] | undefined =
+    bodyText.length >= 120
+      ? [
+          'Open the official notification PDF/page linked below and read all instructions carefully.',
+          'Verify eligibility criteria, category rules, and important dates directly on the official portal.',
+          'Complete online registration / form submission or download your document via the official portal link.',
+          'Save or print the confirmation receipt / notification PDF for future reference.',
+        ]
+      : undefined;
+
+  return {
+    startDate,
+    lastDate,
+    eventDate,
+    feeDeadline,
+    totalPosts,
+    ageLimit,
+    eligibility,
+    fees,
+    howToApply,
+  };
+}
+
+/**
+ * Builds a structured candidate from a discovered notice + fetched HTML/PDF text.
+ * Strictly enforces Rule 8: never fabricates dates, vacancies, fees, or links —
+ * uncertain items are explicitly tagged so they save as unpublished drafts.
+ */
+export function buildExtractedNoticeCandidate(params: {
+  raw: RawDiscoveredNotice;
+  fetchedText: string;
+  pdfSha256?: string;
+  httpLastModified?: string;
+  now?: Date;
+}): ExtractedNoticeCandidate {
+  const { raw, fetchedText, pdfSha256, httpLastModified } = params;
+  const cleanTitle = raw.title.replace(/\s+/g, ' ').trim();
+  const cleanBody = fetchedText.replace(/\s+/g, ' ').trim();
+  const combinedForMeta = `${cleanTitle} ${raw.snippet || ''} ${cleanBody.slice(0, 2500)}`;
+
+  const classification = classifyNoticeStageAndType(cleanTitle, cleanBody, {
+    defaultCategory: raw.defaultCategory,
+    org: raw.org,
+  });
+
+  const advertisementNo = extractAdvertisementNumber(combinedForMeta);
+
+  // Strictly extract genuine publication date from notice text, URL filename, or HTTP Last-Modified header
+  const postDate =
+    parseIndianDateString(raw.publishedDateHint) ||
+    parseIndianDateString(cleanTitle) ||
+    parseIndianDateString(raw.noticeUrl) ||
+    parseIndianDateString(cleanBody.slice(0, 600)) ||
+    (httpLastModified && !Number.isNaN(Date.parse(httpLastModified))
+      ? getTodayIstDdMmYyyy(new Date(httpLastModified))
+      : undefined);
+
+  const publishedDateMs = ddMmYyyyToIstMidnightMs(postDate);
+  const examYear = extractExamYear(cleanTitle, cleanBody, postDate);
+  const fields = extractStructuredFieldsFromText(cleanTitle, cleanBody);
+
+  const uncertainReasons: string[] = [];
+  let confidence = 60;
+
+  if (cleanTitle.length >= 18) confidence += 10;
+  else uncertainReasons.push('Notice title is very short or generic');
+
+  if (postDate) confidence += 12;
+  else uncertainReasons.push('No verified publication date found in official notice or headers');
+
+  if (raw.isPdfUrl && pdfSha256) confidence += 10;
+  if (cleanBody.length >= 250) confidence += 10;
+  else uncertainReasons.push('Official page/PDF returned limited extractable text (manual check recommended)');
+
+  if (advertisementNo) confidence += 6;
+  if (fields.lastDate || fields.eventDate || classification.stage === 'result' || classification.stage === 'answer_key' || classification.stage === 'admit_card') {
+    confidence += 6;
+  } else if (classification.stage === 'recruitment' || classification.stage === 'admission' || classification.stage === 'exam_form') {
+    uncertainReasons.push('Closing/deadline date was not clearly extracted from the official document');
+  }
+
+  if (/click\s+here|view\s+more|read\s+more|download\s+pdf|new\s+notice|notification$/i.test(cleanTitle)) {
+    confidence -= 25;
+    uncertainReasons.push('Link anchor text is generic and requires manual title review');
+  }
+
+  confidence = Math.max(15, Math.min(98, confidence));
+
+  // Build concise factual summary strictly from extracted details (zero fabricated claims)
+  const factParts: string[] = [];
+  factParts.push(`${raw.org} has released an official notice: "${cleanTitle}".`);
+  if (advertisementNo) factParts.push(`Reference / Advt. No.: ${advertisementNo}.`);
+  if (fields.totalPosts) factParts.push(`Vacancies mentioned: ${fields.totalPosts}.`);
+  if (fields.lastDate) factParts.push(`Closing / Important Date: ${fields.lastDate}.`);
+  else if (fields.eventDate) factParts.push(`Scheduled Date: ${fields.eventDate}.`);
+  if (fields.eligibility) factParts.push(`Qualification noted: ${fields.eligibility.slice(0, 140)}.`);
+  factParts.push('Verify complete official terms and instructions directly from the linked official notification.');
+
+  const shortInfo = factParts.slice(0, 3).join(' ').slice(0, 340);
+  const summary = factParts.join(' ');
+
+  return {
+    sourceId: raw.sourceId,
+    sourceName: raw.sourceName,
+    org: raw.org,
+    title: cleanTitle,
+    category: classification.category,
+    stage: classification.stage,
+    noticeType: classification.noticeType,
+    isAmendmentOrExtension: classification.isAmendmentOrExtension,
+    advertisementNo,
+    examYear,
+    postDate,
+    publishedDateMs,
+    startDate: fields.startDate,
+    lastDate: fields.lastDate,
+    eventDate: fields.eventDate,
+    feeDeadline: fields.feeDeadline,
+    correctionWindow: fields.correctionWindow,
+    totalPosts: fields.totalPosts,
+    ageLimit: fields.ageLimit,
+    eligibility: fields.eligibility,
+    fees: fields.fees,
+    howToApply: fields.howToApply,
+    shortInfo,
+    summary,
+    officialLink: raw.portalUrl,
+    officialNotificationUrl: raw.noticeUrl,
+    officialApplicationUrl: raw.portalUrl,
+    pdfSha256,
+    jkDomicile: raw.jkDomicile,
+    confidence,
+    uncertainReasons,
+    sourceExcerpt: cleanBody.slice(0, 1200),
+  };
+}

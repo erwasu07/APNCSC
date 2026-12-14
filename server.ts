@@ -238,6 +238,21 @@ import {
   runOfficialNoticeMonitor,
   startNoticeMonitorScheduler
 } from './src/server/noticeMonitor';
+import {
+  getAutoSyncSettings,
+  updateAutoSyncSettings,
+  getAutoSyncState,
+  getAutoSyncRuns,
+  getAutoSyncSourceHealth
+} from './src/dbServer';
+import {
+  runDailyContentAutoSync,
+  startDailyContentAutoScheduler,
+  isAutoSyncRunning,
+  computeScanWindowStartIso,
+  getNextScheduledIstSlotInfo
+} from './src/server/dailyAutoUpdater';
+import { getAllVerifiedPortalSources } from './src/server/portalSources';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -4220,6 +4235,184 @@ app.post('/api/staff/monitor/run', authenticateAdmin, async (_req: Request, res:
     res.json({ success: true, summary });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Monitor execution failed' });
+  }
+});
+
+// ============================================================================
+// AUTOMATED DAILY CONTENT UPDATE SYSTEM (8 AM, 2 PM, 8 PM IST + EXTERNAL CRON)
+// ============================================================================
+
+function verifyCronSecret(req: Request): { ok: boolean; status: number; error?: string } {
+  const configuredSecret = (process.env.AUTO_SYNC_CRON_SECRET || '').trim();
+  if (!configuredSecret) {
+    return {
+      ok: false,
+      status: 503,
+      error: 'AUTO_SYNC_CRON_SECRET is not configured on the server.',
+    };
+  }
+  const authHeader = String(req.headers.authorization || '').trim();
+  const bearer = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+  const headerSecret = String(req.headers['x-cron-secret'] || '').trim();
+  const provided = bearer || headerSecret;
+  if (!provided) {
+    return { ok: false, status: 401, error: 'Missing scheduler authorization token.' };
+  }
+  const expectedBuf = Buffer.from(configuredSecret, 'utf8');
+  const providedBuf = Buffer.from(provided, 'utf8');
+  if (expectedBuf.length !== providedBuf.length || !crypto.timingSafeEqual(expectedBuf, providedBuf)) {
+    return { ok: false, status: 401, error: 'Invalid scheduler authorization token.' };
+  }
+  return { ok: true, status: 200 };
+}
+
+app.get('/api/staff/auto-sync/status', authenticateAdmin, (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  try {
+    const settings = getAutoSyncSettings();
+    const state = getAutoSyncState();
+    const runs = getAutoSyncRuns(25);
+    const healthMap = getAutoSyncSourceHealth();
+    const allSources = getAllVerifiedPortalSources();
+    const mergedSources = allSources.map((src) => {
+      const h = healthMap[src.id];
+      return {
+        sourceId: src.id,
+        name: src.name,
+        org: src.org,
+        url: src.url,
+        group: src.group,
+        category: src.defaultCategory,
+        enabled: src.enabled,
+        lastCheckedAt: h?.lastCheckedAt,
+        lastSuccessAt: h?.lastSuccessAt,
+        lastStatus: h?.lastStatus || 'pending',
+        consecutiveFailures: h?.consecutiveFailures || 0,
+        lastError: h?.lastError,
+        itemsFoundLastRun: h?.itemsFoundLastRun ?? 0,
+      };
+    });
+
+    res.json({
+      success: true,
+      running: isAutoSyncRunning(),
+      settings,
+      state,
+      window: computeScanWindowStartIso(),
+      schedule: getNextScheduledIstSlotInfo(),
+      cronSecretConfigured: Boolean((process.env.AUTO_SYNC_CRON_SECRET || '').trim()),
+      sourcesSummary: {
+        total: mergedSources.length,
+        core: mergedSources.filter((s) => s.group === 'core').length,
+        rrbRegional: mergedSources.filter((s) => s.group === 'rrb_regional').length,
+        existingPortals: mergedSources.filter((s) => s.group === 'existing_portal').length,
+        failing: mergedSources.filter((s) => s.lastStatus === 'failing').length,
+        robotsRestricted: mergedSources.filter((s) => s.lastStatus === 'robots_restricted').length,
+      },
+      sources: mergedSources,
+      runs,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to read auto-sync status' });
+  }
+});
+
+app.post('/api/staff/auto-sync/settings', authenticateAdmin, (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  try {
+    const body = req.body || {};
+    const patch: Record<string, any> = {};
+    if (typeof body.autoPublishEnabled === 'boolean') {
+      patch.autoPublishEnabled = body.autoPublishEnabled;
+    }
+    if (body.overlapHours !== undefined) {
+      patch.overlapHours = Number(body.overlapHours);
+    }
+    if (body.maxPostsPerRun !== undefined) {
+      patch.maxPostsPerRun = Number(body.maxPostsPerRun);
+    }
+    if (body.minAutoPublishConfidence !== undefined) {
+      patch.minAutoPublishConfidence = Number(body.minAutoPublishConfidence);
+    }
+    const updated = updateAutoSyncSettings(patch);
+    res.json({ success: true, settings: updated });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to update auto-sync settings' });
+  }
+});
+
+app.post('/api/staff/auto-sync/scan', authenticateAdmin, async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  try {
+    const body = req.body || {};
+    const dryRun = Boolean(body.dryRun);
+    const sourceIds = Array.isArray(body.sourceIds)
+      ? body.sourceIds.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, 80)
+      : undefined;
+
+    const run = await runDailyContentAutoSync({
+      trigger: dryRun ? 'dry_run' : 'manual',
+      dryRun,
+      sourceIds,
+    });
+    if (!dryRun && (run.publishedCount > 0 || run.updatedCount > 0)) {
+      invalidatePublicCaches(`auto-sync:${run.id}`);
+    }
+    res.json({ success: true, run });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Auto-sync scan failed' });
+  }
+});
+
+app.post('/api/staff/auto-sync/publish-draft/:postId', authenticateAdmin, (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  try {
+    const postId = String(req.params.postId || '').trim();
+    if (!postId) {
+      return res.status(400).json({ success: false, error: 'Missing postId' });
+    }
+    const customPosts = getCustomSarkariPosts();
+    const target = customPosts.find((p: any) => p && p.id === postId);
+    if (!target) {
+      return res.status(404).json({ success: false, error: 'Draft post not found.' });
+    }
+    const todayIst = new Date(Date.now() + 19_800_000);
+    const dd = String(todayIst.getUTCDate()).padStart(2, '0');
+    const mm = String(todayIst.getUTCMonth() + 1).padStart(2, '0');
+    const yyyy = todayIst.getUTCFullYear();
+    const updatedPost = upsertCustomSarkariPost({
+      ...target,
+      publicationStatus: 'published',
+      verificationStatus: 'verified',
+      editorialReviewRequired: false,
+      updatedAt: `${dd}/${mm}/${yyyy}`,
+    });
+    invalidatePublicCaches(`auto-sync-publish-draft:${postId}`);
+    return res.json({ success: true, post: updatedPost });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to publish draft' });
+  }
+});
+
+// Secure webhook for Hostinger Cron Jobs & Google Cloud Scheduler (8 AM, 2 PM, 8 PM IST)
+app.post('/api/cron/daily-content-sync', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  const auth = verifyCronSecret(req);
+  if (!auth.ok) {
+    return res.status(auth.status).json({ success: false, error: auth.error });
+  }
+  try {
+    const dryRun = Boolean(req.body?.dryRun);
+    const run = await runDailyContentAutoSync({
+      trigger: dryRun ? 'dry_run' : 'external_cron',
+      dryRun,
+    });
+    if (!dryRun && (run.publishedCount > 0 || run.updatedCount > 0)) {
+      invalidatePublicCaches(`cron-auto-sync:${run.id}`);
+    }
+    return res.json({ success: true, run });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Scheduled content sync failed' });
   }
 });
 
@@ -8567,6 +8760,7 @@ async function startServer() {
 
   if (!process.env.VERCEL) {
     startNoticeMonitorScheduler();
+    startDailyContentAutoScheduler();
     const onListen = () => {
       const distStatus = HAS_DISK_BUILT_INDEX ? 'ready(disk)' : EMBEDDED_DIST_INDEX_HTML ? 'ready(embedded)' : 'missing';
       const listenTarget = typeof PORT === 'string' ? PORT : `http://0.0.0.0:${PORT}`;

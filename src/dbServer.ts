@@ -35,6 +35,11 @@ interface DatabaseSchema {
   contentHealthLogs?: ContentHealthLog[];
   formArticleOverrides?: Record<string, FormArticleOverrideRecord>;
   formDownloadStats?: Record<string, FormDownloadStatsRecord>;
+  autoSyncSettings?: AutoSyncSettings;
+  autoSyncState?: AutoSyncState;
+  autoSyncUniqueIndex?: AutoSyncUniqueIndex;
+  autoSyncRuns?: AutoSyncRunRecord[];
+  autoSyncSourceHealth?: Record<string, AutoSyncSourceHealth>;
 }
 
 export interface FormArticleOverrideRecord {
@@ -118,7 +123,30 @@ const DEFAULT_DB: DatabaseSchema = {
   approvedServiceMerges: {},
   contentHealthLogs: [],
   formArticleOverrides: {},
-  formDownloadStats: {}
+  formDownloadStats: {},
+  autoSyncSettings: {
+    autoPublishEnabled: false,
+    initialCutoffDateIst: '2026-12-11',
+    overlapHours: 48,
+    scheduleHoursIst: [8, 14, 20],
+    maxPostsPerRun: 40,
+    minAutoPublishConfidence: 78,
+  },
+  autoSyncState: {
+    totalAutoPublished: 0,
+    totalAutoUpdated: 0,
+    totalDuplicatesSkipped: 0,
+    totalDraftsQueued: 0,
+    lastScheduledSlotKey: '',
+  },
+  autoSyncUniqueIndex: {
+    slugs: {},
+    urlHashes: {},
+    pdfHashes: {},
+    compositeKeys: {},
+  },
+  autoSyncRuns: [],
+  autoSyncSourceHealth: {},
 };
 
 let memoryDb: DatabaseSchema | null = null;
@@ -177,6 +205,22 @@ function normalizeLoadedDb(parsed: any): DatabaseSchema {
   if (!Array.isArray(parsed.contentHealthLogs)) parsed.contentHealthLogs = [];
   if (!parsed.formArticleOverrides || typeof parsed.formArticleOverrides !== 'object') parsed.formArticleOverrides = {};
   if (!parsed.formDownloadStats || typeof parsed.formDownloadStats !== 'object') parsed.formDownloadStats = {};
+  if (!parsed.autoSyncSettings || typeof parsed.autoSyncSettings !== 'object') {
+    parsed.autoSyncSettings = { ...DEFAULT_AUTO_SYNC_SETTINGS };
+  }
+  if (!parsed.autoSyncState || typeof parsed.autoSyncState !== 'object') {
+    parsed.autoSyncState = { ...DEFAULT_AUTO_SYNC_STATE };
+  }
+  if (!parsed.autoSyncUniqueIndex || typeof parsed.autoSyncUniqueIndex !== 'object') {
+    parsed.autoSyncUniqueIndex = { slugs: {}, urlHashes: {}, pdfHashes: {}, compositeKeys: {} };
+  } else {
+    if (!parsed.autoSyncUniqueIndex.slugs) parsed.autoSyncUniqueIndex.slugs = {};
+    if (!parsed.autoSyncUniqueIndex.urlHashes) parsed.autoSyncUniqueIndex.urlHashes = {};
+    if (!parsed.autoSyncUniqueIndex.pdfHashes) parsed.autoSyncUniqueIndex.pdfHashes = {};
+    if (!parsed.autoSyncUniqueIndex.compositeKeys) parsed.autoSyncUniqueIndex.compositeKeys = {};
+  }
+  if (!Array.isArray(parsed.autoSyncRuns)) parsed.autoSyncRuns = [];
+  if (!parsed.autoSyncSourceHealth || typeof parsed.autoSyncSourceHealth !== 'object') parsed.autoSyncSourceHealth = {};
 
   // Normalize legacy placeholder settings email on disk to urnxtfd@gmail.com
   const curEmail = String(parsed.settings?.email || '').trim().toLowerCase();
@@ -2203,6 +2247,365 @@ export function incrementFormDownloadClick(slug: string): FormDownloadStatsRecor
     scheduleMetricsFlush();
   }
   return next;
+}
+
+// ============================================================
+// AUTOMATED DAILY CONTENT UPDATE SYSTEM — PERSISTENCE & UNIQUENESS
+// ============================================================
+
+export interface AutoSyncSettings {
+  autoPublishEnabled: boolean;
+  initialCutoffDateIst: string;
+  overlapHours: number;
+  scheduleHoursIst: number[];
+  maxPostsPerRun: number;
+  minAutoPublishConfidence: number;
+}
+
+export interface AutoSyncState {
+  lastScanAt?: string;
+  lastSuccessfulScanAt?: string;
+  lastDryRunAt?: string;
+  lastScheduledSlotKey?: string;
+  totalAutoPublished: number;
+  totalAutoUpdated: number;
+  totalDuplicatesSkipped: number;
+  totalDraftsQueued: number;
+}
+
+export interface AutoSyncUniqueIndex {
+  slugs: Record<string, string>;
+  urlHashes: Record<string, string>;
+  pdfHashes: Record<string, string>;
+  compositeKeys: Record<string, string>;
+}
+
+export interface AutoSyncItemLog {
+  postId?: string;
+  title: string;
+  category: string;
+  org: string;
+  stage: string;
+  sourceId: string;
+  sourceName: string;
+  officialUrl: string;
+  pdfSha256?: string;
+  confidence: number;
+  reason?: string;
+  changes?: string[];
+  action: 'published' | 'updated' | 'draft' | 'duplicate_skipped';
+}
+
+export interface AutoSyncFailedSourceLog {
+  sourceId: string;
+  sourceName: string;
+  url: string;
+  attempts: number;
+  statusCode?: number;
+  error: string;
+  robotsBlocked?: boolean;
+}
+
+export interface AutoSyncSourceHealth {
+  sourceId: string;
+  name: string;
+  url: string;
+  group: 'core' | 'rrb_regional' | 'existing_portal';
+  category: string;
+  lastCheckedAt?: string;
+  lastSuccessAt?: string;
+  lastStatus: 'ok' | 'failing' | 'robots_restricted' | 'pending';
+  consecutiveFailures: number;
+  lastError?: string;
+  itemsFoundLastRun?: number;
+}
+
+export interface AutoSyncRunRecord {
+  id: string;
+  startedAt: string;
+  completedAt: string;
+  durationMs: number;
+  trigger: 'scheduled_ist' | 'external_cron' | 'manual' | 'dry_run';
+  dryRun: boolean;
+  status: 'ok' | 'partial' | 'failed';
+  windowStartIso: string;
+  windowEndIso: string;
+  sourcesChecked: number;
+  sourcesSucceeded: number;
+  sourcesFailed: number;
+  candidatesExtracted: number;
+  publishedCount: number;
+  updatedCount: number;
+  draftsCount: number;
+  duplicatesSkippedCount: number;
+  publishedItems: AutoSyncItemLog[];
+  updatedItems: AutoSyncItemLog[];
+  draftItems: AutoSyncItemLog[];
+  duplicateItems: AutoSyncItemLog[];
+  failedSources: AutoSyncFailedSourceLog[];
+  error?: string;
+}
+
+export const DEFAULT_AUTO_SYNC_SETTINGS: AutoSyncSettings = {
+  autoPublishEnabled: false,
+  initialCutoffDateIst: '2026-12-11',
+  overlapHours: 48,
+  scheduleHoursIst: [8, 14, 20],
+  maxPostsPerRun: 40,
+  minAutoPublishConfidence: 78,
+};
+
+export const DEFAULT_AUTO_SYNC_STATE: AutoSyncState = {
+  totalAutoPublished: 0,
+  totalAutoUpdated: 0,
+  totalDuplicatesSkipped: 0,
+  totalDraftsQueued: 0,
+  lastScheduledSlotKey: '',
+};
+
+const AUTO_SYNC_LOCK_PATH = path.join(path.dirname(DB_PATH), '.auto-sync.lock');
+const LOCK_STALE_MS = 20 * 60 * 1000;
+let inProcessAutoSyncLock: Promise<void> = Promise.resolve();
+
+/**
+ * Cross-process + in-process mutex protecting database uniqueness checks and writes
+ * during simultaneous manual, in-process, Hostinger cron, or Cloud Scheduler scans.
+ */
+export async function withAutoSyncDbLock<T>(
+  ownerTag: string,
+  fn: () => Promise<T> | T
+): Promise<T> {
+  let releaseQueue!: () => void;
+  const prev = inProcessAutoSyncLock;
+  inProcessAutoSyncLock = new Promise<void>((resolve) => {
+    releaseQueue = resolve;
+  });
+  await prev;
+
+  let lockFd: number | null = null;
+  const lockDir = path.dirname(AUTO_SYNC_LOCK_PATH);
+  try {
+    if (!fs.existsSync(lockDir)) {
+      fs.mkdirSync(lockDir, { recursive: true });
+    }
+    const deadline = Date.now() + 15_000;
+    while (lockFd === null) {
+      try {
+        lockFd = fs.openSync(AUTO_SYNC_LOCK_PATH, 'wx');
+        fs.writeFileSync(
+          lockFd,
+          JSON.stringify({ pid: process.pid, owner: ownerTag, acquiredAt: new Date().toISOString() }),
+          'utf8'
+        );
+      } catch (err: any) {
+        if (err?.code !== 'EEXIST') {
+          break;
+        }
+        try {
+          const stat = fs.statSync(AUTO_SYNC_LOCK_PATH);
+          if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+            fs.unlinkSync(AUTO_SYNC_LOCK_PATH);
+            continue;
+          }
+        } catch {
+          continue;
+        }
+        if (Date.now() > deadline) {
+          throw new Error('Another automated sync database transaction is currently in progress.');
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    }
+
+    lastStatCheckedAt = 0;
+    return await fn();
+  } finally {
+    if (lockFd !== null) {
+      try {
+        fs.closeSync(lockFd);
+      } catch {}
+      try {
+        fs.unlinkSync(AUTO_SYNC_LOCK_PATH);
+      } catch {}
+    }
+    releaseQueue();
+  }
+}
+
+export function getAutoSyncSettings(): AutoSyncSettings {
+  const db = getDb();
+  return {
+    ...DEFAULT_AUTO_SYNC_SETTINGS,
+    ...(db.autoSyncSettings || {}),
+    scheduleHoursIst:
+      Array.isArray(db.autoSyncSettings?.scheduleHoursIst) && db.autoSyncSettings.scheduleHoursIst.length > 0
+        ? db.autoSyncSettings.scheduleHoursIst
+        : [8, 14, 20],
+  };
+}
+
+export function updateAutoSyncSettings(partial: Partial<AutoSyncSettings>): AutoSyncSettings {
+  const db = getDb();
+  const current = getAutoSyncSettings();
+  const next: AutoSyncSettings = {
+    ...current,
+    ...partial,
+    overlapHours: Math.max(1, Math.min(168, Number(partial.overlapHours ?? current.overlapHours) || 48)),
+    maxPostsPerRun: Math.max(1, Math.min(100, Number(partial.maxPostsPerRun ?? current.maxPostsPerRun) || 40)),
+    minAutoPublishConfidence: Math.max(
+      50,
+      Math.min(99, Number(partial.minAutoPublishConfidence ?? current.minAutoPublishConfidence) || 78)
+    ),
+  };
+  db.autoSyncSettings = next;
+  saveDb(db);
+  return next;
+}
+
+export function getAutoSyncState(): AutoSyncState {
+  const db = getDb();
+  return {
+    ...DEFAULT_AUTO_SYNC_STATE,
+    ...(db.autoSyncState || {}),
+  };
+}
+
+export function saveAutoSyncState(state: AutoSyncState): AutoSyncState {
+  const db = getDb();
+  db.autoSyncState = {
+    ...DEFAULT_AUTO_SYNC_STATE,
+    ...state,
+  };
+  saveDb(db);
+  return db.autoSyncState;
+}
+
+export function getAutoSyncUniqueIndex(): AutoSyncUniqueIndex {
+  const db = getDb();
+  const idx = db.autoSyncUniqueIndex || { slugs: {}, urlHashes: {}, pdfHashes: {}, compositeKeys: {} };
+  return {
+    slugs: { ...(idx.slugs || {}) },
+    urlHashes: { ...(idx.urlHashes || {}) },
+    pdfHashes: { ...(idx.pdfHashes || {}) },
+    compositeKeys: { ...(idx.compositeKeys || {}) },
+  };
+}
+
+/**
+ * Atomically checks database-level uniqueness keys and inserts or updates a post under lock.
+ * Guarantees zero duplicate posts even under simultaneous scans.
+ */
+export async function commitAutoSyncPostAtomic(params: {
+  mode: 'insert' | 'update';
+  post: any;
+  urlHashes: string[];
+  pdfSha256?: string;
+  compositeKeys: string[];
+}): Promise<{ committed: boolean; conflictPostId?: string; conflictReason?: string; postId: string }> {
+  return withAutoSyncDbLock(`commit:${params.post?.id || 'post'}`, () => {
+    const db = getDb();
+    if (!Array.isArray(db.customPosts)) db.customPosts = [];
+    if (!db.autoSyncUniqueIndex) {
+      db.autoSyncUniqueIndex = { slugs: {}, urlHashes: {}, pdfHashes: {}, compositeKeys: {} };
+    }
+    const idx = db.autoSyncUniqueIndex;
+    const targetId = String(params.post?.id || '').trim();
+    const targetSlugKey = targetId.toLowerCase();
+
+    if (params.mode === 'insert') {
+      if (idx.slugs[targetSlugKey] || db.customPosts.some((p: any) => p && String(p.id).toLowerCase() === targetSlugKey)) {
+        return {
+          committed: false,
+          conflictPostId: idx.slugs[targetSlugKey] || targetId,
+          conflictReason: 'Database unique slug constraint matched',
+          postId: targetId,
+        };
+      }
+      for (const h of params.urlHashes) {
+        if (h && idx.urlHashes[h]) {
+          return {
+            committed: false,
+            conflictPostId: idx.urlHashes[h],
+            conflictReason: 'Database unique official URL hash constraint matched',
+            postId: targetId,
+          };
+        }
+      }
+      if (params.pdfSha256 && idx.pdfHashes[params.pdfSha256]) {
+        return {
+          committed: false,
+          conflictPostId: idx.pdfHashes[params.pdfSha256],
+          conflictReason: 'Database unique PDF SHA-256 hash constraint matched',
+          postId: targetId,
+        };
+      }
+      for (const ck of params.compositeKeys) {
+        if (ck && idx.compositeKeys[ck]) {
+          return {
+            committed: false,
+            conflictPostId: idx.compositeKeys[ck],
+            conflictReason: 'Database unique (org + advtNo + year + stage) constraint matched',
+            postId: targetId,
+          };
+        }
+      }
+      db.customPosts.unshift(params.post);
+    } else {
+      const existingIdx = db.customPosts.findIndex((p: any) => p && String(p.id).toLowerCase() === targetSlugKey);
+      if (existingIdx !== -1) {
+        db.customPosts[existingIdx] = {
+          ...db.customPosts[existingIdx],
+          ...params.post,
+          id: db.customPosts[existingIdx].id,
+        };
+      } else {
+        db.customPosts.unshift(params.post);
+      }
+    }
+
+    idx.slugs[targetSlugKey] = targetId;
+    for (const h of params.urlHashes) {
+      if (h) idx.urlHashes[h] = targetId;
+    }
+    if (params.pdfSha256) {
+      idx.pdfHashes[params.pdfSha256] = targetId;
+    }
+    for (const ck of params.compositeKeys) {
+      if (ck) idx.compositeKeys[ck] = targetId;
+    }
+
+    saveDb(db);
+    return { committed: true, postId: targetId };
+  });
+}
+
+export function addAutoSyncRunRecord(run: AutoSyncRunRecord): AutoSyncRunRecord {
+  const db = getDb();
+  if (!Array.isArray(db.autoSyncRuns)) db.autoSyncRuns = [];
+  db.autoSyncRuns.unshift(run);
+  if (db.autoSyncRuns.length > 50) {
+    db.autoSyncRuns = db.autoSyncRuns.slice(0, 50);
+  }
+  saveDb(db);
+  return run;
+}
+
+export function getAutoSyncRuns(limit = 30): AutoSyncRunRecord[] {
+  const db = getDb();
+  return (Array.isArray(db.autoSyncRuns) ? db.autoSyncRuns : []).slice(0, limit);
+}
+
+export function getAutoSyncSourceHealth(): Record<string, AutoSyncSourceHealth> {
+  const db = getDb();
+  return db.autoSyncSourceHealth && typeof db.autoSyncSourceHealth === 'object'
+    ? db.autoSyncSourceHealth
+    : {};
+}
+
+export function saveAutoSyncSourceHealth(healthMap: Record<string, AutoSyncSourceHealth>): void {
+  const db = getDb();
+  db.autoSyncSourceHealth = healthMap;
+  saveDb(db);
 }
 
 

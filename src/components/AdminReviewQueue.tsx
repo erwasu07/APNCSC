@@ -12,6 +12,7 @@ import {
   X,
   Clock
 } from 'lucide-react';
+import AdminAutoSyncPanel from './AdminAutoSyncPanel';
 
 function getStaffAuthHeaders(includeJson = false): Record<string, string> {
   let token = '';
@@ -162,6 +163,7 @@ export default function AdminReviewQueue() {
 
   return (
     <div className="space-y-5">
+      <AdminAutoSyncPanel />
       {banner && (
         <div
           className={`p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-3 ${
