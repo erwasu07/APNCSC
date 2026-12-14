@@ -30,6 +30,10 @@ export interface ServiceItem {
   complianceNote?: string;
   officialVerificationPending?: boolean;
   officialVerificationNote?: string;
+  checkoutBlocked?: boolean;
+  checkoutBlockReason?: string;
+  priceConflictNote?: string;
+  evidenceSource?: string;
   howCscDostAssists?: string;
   publicationStatus?: 'published' | 'draft' | 'archived';
   robotsNoindex?: boolean;
@@ -45,7 +49,7 @@ export const CATEGORY_LABELS = {
   csc: 'CSC Government Services',
   revenue: 'JK Revenue Services',
   jk_state: 'J&K State e-Services',
-  cards_adda: 'Instant & Smart Card Services',
+  cards_adda: 'Digital Card & Portal Assistance',
   digital: 'Digital & Cyber Services',
   education: 'Education & Admissions',
   business: 'Business & Registrations',

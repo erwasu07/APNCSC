@@ -315,14 +315,24 @@ export default function ServiceDedicatedPageView({
                 </span>
               </a>
 
-              <button
-                type="button"
-                onClick={() => onApplyService(service.name)}
-                className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-default)] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                <span>{t.servicesApplyOnline}</span>
-                <ArrowRight className="w-4 h-4 rtl:rotate-180 shrink-0" aria-hidden="true" />
-              </button>
+              {facts.checkoutBlocked || facts.complianceReviewRequired || facts.officialVerificationPending ? (
+                <span
+                  aria-disabled="true"
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-700 font-bold text-sm inline-flex items-center justify-center gap-2 cursor-not-allowed select-none"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>Online Checkout Paused</span>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onApplyService(service.name)}
+                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-default)] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  <span>{t.servicesApplyOnline}</span>
+                  <ArrowRight className="w-4 h-4 rtl:rotate-180 shrink-0" aria-hidden="true" />
+                </button>
+              )}
             </div>
 
             <div className="flex items-center gap-2">
@@ -459,10 +469,10 @@ export default function ServiceDedicatedPageView({
               </Card>
             )}
 
-            {(facts.isFreeOfficialPortal || facts.complianceReviewRequired) && (
+            {(facts.isFreeOfficialPortal || facts.complianceReviewRequired || facts.officialVerificationPending || facts.checkoutBlocked) && (
               <div
                 className={`rounded-2xl border p-4 text-start space-y-1.5 ${
-                  facts.complianceReviewRequired
+                  facts.complianceReviewRequired || facts.checkoutBlocked
                     ? 'border-amber-500/40 bg-amber-500/10'
                     : 'border-sky-500/40 bg-sky-500/10'
                 }`}
@@ -471,16 +481,28 @@ export default function ServiceDedicatedPageView({
                   <Info className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>
                     {facts.complianceReviewRequired
-                      ? 'Independent Assistance & Official Policy Notice'
+                      ? 'Independent Assistance & Official Compliance Notice (Online Checkout Paused)'
+                      : facts.officialVerificationPending || facts.checkoutBlocked
+                      ? 'Official Fee / Scope Notice (Online Checkout Paused Pending Verification)'
                       : 'Official Free Self-Service Portal Notice (₹0 Government Fee)'}
                   </span>
                 </div>
                 <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed m-0">
-                  {facts.complianceReviewRequired
+                  {facts.checkoutBlocked && facts.checkoutBlockReason
+                    ? facts.checkoutBlockReason
+                    : facts.complianceReviewRequired
                     ? facts.complianceNote ||
                       'CSC Dost is an independent private assistance provider, not a government department. Official issuance, biometric updates, and OTP authentication follow strict government portal rules.'
+                    : facts.officialVerificationPending
+                    ? facts.officialVerificationNote ||
+                      'Applicable government fees or portal rules vary by authority and must be confirmed directly on the official portal before payment.'
                     : `Official self-service registration or download is free (₹0) directly on the government portal. CSC Dost is an independent private facilitation provider charging ${facts.finalCustomerPrice || 'an optional facilitation charge'} only if you choose assisted filing, document preparation, or printing.`}
                 </p>
+                {facts.priceConflictNote && (
+                  <p className="text-xs font-semibold text-amber-800 dark:text-amber-300 leading-relaxed m-0">
+                    {facts.priceConflictNote}
+                  </p>
+                )}
               </div>
             )}
 

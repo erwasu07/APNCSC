@@ -225,6 +225,7 @@ import {
   getPayUVerifyUrl,
   isPayUConfigured,
   calculateAuthoritativePrice,
+  checkServiceCheckoutEligibility,
   generatePayURequestHash,
   verifyPayUResponseHash,
   verifyPaymentWithPayU
@@ -1126,8 +1127,22 @@ app.post('/api/payu/initiate', async (req: Request, res: Response) => {
       });
     }
 
-    // 1. Authoritative Server-Side Price Calculation (Never trust client-submitted amount; uses live merged CSV prices)
-    const priceInfo = calculateAuthoritativePrice(cleanService, userCategory, deliveryOption, getAllMergedServices());
+    // 1. Server-side compliance & fee-conflict checkout gate (blocks restricted/unresolved services)
+    const liveServices = getAllMergedServices();
+    const eligibility = checkServiceCheckoutEligibility(cleanService, liveServices);
+    if (!eligibility.allowed) {
+      return res.status(403).json({
+        success: false,
+        checkoutBlocked: true,
+        serviceId: eligibility.serviceId,
+        error:
+          eligibility.reason ||
+          'Online payment is temporarily paused for this service pending compliance and official fee verification.',
+      });
+    }
+
+    // 2. Authoritative Server-Side Price Calculation (Never trust client-submitted amount; uses live merged CSV prices)
+    const priceInfo = calculateAuthoritativePrice(cleanService, userCategory, deliveryOption, liveServices);
     const amountFormatted = priceInfo.totalAmount.toFixed(2);
 
     // 2. Resolve or generate valid application reference
@@ -2172,6 +2187,19 @@ app.post('/api/applications/submit', async (req: Request, res: Response) => {
     return res.status(400).json({
       success: false,
       error: 'Please select an official government service or specify your requirement.'
+    });
+  }
+
+  // Block online submission/checkout for compliance-restricted or unresolved variable-fee services
+  const serviceEligibility = checkServiceCheckoutEligibility(finalService, getAllMergedServices());
+  if (!serviceEligibility.allowed) {
+    return res.status(403).json({
+      success: false,
+      checkoutBlocked: true,
+      serviceId: serviceEligibility.serviceId,
+      error:
+        serviceEligibility.reason ||
+        'Online assisted application checkout for this service is temporarily paused pending compliance and official fee verification.'
     });
   }
 
@@ -7501,12 +7529,16 @@ app.get('/api/staff/service-facts', authenticateAdmin, (_req: Request, res: Resp
       rejectionReasons: facts.rejectionReasons,
       staffChecks: facts.staffChecks,
       officialUrl: facts.officialUrlFromStoredData ? facts.officialPortalUrl : '',
+      evidenceSource: facts.evidenceSource || '',
       lastVerifiedDate: facts.lastVerifiedFromStoredData ? facts.lastVerifiedDate : '',
       isFreeOfficialPortal: facts.isFreeOfficialPortal,
       complianceReviewRequired: facts.complianceReviewRequired,
       complianceNote: facts.complianceNote,
       officialVerificationPending: facts.officialVerificationPending,
       officialVerificationNote: facts.officialVerificationNote,
+      checkoutBlocked: facts.checkoutBlocked,
+      checkoutBlockReason: facts.checkoutBlockReason,
+      priceConflictNote: facts.priceConflictNote,
       wordCount,
       missingFields: validation.missingFields,
       validationErrors: validation.errors,
@@ -7558,6 +7590,9 @@ app.get('/api/staff/service-facts', authenticateAdmin, (_req: Request, res: Resp
     incompleteCount: enriched.filter((s) => !s.isComplete).length,
     complianceHeldCount: enriched.filter((s) => s.complianceReviewRequired).length,
     officialPendingCount: enriched.filter((s) => s.officialVerificationPending).length,
+    checkoutBlockedCount: enriched.filter((s) => s.checkoutBlocked).length,
+    priceConflictCount: enriched.filter((s) => Boolean(s.priceConflictNote)).length,
+    freeOfficialPortalCount: enriched.filter((s) => s.isFreeOfficialPortal).length,
     eligibleForIndexingCount: enriched.filter((s) => s.eligibleForIndexing).length,
     indexableCount: enriched.filter((s) => s.isIndexable).length,
     services: enriched,

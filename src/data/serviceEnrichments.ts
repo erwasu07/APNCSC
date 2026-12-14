@@ -41,6 +41,8 @@ export function applyServiceEnrichments(baseServices: ServiceItem[]): ServiceIte
 
       merged = {
         ...merged,
+        name: csvPatch.name !== undefined ? csvPatch.name : merged.name,
+        description: csvPatch.description !== undefined ? csvPatch.description : merged.description,
         price: csvPatch.price,
         totalCustomerPrice: csvPatch.totalCustomerPrice,
         officialFee: csvPatch.officialFee !== undefined ? csvPatch.officialFee : merged.officialFee,
@@ -52,6 +54,10 @@ export function applyServiceEnrichments(baseServices: ServiceItem[]): ServiceIte
         complianceNote: csvPatch.complianceNote,
         officialVerificationPending: csvPatch.officialVerificationPending ?? false,
         officialVerificationNote: csvPatch.officialVerificationNote,
+        checkoutBlocked: csvPatch.checkoutBlocked ?? false,
+        checkoutBlockReason: csvPatch.checkoutBlockReason,
+        priceConflictNote: csvPatch.priceConflictNote,
+        evidenceSource: csvPatch.evidenceSource !== undefined ? csvPatch.evidenceSource : merged.evidenceSource,
         howCscDostAssists: csvPatch.howCscDostAssists,
         faqs: mergedFaqs,
         importantInstructions: mergedInstructions,
@@ -66,6 +72,10 @@ export function applyServiceEnrichments(baseServices: ServiceItem[]): ServiceIte
       if (merged.complianceReviewRequired || merged.officialVerificationPending) {
         merged.robotsNoindex = true;
         merged.indexingApproved = false;
+        // Never invent or display a verified date for unresolved compliance/variable-fee services
+        merged.lastVerifiedDate = '';
+      } else if (csvPatch.lastVerifiedDate !== undefined) {
+        merged.lastVerifiedDate = csvPatch.lastVerifiedDate;
       }
     }
 

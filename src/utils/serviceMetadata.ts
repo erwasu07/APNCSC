@@ -38,6 +38,10 @@ export interface DerivedServiceFacts {
   complianceNote: string;
   officialVerificationPending: boolean;
   officialVerificationNote: string;
+  checkoutBlocked: boolean;
+  checkoutBlockReason: string;
+  priceConflictNote: string;
+  evidenceSource: string;
   officialPortalUrl: string;
   officialPortalLabel: string;
   officialUrlFromStoredData: boolean;
@@ -305,8 +309,17 @@ export function deriveStoredServiceFacts(service: ServiceItem): DerivedServiceFa
   const complianceNote = String(service.complianceNote || '').trim();
   const officialVerificationPending = Boolean(service.officialVerificationPending);
   const officialVerificationNote = String(service.officialVerificationNote || '').trim();
+  const checkoutBlocked = Boolean(service.checkoutBlocked);
+  const checkoutBlockReason = String(
+    service.checkoutBlockReason || complianceNote || officialVerificationNote || ''
+  ).trim();
+  const priceConflictNote = String(service.priceConflictNote || '').trim();
+  const evidenceSource = String(service.evidenceSource || '').trim();
 
-  const rawLastVerified = String(service.lastVerifiedDate || service.updatedAt || '').trim();
+  const rawLastVerified =
+    complianceReviewRequired || officialVerificationPending
+      ? ''
+      : String(service.lastVerifiedDate || service.updatedAt || '').trim();
   const lastVerifiedFromStoredData = hasExplicitContent(rawLastVerified);
   const lastVerifiedDate = lastVerifiedFromStoredData ? rawLastVerified : '';
 
@@ -362,6 +375,10 @@ export function deriveStoredServiceFacts(service: ServiceItem): DerivedServiceFa
     complianceNote,
     officialVerificationPending,
     officialVerificationNote,
+    checkoutBlocked,
+    checkoutBlockReason,
+    priceConflictNote,
+    evidenceSource,
     officialPortalUrl: portal.url,
     officialPortalLabel: portal.label,
     officialUrlFromStoredData,

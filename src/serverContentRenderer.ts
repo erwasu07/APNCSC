@@ -818,17 +818,28 @@ export function renderServiceSubstantiveHtml(service: ServiceItem): string {
       }
 
       ${
-        facts.isFreeOfficialPortal || facts.complianceReviewRequired
-          ? `<section data-audit-boilerplate="true" style="margin-bottom:16px; padding:12px 14px; border-radius:10px; border:1px solid ${facts.complianceReviewRequired ? '#F59E0B' : '#93C5FD'}; background:${facts.complianceReviewRequired ? '#FFFBEB' : '#EFF6FF'}; font-size:13px; color:#1E293B;">
-        <strong>${facts.complianceReviewRequired ? 'Independent Assistance &amp; Official Policy Notice:' : 'Free Official Self-Service Notice:'}</strong>
-        ${
+        facts.isFreeOfficialPortal || facts.complianceReviewRequired || facts.officialVerificationPending || facts.checkoutBlocked
+          ? `<section data-audit-boilerplate="true" style="margin-bottom:16px; padding:12px 14px; border-radius:10px; border:1px solid ${facts.complianceReviewRequired || facts.checkoutBlocked ? '#F59E0B' : '#93C5FD'}; background:${facts.complianceReviewRequired || facts.checkoutBlocked ? '#FFFBEB' : '#EFF6FF'}; font-size:13px; color:#1E293B;">
+        <strong>${
           facts.complianceReviewRequired
+            ? 'Independent Assistance &amp; Official Compliance Notice (Online Checkout Paused):'
+            : facts.officialVerificationPending || facts.checkoutBlocked
+            ? 'Official Fee / Scope Notice (Online Checkout Paused):'
+            : 'Free Official Self-Service Notice:'
+        }</strong>
+        ${
+          facts.checkoutBlocked && facts.checkoutBlockReason
+            ? escapeHtml(facts.checkoutBlockReason)
+            : facts.complianceReviewRequired
             ? escapeHtml(
                 facts.complianceNote ||
                   'CSC Dost is an independent private assistance centre, not a government authority. Official issuance and biometric/OTP rules are strictly governed by the official portal.'
               )
+            : facts.officialVerificationPending
+            ? escapeHtml(facts.officialVerificationNote || 'Applicable statutory fees vary by authority and require confirmation on the official portal.')
             : `Official registration or download on the government portal is free (₹0). CSC Dost is an independent private facilitation provider charging ${escapeHtml(facts.finalCustomerPrice || 'an optional facilitation fee')} only if you request assisted filing or printing.`
         }
+        ${facts.priceConflictNote ? `<div style="margin-top:6px; font-weight:700; color:#92400E;">${escapeHtml(facts.priceConflictNote)}</div>` : ''}
       </section>`
           : ''
       }
@@ -884,7 +895,11 @@ export function renderServiceSubstantiveHtml(service: ServiceItem): string {
       <div data-audit-boilerplate="true" style="display:flex; gap:10px; flex-wrap:wrap; padding-top:8px; border-top:1px solid #E2E8F0;">
         <a href="${escapeHtml(waEnquiryUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background:#1F9D6B; color:#ffffff; font-weight:700; font-size:14px; padding:9px 16px; border-radius:10px; text-decoration:none;">WhatsApp</a>
         <a href="tel:+917006833767" style="display:inline-block; background:#101A36; color:#ffffff; font-weight:700; font-size:14px; padding:9px 16px; border-radius:10px; text-decoration:none;">+91 70068 33767</a>
-        <a href="/apply?service=${encodeURIComponent(service.name)}" style="display:inline-block; background:#F8FAFC; color:#101A36; border:1px solid #CBD5E1; font-weight:700; font-size:14px; padding:9px 16px; border-radius:10px; text-decoration:none;">Request Filing</a>
+        ${
+          facts.checkoutBlocked || facts.complianceReviewRequired || facts.officialVerificationPending
+            ? `<span style="display:inline-block; background:#FFFBEB; color:#92400E; border:1px solid #F59E0B; font-weight:700; font-size:13px; padding:9px 14px; border-radius:10px;">Online Checkout Paused Pending Review</span>`
+            : `<a href="/apply?service=${encodeURIComponent(service.name)}" style="display:inline-block; background:#F8FAFC; color:#101A36; border:1px solid #CBD5E1; font-weight:700; font-size:14px; padding:9px 16px; border-radius:10px; text-decoration:none;">Request Filing</a>`
+        }
         ${
           facts.officialPortalUrl
             ? `<a href="${escapeHtml(facts.officialPortalUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background:#ffffff; color:#101A36; border:1px solid #CBD5E1; font-weight:600; font-size:14px; padding:9px 16px; border-radius:10px; text-decoration:none;">${escapeHtml(facts.officialPortalLabel || 'Official Portal')} ↗</a>`

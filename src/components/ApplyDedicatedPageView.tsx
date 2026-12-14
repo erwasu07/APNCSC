@@ -427,6 +427,21 @@ export default function ApplyDedicatedPageView({
       return false;
     }
 
+    if (
+      currentServiceItem &&
+      (currentServiceItem.checkoutBlocked ||
+        currentServiceItem.complianceReviewRequired ||
+        currentServiceItem.officialVerificationPending)
+    ) {
+      setStepBannerError(
+        currentServiceItem.checkoutBlockReason ||
+          currentServiceItem.complianceNote ||
+          currentServiceItem.officialVerificationNote ||
+          `Online checkout for "${currentServiceItem.name}" is temporarily paused pending compliance and official fee verification.`
+      );
+      return false;
+    }
+
     setStepBannerError(null);
     return true;
   };
@@ -1354,6 +1369,44 @@ export default function ApplyDedicatedPageView({
                       </div>
                     )}
 
+                    {/* Service Compliance / Fee-Verification Checkout Block Alert */}
+                    {currentServiceItem &&
+                      (currentServiceItem.checkoutBlocked ||
+                        currentServiceItem.complianceReviewRequired ||
+                        currentServiceItem.officialVerificationPending) && (
+                        <div className="p-3 bg-amber-50 border border-amber-300 rounded-lg text-xs text-amber-950 space-y-1.5">
+                          <div className="font-bold flex items-center gap-1.5 text-amber-800">
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                            <span>
+                              {currentServiceItem.complianceReviewRequired
+                                ? 'Online Checkout Paused — Compliance Review Required'
+                                : 'Online Checkout Paused — Official Fee / Scope Verification Pending'}
+                            </span>
+                          </div>
+                          <p className="leading-relaxed text-amber-900">
+                            {currentServiceItem.checkoutBlockReason ||
+                              currentServiceItem.complianceNote ||
+                              currentServiceItem.officialVerificationNote ||
+                              'Online payment for this service is paused until official fee schedules and compliance rules are confirmed.'}
+                          </p>
+                          {currentServiceItem.priceConflictNote && (
+                            <p className="leading-relaxed font-semibold text-amber-900">
+                              {currentServiceItem.priceConflictNote}
+                            </p>
+                          )}
+                          {currentServiceItem.officialUrl && (
+                            <a
+                              href={currentServiceItem.officialUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-bold text-[#1F9D6B] hover:underline"
+                            >
+                              <span>Visit Official Government Portal directly ↗</span>
+                            </a>
+                          )}
+                        </div>
+                      )}
+
                     {/* Optional View Notification Link / Expandable Summary (Never repeats full article) */}
                     {(currentSarkariItem || currentServiceItem) && (
                       <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
@@ -1788,9 +1841,19 @@ export default function ApplyDedicatedPageView({
                         type="button"
                         onClick={handleContinueFromStep1}
                         id="step-1-continue-btn"
-                        disabled={Boolean(currentSarkariStatus && !currentSarkariStatus.canApplyOnline)}
+                        disabled={Boolean(
+                          (currentSarkariStatus && !currentSarkariStatus.canApplyOnline) ||
+                            (currentServiceItem &&
+                              (currentServiceItem.checkoutBlocked ||
+                                currentServiceItem.complianceReviewRequired ||
+                                currentServiceItem.officialVerificationPending))
+                        )}
                         className={`w-full sm:w-auto min-h-[44px] px-6 py-2.5 text-sm font-semibold rounded-lg transition-colors inline-flex items-center justify-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2 ${
-                          currentSarkariStatus && !currentSarkariStatus.canApplyOnline
+                          (currentSarkariStatus && !currentSarkariStatus.canApplyOnline) ||
+                          (currentServiceItem &&
+                            (currentServiceItem.checkoutBlocked ||
+                              currentServiceItem.complianceReviewRequired ||
+                              currentServiceItem.officialVerificationPending))
                             ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
                             : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white cursor-pointer'
                         }`}
@@ -1798,6 +1861,11 @@ export default function ApplyDedicatedPageView({
                         <span>
                           {currentSarkariStatus && !currentSarkariStatus.canApplyOnline
                             ? currentSarkariStatus.badgeLabel
+                            : currentServiceItem &&
+                              (currentServiceItem.checkoutBlocked ||
+                                currentServiceItem.complianceReviewRequired ||
+                                currentServiceItem.officialVerificationPending)
+                            ? 'Online Checkout Paused'
                             : 'Continue to Documents'}
                         </span>
                         <ArrowRight className="w-4 h-4" aria-hidden="true" />

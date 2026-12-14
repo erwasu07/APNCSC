@@ -102,6 +102,67 @@ export interface PayUInitiateResult {
  * Computes exact fee from the merged service catalogue (including CSV overrides) so
  * client-submitted values are never trusted and government fees are NEVER added twice.
  */
+/**
+ * Server-side compliance & fee-conflict gate for online checkout.
+ * Prevents PayU checkout and online order submission for services that are
+ * held for compliance review, unresolved variable statutory fees, or explicit checkout blocks.
+ */
+export function checkServiceCheckoutEligibility(
+  serviceNameOrId: string,
+  mergedServicesOverride?: ServiceItem[]
+): {
+  allowed: boolean;
+  serviceId?: string;
+  serviceName?: string;
+  reason?: string;
+} {
+  const cleanTarget = (serviceNameOrId || '').toLowerCase().trim();
+  if (!cleanTarget) {
+    return { allowed: true };
+  }
+
+  const catalog = Array.isArray(mergedServicesOverride) && mergedServicesOverride.length > 0
+    ? mergedServicesOverride
+    : SERVICES_LIST;
+
+  const matchedService =
+    catalog.find((s) => s.id.toLowerCase() === cleanTarget) ||
+    catalog.find((s) => s.name.toLowerCase() === cleanTarget) ||
+    catalog.find(
+      (s) =>
+        cleanTarget.includes(s.name.toLowerCase()) ||
+        s.name.toLowerCase().includes(cleanTarget)
+    );
+
+  if (!matchedService) {
+    return { allowed: true };
+  }
+
+  if (
+    matchedService.checkoutBlocked ||
+    matchedService.complianceReviewRequired ||
+    matchedService.officialVerificationPending
+  ) {
+    const reason =
+      matchedService.checkoutBlockReason ||
+      matchedService.complianceNote ||
+      matchedService.officialVerificationNote ||
+      `Online checkout for "${matchedService.name}" is temporarily paused pending compliance and official fee verification.`;
+    return {
+      allowed: false,
+      serviceId: matchedService.id,
+      serviceName: matchedService.name,
+      reason,
+    };
+  }
+
+  return {
+    allowed: true,
+    serviceId: matchedService.id,
+    serviceName: matchedService.name,
+  };
+}
+
 export function calculateAuthoritativePrice(
   serviceNameOrId: string,
   userCategory?: string,
