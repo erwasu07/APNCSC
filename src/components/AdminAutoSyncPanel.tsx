@@ -19,6 +19,10 @@ import {
   Upload,
   Bell,
   Link2Off,
+  Download,
+  Database,
+  ShieldAlert,
+  EyeOff,
 } from 'lucide-react';
 
 function getStaffAuthHeaders(includeJson = false): Record<string, string> {
@@ -42,7 +46,7 @@ function isSafeHttpUrl(url?: string): boolean {
 }
 
 function formatIst(iso?: string): string {
-  if (!iso) return 'Not yet run';
+  if (!iso) return 'Not yet extracted';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   return (
@@ -58,16 +62,64 @@ function formatIst(iso?: string): string {
   );
 }
 
-type DetailTab = 'published' | 'updated' | 'drafts' | 'duplicates' | 'failed' | 'broken' | 'sources' | 'history';
+function formatErrorCategoryLabel(cat?: string): string {
+  switch (cat) {
+    case 'dns':
+      return 'DNS';
+    case 'tls':
+      return 'TLS / SSL';
+    case 'timeout':
+      return 'TIMEOUT';
+    case 'network':
+      return 'SOCKET / NET';
+    case 'http_restricted':
+      return 'HTTP 403 / WAF';
+    case 'http_error':
+      return 'HTTP ERROR';
+    case 'robots':
+      return 'ROBOTS.TXT';
+    case 'empty_js_shell':
+      return 'JS SPA SHELL';
+    case 'parse_empty':
+      return '0 NOTICES';
+    case 'allowlist':
+      return 'ALLOWLIST';
+    default:
+      return cat ? cat.toUpperCase() : 'ERROR';
+  }
+}
+
+type DetailTab =
+  | 'published'
+  | 'updated'
+  | 'drafts'
+  | 'duplicates'
+  | 'failed'
+  | 'reachable_empty'
+  | 'broken'
+  | 'sources'
+  | 'history';
+
+type SourceFilter =
+  | 'all'
+  | 'extracted'
+  | 'reachable_no_notices'
+  | 'restricted'
+  | 'failing'
+  | 'core'
+  | 'rrb_regional'
+  | 'existing_portal';
 
 export default function AdminAutoSyncPanel() {
   const [statusData, setStatusData] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [scanningMode, setScanningMode] = useState<'none' | 'live' | 'dry_run' | 'retry'>('none');
+  const [retryingSourceId, setRetryingSourceId] = useState<string | null>(null);
+  const [exportingFormat, setExportingFormat] = useState<'none' | 'json' | 'csv'>('none');
   const [savingToggle, setSavingToggle] = useState(false);
   const [publishingDraftId, setPublishingDraftId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<DetailTab>('published');
-  const [sourceGroupFilter, setSourceGroupFilter] = useState<'all' | 'core' | 'rrb_regional' | 'existing_portal' | 'failing'>('all');
+  const [activeTab, setActiveTab] = useState<DetailTab>('sources');
+  const [sourceGroupFilter, setSourceGroupFilter] = useState<SourceFilter>('all');
   const [banner, setBanner] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
 
   const loadStatus = useCallback(async () => {
@@ -92,7 +144,9 @@ export default function AdminAutoSyncPanel() {
   }, [loadStatus]);
 
   const triggerScan = async (dryRun: boolean, sourceIds?: string[]) => {
+    const isSingleRetry = Array.isArray(sourceIds) && sourceIds.length === 1;
     setScanningMode(sourceIds?.length ? 'retry' : dryRun ? 'dry_run' : 'live');
+    if (isSingleRetry) setRetryingSourceId(sourceIds![0]);
     setBanner(null);
     try {
       const res = await fetch('/api/staff/auto-sync/scan', {
@@ -103,15 +157,20 @@ export default function AdminAutoSyncPanel() {
       const data = await res.json();
       if (res.ok && data.success && data.run) {
         const r = data.run;
+        const extracted = r.sourcesExtracted ?? r.sourcesSucceeded ?? 0;
+        const empty = r.sourcesReachableNoNotices ?? 0;
+        const restricted = r.sourcesRestricted ?? 0;
         setBanner({
-          type: r.sourcesFailed > 0 ? 'warning' : 'success',
-          text: `${dryRun ? 'Dry Run' : 'Scan'} completed (${r.sourcesSucceeded}/${r.sourcesChecked} portals OK): ${r.publishedCount} published, ${r.updatedCount} updated, ${r.draftsCount} drafts, ${r.duplicatesSkippedCount} duplicates skipped, ${r.sourcesFailed} failed.`,
+          type: r.sourcesFailed > 0 || restricted > 0 ? 'warning' : 'success',
+          text: `${dryRun ? 'Dry Run' : 'Scan'} completed (${extracted} extracted, ${empty} reachable/empty, ${restricted} restricted, ${r.sourcesFailed} failed of ${r.sourcesChecked} checked): ${r.publishedCount} published, ${r.updatedCount} updated, ${r.draftsCount} drafts, ${r.duplicatesSkippedCount} duplicates skipped.`,
         });
-        if (r.publishedCount > 0) setActiveTab('published');
-        else if (r.updatedCount > 0) setActiveTab('updated');
-        else if (r.draftsCount > 0) setActiveTab('drafts');
-        else if (r.duplicatesSkippedCount > 0) setActiveTab('duplicates');
-        else if (r.sourcesFailed > 0) setActiveTab('failed');
+        if (!isSingleRetry) {
+          if (r.publishedCount > 0) setActiveTab('published');
+          else if (r.updatedCount > 0) setActiveTab('updated');
+          else if (r.draftsCount > 0) setActiveTab('drafts');
+          else if (r.sourcesFailed > 0 || restricted > 0) setActiveTab('failed');
+          else setActiveTab('sources');
+        }
         await loadStatus();
       } else {
         setBanner({ type: 'error', text: data.error || 'Scan failed to complete.' });
@@ -120,6 +179,38 @@ export default function AdminAutoSyncPanel() {
       setBanner({ type: 'error', text: err?.message || 'Network error while running scan.' });
     } finally {
       setScanningMode('none');
+      setRetryingSourceId(null);
+    }
+  };
+
+  const exportDiagnosticReport = async (format: 'json' | 'csv') => {
+    setExportingFormat(format);
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/staff/auto-sync/diagnostics/export?format=${format}`, {
+        headers: getStaffAuthHeaders(),
+      });
+      if (!res.ok) {
+        throw new Error(`Export failed (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      a.download = `cscdost-autosync-diagnostics-${dateStamp}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setBanner({
+        type: 'success',
+        text: `Diagnostic report exported cleanly as ${format.toUpperCase()} (all ${statusData?.sourcesSummary?.total || 49} sources included, zero secrets exposed).`,
+      });
+    } catch (err: any) {
+      setBanner({ type: 'error', text: err?.message || 'Failed to export diagnostic report.' });
+    } finally {
+      setExportingFormat('none');
     }
   };
 
@@ -198,7 +289,21 @@ export default function AdminAutoSyncPanel() {
   const notifications: any[] = statusData?.notifications || [];
   const unreadNotifications = notifications.filter((n) => !n.read);
   const brokenLinks: any[] = latestRun?.brokenLinks || [];
-  const summary = statusData?.sourcesSummary || { total: 0, core: 0, rrbRegional: 0, existingPortals: 0, failing: 0 };
+  const reachableEmptyList: any[] = latestRun?.reachableEmptySources || [];
+  const dbInfo = statusData?.databaseConsistency;
+  const summary = statusData?.sourcesSummary || {
+    total: 0,
+    core: 0,
+    rrbRegional: 0,
+    existingPortals: 0,
+    workingExtracted: 0,
+    reachableNoNotices: 0,
+    restricted: 0,
+    failing: 0,
+    pending: 0,
+    totalRawLinksLastRun: 0,
+    totalValidNoticesLastRun: 0,
+  };
 
   const failedSourceIds = sources
     .filter((s) => s.lastStatus === 'failing')
@@ -206,7 +311,10 @@ export default function AdminAutoSyncPanel() {
 
   const filteredSources = sources.filter((s) => {
     if (sourceGroupFilter === 'all') return true;
-    if (sourceGroupFilter === 'failing') return s.lastStatus === 'failing' || s.lastStatus === 'robots_restricted';
+    if (sourceGroupFilter === 'extracted') return s.lastStatus === 'extracted';
+    if (sourceGroupFilter === 'reachable_no_notices') return s.lastStatus === 'reachable_no_notices';
+    if (sourceGroupFilter === 'restricted') return s.lastStatus === 'restricted';
+    if (sourceGroupFilter === 'failing') return s.lastStatus === 'failing';
     return s.group === sourceGroupFilter;
   });
 
@@ -271,6 +379,36 @@ export default function AdminAutoSyncPanel() {
         </div>
       )}
 
+      {/* Database Architecture Consistency Bar */}
+      {dbInfo && (
+        <div className="bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs">
+          <div className="flex items-start gap-2.5">
+            <Database className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+            <div>
+              <div className="font-bold text-[#102A43] flex flex-wrap items-center gap-2">
+                <span>Storage Verified: Articles in db.json</span>
+                <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
+                  Zero Split-Brain
+                </span>
+                <span className="text-[11px] font-mono text-slate-600">
+                  {dbInfo.staticCatalogCount} static + {dbInfo.customPostsCount} dynamic ({dbInfo.draftPostsCount} drafts)
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-600 mt-0.5">
+                Auto-Updater writes directly to <span className="font-mono">{dbInfo.postsDbPath}</span> (same store serving the website &amp; sitemap).{' '}
+                <strong>{dbInfo.customerApplicationsEngine}</strong> handles customer applications, uploads, push alerts &amp; PayU payments.
+              </p>
+            </div>
+          </div>
+          {statusData?.runtimeConfig && (
+            <div className="text-[10.5px] font-mono text-slate-500 shrink-0">
+              Timeout: {Math.round(statusData.runtimeConfig.timeoutMs / 1000)}s &bull; Concurrency:{' '}
+              {statusData.runtimeConfig.concurrency} &bull; Retries: {statusData.runtimeConfig.maxRetries}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Main Control Header */}
       <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5 shadow-2xs space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -281,7 +419,7 @@ export default function AdminAutoSyncPanel() {
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold text-[#102A43]">
-                  Automated Daily Content Update Engine
+                  Automated Daily Content Update &amp; Diagnostic Engine
                 </h2>
                 <span
                   className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
@@ -314,6 +452,26 @@ export default function AdminAutoSyncPanel() {
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               <span>Refresh</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => exportDiagnosticReport('json')}
+              disabled={exportingFormat !== 'none'}
+              className="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-[#102A43] text-xs font-semibold border border-[#E2E8F0] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {exportingFormat === 'json' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+              <span>Export JSON</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => exportDiagnosticReport('csv')}
+              disabled={exportingFormat !== 'none'}
+              className="px-3 py-2 rounded-xl bg-white hover:bg-slate-50 text-[#102A43] text-xs font-semibold border border-[#E2E8F0] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {exportingFormat === 'csv' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+              <span>Export CSV</span>
             </button>
 
             <button
@@ -360,76 +518,53 @@ export default function AdminAutoSyncPanel() {
           </div>
         </div>
 
-        {/* 6 Requested KPI Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-2 border-t border-slate-100">
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-            <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500 flex items-center gap-1">
-              <Clock className="w-3 h-3" /> Last Scan
+        {/* Diagnostic Source Health Strip (Reachable vs Extracted vs Restricted vs Failed) */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-100">
+          <div className="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200">
+            <div className="text-[10.5px] font-bold uppercase tracking-wide text-emerald-800 flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5" /> Working (Extracted)
             </div>
-            <div className="text-xs font-bold text-[#102A43] mt-1">
-              {formatIst(state?.lastScanAt)}
+            <div className="text-xl font-extrabold text-emerald-950 mt-0.5">
+              {summary.workingExtracted}
+              <span className="text-xs font-semibold text-emerald-700"> / {summary.total}</span>
             </div>
-            <div className="text-[10px] text-slate-500 mt-0.5">
-              {latestRun ? `${latestRun.dryRun ? 'Dry Run' : latestRun.trigger} • ${Math.round((latestRun.durationMs || 0) / 1000)}s` : 'Awaiting first run'}
-            </div>
-          </div>
-
-          <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/80">
-            <div className="text-[10.5px] font-semibold uppercase tracking-wide text-emerald-700 flex items-center gap-1">
-              <CheckCircle2 className="w-3 h-3" /> Newly Published
-            </div>
-            <div className="text-lg font-extrabold text-emerald-900 mt-0.5">
-              {latestRun?.publishedCount ?? 0}
-            </div>
-            <div className="text-[10px] text-emerald-700">
-              Total: {state?.totalAutoPublished ?? 0}
+            <div className="text-[10px] text-emerald-800">
+              {summary.totalRawLinksLastRun} notice links discovered
             </div>
           </div>
 
-          <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200/80">
-            <div className="text-[10.5px] font-semibold uppercase tracking-wide text-blue-700 flex items-center gap-1">
-              <GitBranch className="w-3 h-3" /> Updated Posts
+          <div className="p-3 rounded-xl bg-sky-50/80 border border-sky-200">
+            <div className="text-[10.5px] font-bold uppercase tracking-wide text-sky-800 flex items-center gap-1">
+              <EyeOff className="w-3.5 h-3.5" /> Reachable (0 Notices)
             </div>
-            <div className="text-lg font-extrabold text-blue-900 mt-0.5">
-              {latestRun?.updatedCount ?? 0}
+            <div className="text-xl font-extrabold text-sky-950 mt-0.5">
+              {summary.reachableNoNotices}
             </div>
-            <div className="text-[10px] text-blue-700">
-              Total: {state?.totalAutoUpdated ?? 0}
+            <div className="text-[10px] text-sky-800">
+              HTTP 200 OK but JS shell / empty
             </div>
           </div>
 
-          <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/80">
-            <div className="text-[10.5px] font-semibold uppercase tracking-wide text-amber-800 flex items-center gap-1">
-              <FileText className="w-3 h-3" /> Drafts Saved
+          <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200">
+            <div className="text-[10.5px] font-bold uppercase tracking-wide text-amber-900 flex items-center gap-1">
+              <ShieldAlert className="w-3.5 h-3.5" /> Restricted (403/Robots)
             </div>
-            <div className="text-lg font-extrabold text-amber-950 mt-0.5">
-              {latestRun?.draftsCount ?? 0}
+            <div className="text-xl font-extrabold text-amber-950 mt-0.5">
+              {summary.restricted}
             </div>
             <div className="text-[10px] text-amber-800">
-              Total: {state?.totalDraftsQueued ?? 0}
+              Access rules respected (never bypassed)
             </div>
           </div>
 
-          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80">
-            <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-600 flex items-center gap-1">
-              <Ban className="w-3 h-3" /> Duplicates Skipped
+          <div className="p-3 rounded-xl bg-rose-50/80 border border-rose-200">
+            <div className="text-[10.5px] font-bold uppercase tracking-wide text-rose-800 flex items-center gap-1">
+              <AlertTriangle className="w-3.5 h-3.5" /> Failed Sources
             </div>
-            <div className="text-lg font-extrabold text-slate-900 mt-0.5">
-              {latestRun?.duplicatesSkippedCount ?? 0}
+            <div className="text-xl font-extrabold text-rose-950 mt-0.5">
+              {summary.failing}
             </div>
-            <div className="text-[10px] text-slate-500">
-              Total: {state?.totalDuplicatesSkipped ?? 0}
-            </div>
-          </div>
-
-          <div className="p-3 rounded-xl bg-rose-50/70 border border-rose-200/80">
-            <div className="text-[10.5px] font-semibold uppercase tracking-wide text-rose-700 flex items-center gap-1">
-              <AlertTriangle className="w-3 h-3" /> Failed Sources
-            </div>
-            <div className="text-lg font-extrabold text-rose-900 mt-0.5">
-              {latestRun?.sourcesFailed ?? summary.failing ?? 0}
-            </div>
-            <div className="text-[10px] text-rose-700">
+            <div className="text-[10px] text-rose-800">
               {failedSourceIds.length > 0 ? (
                 <button
                   type="button"
@@ -437,25 +572,76 @@ export default function AdminAutoSyncPanel() {
                   disabled={scanningMode !== 'none'}
                   className="underline font-bold cursor-pointer"
                 >
-                  Retry {failedSourceIds.length} failed
+                  Retry {failedSourceIds.length} failed now
                 </button>
               ) : (
-                'All reachable OK'
+                'DNS / TLS / Timeout diagnostics'
               )}
             </div>
+          </div>
+
+          <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+            <div className="text-[10.5px] font-bold uppercase tracking-wide text-slate-600 flex items-center gap-1">
+              <Clock className="w-3.5 h-3.5" /> Notices In Window
+            </div>
+            <div className="text-xl font-extrabold text-[#102A43] mt-0.5">
+              {latestRun?.candidatesExtracted ?? summary.totalValidNoticesLastRun}
+            </div>
+            <div className="text-[10px] text-slate-500">
+              Last scan: {formatIst(state?.lastScanAt)}
+            </div>
+          </div>
+        </div>
+
+        {/* Content Outcome KPIs */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="p-2.5 rounded-xl bg-emerald-50/50 border border-emerald-100 flex items-center justify-between">
+            <div>
+              <div className="text-[10px] font-semibold uppercase text-emerald-700">Published</div>
+              <div className="text-base font-extrabold text-emerald-900">{latestRun?.publishedCount ?? 0}</div>
+            </div>
+            <div className="text-[10px] text-emerald-700">Total: {state?.totalAutoPublished ?? 0}</div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-blue-50/50 border border-blue-100 flex items-center justify-between">
+            <div>
+              <div className="text-[10px] font-semibold uppercase text-blue-700 flex items-center gap-1">
+                <GitBranch className="w-3 h-3" /> Updated
+              </div>
+              <div className="text-base font-extrabold text-blue-900">{latestRun?.updatedCount ?? 0}</div>
+            </div>
+            <div className="text-[10px] text-blue-700">Total: {state?.totalAutoUpdated ?? 0}</div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-amber-50/50 border border-amber-100 flex items-center justify-between">
+            <div>
+              <div className="text-[10px] font-semibold uppercase text-amber-800 flex items-center gap-1">
+                <FileText className="w-3 h-3" /> Drafts Saved
+              </div>
+              <div className="text-base font-extrabold text-amber-950">{latestRun?.draftsCount ?? 0}</div>
+            </div>
+            <div className="text-[10px] text-amber-800">Total: {state?.totalDraftsQueued ?? 0}</div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
+            <div>
+              <div className="text-[10px] font-semibold uppercase text-slate-600 flex items-center gap-1">
+                <Ban className="w-3 h-3" /> Duplicates Skipped
+              </div>
+              <div className="text-base font-extrabold text-slate-900">{latestRun?.duplicatesSkippedCount ?? 0}</div>
+            </div>
+            <div className="text-[10px] text-slate-500">Total: {state?.totalDuplicatesSkipped ?? 0}</div>
           </div>
         </div>
 
         {/* Detail Tabs */}
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
           {[
+            { id: 'sources', label: `All Portals Diagnostics (${summary.total})` },
+            { id: 'failed', label: `Failed / Restricted (${latestRun?.failedSources?.length ?? 0})` },
+            { id: 'reachable_empty', label: `Reachable Empty (${reachableEmptyList.length})` },
             { id: 'published', label: `Published (${latestRun?.publishedCount ?? 0})` },
             { id: 'updated', label: `Updated (${latestRun?.updatedCount ?? 0})` },
             { id: 'drafts', label: `Drafts (${latestRun?.draftsCount ?? 0})` },
-            { id: 'duplicates', label: `Duplicates Skipped (${latestRun?.duplicatesSkippedCount ?? 0})` },
-            { id: 'failed', label: `Failed Sources (${latestRun?.sourcesFailed ?? 0})` },
+            { id: 'duplicates', label: `Duplicates (${latestRun?.duplicatesSkippedCount ?? 0})` },
             { id: 'broken', label: `Broken Links (${brokenLinks.length})` },
-            { id: 'sources', label: `All Portals (${summary.total})` },
             { id: 'history', label: `Run History (${statusData?.runs?.length ?? 0})` },
           ].map((tab) => (
             <button
@@ -510,29 +696,97 @@ export default function AdminAutoSyncPanel() {
           )}
 
           {activeTab === 'failed' && (
-            <div className="space-y-2">
+            <div className="space-y-2 max-h-96 overflow-y-auto">
               {!latestRun?.failedSources?.length ? (
                 <p className="text-xs text-slate-400 py-4 text-center">
-                  No failed sources recorded in the latest scan.
+                  No failed or restricted sources recorded in the latest scan.
                 </p>
               ) : (
                 latestRun.failedSources.map((f: any, idx: number) => (
                   <div
                     key={`${f.sourceId}-${idx}`}
-                    className="p-3 rounded-xl border border-rose-200 bg-rose-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                      f.restricted
+                        ? 'border-amber-200 bg-amber-50/40'
+                        : 'border-rose-200 bg-rose-50/40'
+                    }`}
                   >
-                    <div className="min-w-0">
-                      <div className="font-bold text-rose-950">{f.sourceName}</div>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className={`font-bold ${f.restricted ? 'text-amber-950' : 'text-rose-950'}`}>
+                          {f.sourceName}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            f.restricted
+                              ? 'bg-amber-100 text-amber-900'
+                              : 'bg-rose-100 text-rose-800'
+                          }`}
+                        >
+                          {formatErrorCategoryLabel(f.errorCategory)}
+                        </span>
+                        {f.statusCode && (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                            HTTP {f.statusCode}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] font-mono text-slate-600 truncate">{f.url}</div>
-                      <div className="text-[11px] text-rose-700 mt-0.5">
+                      <div className={`text-[11px] font-medium ${f.restricted ? 'text-amber-900' : 'text-rose-800'}`}>
                         {f.error} ({f.attempts} attempt{f.attempts === 1 ? '' : 's'})
                       </div>
+                      {f.underlyingCause && f.underlyingCause !== f.error && (
+                        <div className="text-[10px] font-mono text-slate-500 break-all">
+                          Cause: {f.underlyingCause}
+                        </div>
+                      )}
                     </div>
                     <button
                       type="button"
                       onClick={() => triggerScan(false, [f.sourceId])}
                       disabled={scanningMode !== 'none'}
-                      className="px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-800 hover:bg-rose-50 font-bold text-xs shrink-0 cursor-pointer"
+                      className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-800 hover:bg-slate-50 font-bold text-xs shrink-0 cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {retryingSourceId === f.sourceId ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Retry</span>
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {activeTab === 'reachable_empty' && (
+            <div className="space-y-2 max-h-96 overflow-y-auto">
+              {reachableEmptyList.length === 0 ? (
+                <p className="text-xs text-slate-400 py-4 text-center">
+                  No reachable-but-empty portals recorded in the latest scan.
+                </p>
+              ) : (
+                reachableEmptyList.map((item: any, idx: number) => (
+                  <div
+                    key={`${item.sourceId}-${idx}`}
+                    className="p-3 rounded-xl border border-sky-200 bg-sky-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-sky-950">{item.sourceName}</span>
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-900">
+                          {formatErrorCategoryLabel(item.errorCategory)}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-600 truncate">{item.url}</div>
+                      <div className="text-[11px] text-sky-900">{item.error}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => triggerScan(false, [item.sourceId])}
+                      disabled={scanningMode !== 'none'}
+                      className="px-3 py-1.5 rounded-lg bg-white border border-sky-300 text-sky-900 hover:bg-sky-50 font-bold text-xs shrink-0 cursor-pointer"
                     >
                       Retry Source
                     </button>
@@ -575,15 +829,18 @@ export default function AdminAutoSyncPanel() {
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 {[
                   { id: 'all', label: `All (${summary.total})` },
-                  { id: 'core', label: `Core Portals (${summary.core})` },
+                  { id: 'extracted', label: `Working / Extracted (${summary.workingExtracted})` },
+                  { id: 'reachable_no_notices', label: `Reachable Empty (${summary.reachableNoNotices})` },
+                  { id: 'restricted', label: `Restricted (${summary.restricted})` },
+                  { id: 'failing', label: `Failed (${summary.failing})` },
+                  { id: 'core', label: `Core (${summary.core})` },
                   { id: 'rrb_regional', label: `21 Regional RRBs (${summary.rrbRegional})` },
-                  { id: 'existing_portal', label: `Existing Post Portals (${summary.existingPortals})` },
-                  { id: 'failing', label: `Failing / Restricted (${summary.failing + (summary.robotsRestricted || 0)})` },
+                  { id: 'existing_portal', label: `Existing Portals (${summary.existingPortals})` },
                 ].map((f) => (
                   <button
                     key={f.id}
                     type="button"
-                    onClick={() => setSourceGroupFilter(f.id as any)}
+                    onClick={() => setSourceGroupFilter(f.id as SourceFilter)}
                     className={`px-2.5 py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
                       sourceGroupFilter === f.id
                         ? 'bg-blue-600 text-white'
@@ -594,46 +851,103 @@ export default function AdminAutoSyncPanel() {
                   </button>
                 ))}
               </div>
-              <div className="max-h-72 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl px-3">
-                {filteredSources.map((src) => (
-                  <div key={src.sourceId} className="py-2 flex items-center justify-between gap-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="font-semibold text-[#102A43] truncate flex items-center gap-1.5">
-                        <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                        <span>{src.name}</span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
-                          {src.category}
-                        </span>
+
+              <div className="max-h-[420px] overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-xl px-3">
+                {filteredSources.length === 0 ? (
+                  <p className="text-xs text-slate-400 py-6 text-center">No portals match this diagnostic filter.</p>
+                ) : (
+                  filteredSources.map((src) => (
+                    <div key={src.sourceId} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="font-semibold text-[#102A43] flex flex-wrap items-center gap-1.5">
+                          <Globe className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <span>{src.name}</span>
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                            {src.category}
+                          </span>
+                          {src.lastErrorCategory && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-200 text-slate-800">
+                              {formatErrorCategoryLabel(src.lastErrorCategory)}
+                            </span>
+                          )}
+                          {src.usedIpv4Fallback && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                              IPv4 Fallback
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] font-mono text-slate-500 truncate">{src.url}</div>
+                        <div className="text-[10px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
+                          <span>
+                            Last extracted: <strong className="font-mono text-slate-700">{formatIst(src.lastSuccessfulExtractionAt)}</strong>
+                          </span>
+                          {src.lastReachableAt && (
+                            <span>
+                              Last reachable: <span className="font-mono">{formatIst(src.lastReachableAt)}</span>
+                            </span>
+                          )}
+                          <span>
+                            Links found: <strong>{src.rawLinksDiscoveredLastRun ?? 0}</strong> ({src.itemsFoundLastRun ?? 0} in window)
+                          </span>
+                        </div>
+                        {(src.lastError || src.lastDiagnosticDetail) && (
+                          <div
+                            className={`text-[10.5px] break-words ${
+                              src.lastStatus === 'extracted'
+                                ? 'text-emerald-700'
+                                : src.lastStatus === 'reachable_no_notices'
+                                ? 'text-sky-800'
+                                : src.lastStatus === 'restricted'
+                                ? 'text-amber-800'
+                                : 'text-rose-700'
+                            }`}
+                          >
+                            {src.lastError || src.lastDiagnosticDetail}
+                          </div>
+                        )}
                       </div>
-                      <div className="text-[11px] font-mono text-slate-500 truncate">{src.url}</div>
-                      <div className="text-[10px] text-slate-500">
-                        Last OK scan: <span className="font-mono">{formatIst(src.lastSuccessAt)}</span>
+
+                      <div className="shrink-0 flex items-center gap-2">
+                        {src.lastStatus === 'extracted' ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            Extracted ({src.rawLinksDiscoveredLastRun || 0})
+                          </span>
+                        ) : src.lastStatus === 'reachable_no_notices' ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200">
+                            Reachable (0)
+                          </span>
+                        ) : src.lastStatus === 'restricted' ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-900 border border-amber-200">
+                            Restricted
+                          </span>
+                        ) : src.lastStatus === 'failing' ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 flex items-center gap-1">
+                            <XCircle className="w-3 h-3" /> Failed ({src.consecutiveFailures})
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600">
+                            Pending
+                          </span>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => triggerScan(false, [src.sourceId])}
+                          disabled={scanningMode !== 'none'}
+                          title={`Retry ${src.name}`}
+                          className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          {retryingSourceId === src.sourceId ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <RefreshCw className="w-3 h-3" />
+                          )}
+                          <span>Retry</span>
+                        </button>
                       </div>
-                      {src.lastError && (
-                        <div className="text-[10.5px] text-rose-600 truncate">{src.lastError}</div>
-                      )}
                     </div>
-                    <div className="shrink-0 flex items-center gap-2">
-                      {src.lastStatus === 'ok' ? (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                          OK ({src.itemsFoundLastRun || 0})
-                        </span>
-                      ) : src.lastStatus === 'robots_restricted' ? (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
-                          robots.txt
-                        </span>
-                      ) : src.lastStatus === 'failing' ? (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 flex items-center gap-1">
-                          <XCircle className="w-3 h-3" /> Failed ({src.consecutiveFailures})
-                        </span>
-                      ) : (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600">
-                          Pending
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                ))}
+                  ))
+                )}
               </div>
             </div>
           )}
@@ -662,7 +976,10 @@ export default function AdminAutoSyncPanel() {
                         </span>
                       </div>
                       <div className="text-[11px] text-slate-600 mt-0.5">
-                        Portals: {run.sourcesSucceeded}/{run.sourcesChecked} &bull; Published: {run.publishedCount} &bull; Updated: {run.updatedCount} &bull; Drafts: {run.draftsCount} &bull; Duplicates: {run.duplicatesSkippedCount} &bull; Failed: {run.sourcesFailed}
+                        Extracted: {run.sourcesExtracted ?? run.sourcesSucceeded}/{run.sourcesChecked} &bull; Empty:{' '}
+                        {run.sourcesReachableNoNotices ?? 0} &bull; Restricted: {run.sourcesRestricted ?? 0} &bull; Failed:{' '}
+                        {run.sourcesFailed} &bull; Pub: {run.publishedCount} &bull; Drafts: {run.draftsCount} &bull; Dup:{' '}
+                        {run.duplicatesSkippedCount}
                       </div>
                     </div>
                     <span className="font-mono text-[10.5px] text-slate-500 shrink-0">

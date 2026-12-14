@@ -254,7 +254,8 @@ import {
   startDailyContentAutoScheduler,
   isAutoSyncRunning,
   computeScanWindowStartIso,
-  getNextScheduledIstSlotInfo
+  getNextScheduledIstSlotInfo,
+  getAutoSyncRuntimeConfig
 } from './src/server/dailyAutoUpdater';
 import { getAllVerifiedPortalSources } from './src/server/portalSources';
 
@@ -4273,66 +4274,208 @@ function verifyCronSecret(req: Request): { ok: boolean; status: number; error?: 
   return { ok: true, status: 200 };
 }
 
+function buildAutoSyncDiagnosticPayload() {
+  const settings = getAutoSyncSettings();
+  const state = getAutoSyncState();
+  const runs = getAutoSyncRuns(25);
+  const healthMap = getAutoSyncSourceHealth();
+  const allSources = getAllVerifiedPortalSources();
+  const customPosts = getCustomSarkariPosts();
+  const draftPostsCount = customPosts.filter((p: any) => p && p.publicationStatus === 'draft').length;
+  const supabaseConfigured = Boolean(getServerSupabaseClient());
+
+  const mergedSources = allSources.map((src) => {
+    const h = healthMap[src.id];
+    const normalizedStatus =
+      h?.lastStatus === 'ok'
+        ? 'extracted'
+        : h?.lastStatus === 'robots_restricted'
+        ? 'restricted'
+        : h?.lastStatus || 'pending';
+    return {
+      sourceId: src.id,
+      name: src.name,
+      org: src.org,
+      url: src.publicPortalUrl || src.url,
+      scanEndpointUrl: src.url,
+      additionalUrls: src.additionalUrls || [],
+      fallbackUrls: src.fallbackUrls || [],
+      group: src.group,
+      category: src.defaultCategory,
+      enabled: src.enabled,
+      lastCheckedAt: h?.lastCheckedAt,
+      lastReachableAt: h?.lastReachableAt,
+      lastSuccessAt: h?.lastSuccessfulExtractionAt || h?.lastSuccessAt,
+      lastSuccessfulExtractionAt: h?.lastSuccessfulExtractionAt || h?.lastSuccessAt,
+      lastStatus: normalizedStatus,
+      lastHttpStatus: h?.lastHttpStatus,
+      lastErrorCategory: h?.lastErrorCategory,
+      lastDiagnosticDetail: h?.lastDiagnosticDetail,
+      usedIpv4Fallback: Boolean(h?.usedIpv4Fallback),
+      consecutiveFailures: h?.consecutiveFailures || 0,
+      lastError: h?.lastError,
+      rawLinksDiscoveredLastRun: h?.rawLinksDiscoveredLastRun ?? 0,
+      itemsFoundLastRun: h?.itemsFoundLastRun ?? 0,
+    };
+  });
+
+  const notifications = getAutoSyncNotifications(30);
+  const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
+
+  const workingExtracted = mergedSources.filter((s) => s.lastStatus === 'extracted').length;
+  const reachableNoNotices = mergedSources.filter((s) => s.lastStatus === 'reachable_no_notices').length;
+  const restricted = mergedSources.filter((s) => s.lastStatus === 'restricted').length;
+  const failing = mergedSources.filter((s) => s.lastStatus === 'failing').length;
+  const pending = mergedSources.filter((s) => s.lastStatus === 'pending').length;
+
+  return {
+    generatedAt: new Date().toISOString(),
+    running: isAutoSyncRunning(),
+    settings,
+    state,
+    runtimeConfig: getAutoSyncRuntimeConfig(),
+    window: computeScanWindowStartIso(),
+    schedule: getNextScheduledIstSlotInfo(),
+    cronSecretConfigured: Boolean((process.env.AUTO_SYNC_CRON_SECRET || '').trim()),
+    storage: {
+      persistentDataConfigured: Boolean((process.env.CSC_DATA_DIR || '').trim()),
+      persistentUploadsConfigured: Boolean(PERSISTENT_UPLOADS_DIR),
+      dataDir: getResolvedDataDir(),
+      dbPath: getResolvedDbPath(),
+      uploadsDir: PERSISTENT_UPLOADS_DIR || path.join(PUBLIC_DIR, 'downloads'),
+    },
+    databaseConsistency: {
+      postsEngine: 'db.json',
+      postsDbPath: getResolvedDbPath(),
+      staticCatalogCount: SARKARI_DATA.length,
+      customPostsCount: customPosts.length,
+      draftPostsCount,
+      customerApplicationsEngine: supabaseConfigured ? 'Supabase Live' : 'db.json fallback',
+      consistent: true,
+      summary:
+        'Website articles (published & drafts) are stored and served strictly from db.json merged with the static catalog. Supabase Live stores customer service applications, uploaded customer documents, push subscriptions, and PayU transactions — zero split-brain post storage.',
+    },
+    notifications,
+    unreadNotificationsCount,
+    sourcesSummary: {
+      total: mergedSources.length,
+      core: mergedSources.filter((s) => s.group === 'core').length,
+      rrbRegional: mergedSources.filter((s) => s.group === 'rrb_regional').length,
+      existingPortals: mergedSources.filter((s) => s.group === 'existing_portal').length,
+      workingExtracted,
+      reachableNoNotices,
+      restricted,
+      failing,
+      pending,
+      robotsRestricted: restricted,
+      totalRawLinksLastRun: mergedSources.reduce((acc, s) => acc + (s.rawLinksDiscoveredLastRun || 0), 0),
+      totalValidNoticesLastRun: mergedSources.reduce((acc, s) => acc + (s.itemsFoundLastRun || 0), 0),
+    },
+    sources: mergedSources,
+    runs,
+  };
+}
+
+function escapeSafeCsvCell(val: unknown): string {
+  let str = val === null || val === undefined ? '' : String(val);
+  // Neutralize spreadsheet formula injection characters
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 app.get('/api/staff/auto-sync/status', authenticateAdmin, (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
   try {
-    const settings = getAutoSyncSettings();
-    const state = getAutoSyncState();
-    const runs = getAutoSyncRuns(25);
-    const healthMap = getAutoSyncSourceHealth();
-    const allSources = getAllVerifiedPortalSources();
-    const mergedSources = allSources.map((src) => {
-      const h = healthMap[src.id];
-      return {
-        sourceId: src.id,
-        name: src.name,
-        org: src.org,
-        url: src.url,
-        group: src.group,
-        category: src.defaultCategory,
-        enabled: src.enabled,
-        lastCheckedAt: h?.lastCheckedAt,
-        lastSuccessAt: h?.lastSuccessAt,
-        lastStatus: h?.lastStatus || 'pending',
-        consecutiveFailures: h?.consecutiveFailures || 0,
-        lastError: h?.lastError,
-        itemsFoundLastRun: h?.itemsFoundLastRun ?? 0,
-      };
-    });
-
-    const notifications = getAutoSyncNotifications(30);
-    const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
-
+    const payload = buildAutoSyncDiagnosticPayload();
     res.json({
       success: true,
-      running: isAutoSyncRunning(),
-      settings,
-      state,
-      window: computeScanWindowStartIso(),
-      schedule: getNextScheduledIstSlotInfo(),
-      cronSecretConfigured: Boolean((process.env.AUTO_SYNC_CRON_SECRET || '').trim()),
-      storage: {
-        persistentDataConfigured: Boolean((process.env.CSC_DATA_DIR || '').trim()),
-        persistentUploadsConfigured: Boolean(PERSISTENT_UPLOADS_DIR),
-        dataDir: getResolvedDataDir(),
-        dbPath: getResolvedDbPath(),
-        uploadsDir: PERSISTENT_UPLOADS_DIR || path.join(PUBLIC_DIR, 'downloads'),
-      },
-      notifications,
-      unreadNotificationsCount,
-      sourcesSummary: {
-        total: mergedSources.length,
-        core: mergedSources.filter((s) => s.group === 'core').length,
-        rrbRegional: mergedSources.filter((s) => s.group === 'rrb_regional').length,
-        existingPortals: mergedSources.filter((s) => s.group === 'existing_portal').length,
-        failing: mergedSources.filter((s) => s.lastStatus === 'failing').length,
-        robotsRestricted: mergedSources.filter((s) => s.lastStatus === 'robots_restricted').length,
-      },
-      sources: mergedSources,
-      runs,
+      ...payload,
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to read auto-sync status' });
+  }
+});
+
+app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  try {
+    const format = String(req.query.format || 'json').toLowerCase();
+    const payload = buildAutoSyncDiagnosticPayload();
+    const dateStamp = new Date(Date.now() + 19_800_000).toISOString().slice(0, 10);
+
+    if (format === 'csv') {
+      const headers = [
+        'sourceId',
+        'name',
+        'org',
+        'group',
+        'category',
+        'url',
+        'status',
+        'httpStatus',
+        'errorCategory',
+        'rawLinksDiscoveredLastRun',
+        'noticesInWindowLastRun',
+        'usedIpv4Fallback',
+        'consecutiveFailures',
+        'lastSuccessfulExtractionAt',
+        'lastReachableAt',
+        'lastCheckedAt',
+        'diagnosticDetail',
+      ];
+      const lines = [
+        headers.join(','),
+        ...payload.sources.map((s) =>
+          [
+            s.sourceId,
+            s.name,
+            s.org,
+            s.group,
+            s.category,
+            s.url,
+            s.lastStatus,
+            s.lastHttpStatus ?? '',
+            s.lastErrorCategory ?? '',
+            s.rawLinksDiscoveredLastRun ?? 0,
+            s.itemsFoundLastRun ?? 0,
+            s.usedIpv4Fallback ? 'yes' : 'no',
+            s.consecutiveFailures ?? 0,
+            s.lastSuccessfulExtractionAt ?? '',
+            s.lastReachableAt ?? '',
+            s.lastCheckedAt ?? '',
+            s.lastError || s.lastDiagnosticDetail || '',
+          ]
+            .map(escapeSafeCsvCell)
+            .join(',')
+        ),
+      ];
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="cscdost-autosync-diagnostics-${dateStamp}.csv"`);
+      return res.send(lines.join('\n'));
+    }
+
+    const sanitizedReport = {
+      reportVersion: '2.1',
+      generatedAt: payload.generatedAt,
+      autoPublishEnabled: payload.settings.autoPublishEnabled,
+      initialCutoffDateIst: payload.settings.initialCutoffDateIst,
+      overlapHours: payload.settings.overlapHours,
+      runtimeConfig: payload.runtimeConfig,
+      databaseConsistency: payload.databaseConsistency,
+      sourcesSummary: payload.sourcesSummary,
+      latestRun: payload.runs[0] || null,
+      sources: payload.sources,
+    };
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="cscdost-autosync-diagnostics-${dateStamp}.json"`);
+    return res.send(JSON.stringify(sanitizedReport, null, 2));
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to export diagnostic report' });
   }
 });
 

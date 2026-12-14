@@ -258,18 +258,116 @@ export async function extractTextAndHashFromPdfBuffer(
   }
 }
 
+const NAMED_HTML_ENTITIES: Record<string, string> = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  ndash: '–',
+  mdash: '—',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+  hellip: '...',
+  bull: ' ',
+  middot: ' ',
+  rarr: ' ',
+  larr: ' ',
+  uarr: ' ',
+  darr: ' ',
+  dArr: ' ',
+  uArr: ' ',
+  rArr: ' ',
+  lArr: ' ',
+  raquo: ' ',
+  laquo: ' ',
+  rsaquo: ' ',
+  lsaquo: ' ',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+  times: '×',
+  divide: '÷',
+  deg: '°',
+  sect: '§',
+  para: ' ',
+};
+
+/**
+ * Decodes all standard named, decimal (e.g. &#8659;, &#8211;), and hexadecimal (e.g. &#x21D3;)
+ * HTML character references cleanly, including double-encoded sequences like &amp;#8659;.
+ */
+export function decodeHtmlEntities(input: string): string {
+  if (!input) return '';
+  let text = input;
+  // Two passes safely handle double-encoded entities (e.g. &amp;#8659; -> &#8659; -> ⇓)
+  for (let pass = 0; pass < 2; pass++) {
+    const prev = text;
+    text = text
+      .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+        const cp = parseInt(hex, 16);
+        if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff) return ' ';
+        try {
+          return String.fromCodePoint(cp);
+        } catch {
+          return ' ';
+        }
+      })
+      .replace(/&#(\d+);/g, (_m, dec) => {
+        const cp = parseInt(dec, 10);
+        if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff) return ' ';
+        try {
+          return String.fromCodePoint(cp);
+        } catch {
+          return ' ';
+        }
+      })
+      .replace(/&([a-zA-Z][a-zA-Z0-9]+);/g, (full, name) => {
+        if (Object.prototype.hasOwnProperty.call(NAMED_HTML_ENTITIES, name)) {
+          return NAMED_HTML_ENTITIES[name];
+        }
+        const lower = name.toLowerCase();
+        if (Object.prototype.hasOwnProperty.call(NAMED_HTML_ENTITIES, lower)) {
+          return NAMED_HTML_ENTITIES[lower];
+        }
+        return full;
+      });
+    if (text === prev) break;
+  }
+  return text;
+}
+
+/**
+ * Cleans extracted official notice titles by decoding HTML entities,
+ * stripping decorative arrow/pointer/bullet symbols (including &#8659; / ⇓),
+ * removing noisy "[NEW]" / "NEW!" badge prefixes, and normalizing whitespace.
+ */
+export function sanitizeExtractedNoticeTitle(raw: string): string {
+  if (!raw) return '';
+  return decodeHtmlEntities(raw)
+    // Remove decorative arrows, double arrows (⇓ &#8659;), triangles, stars, bullets, zero-width chars
+    .replace(/[\u200B-\u200F\uFEFF\u00AD]/g, '')
+    .replace(/[\u2190-\u21FF\u25A0-\u25FF\u2600-\u26FF\u2700-\u27BF\u00AB\u00BB\u2022\u2023\u2043\u25CF\u25CB\u25AA\u25AB]/g, ' ')
+    // Remove leading/trailing badge noise like "NEW", "*NEW*", "[New]"
+    .replace(/^(?:\s*[\[(★*]*\s*(?:new!?|latest|hot|imp\.?|important\s*notice)\s*[\])★*]*\s*[:\-–—|]*\s*)+/i, '')
+    .replace(/(?:\s*[\[(★*]*\s*new!?\s*[\])★*]*\s*)+$/i, '')
+    // Normalize dashes/quotes and collapse whitespace
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s:;,\-–—|•·.]+|[\s:;,\-–—|•·]+$/g, '')
+    .trim();
+}
+
 export function stripHtmlToCleanText(html: string): string {
-  return html
+  const withoutTags = html
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
+    .replace(/<[^>]+>/g, ' ');
+  return decodeHtmlEntities(withoutTags)
+    .replace(/[\u200B-\u200F\uFEFF\u00AD]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -533,8 +631,8 @@ export function buildExtractedNoticeCandidate(params: {
   now?: Date;
 }): ExtractedNoticeCandidate {
   const { raw, fetchedText, pdfSha256, httpLastModified } = params;
-  const cleanTitle = raw.title.replace(/\s+/g, ' ').trim();
-  const cleanBody = fetchedText.replace(/\s+/g, ' ').trim();
+  const cleanTitle = sanitizeExtractedNoticeTitle(raw.title) || decodeHtmlEntities(raw.title).replace(/\s+/g, ' ').trim();
+  const cleanBody = decodeHtmlEntities(fetchedText).replace(/\s+/g, ' ').trim();
   const combinedForMeta = `${cleanTitle} ${raw.snippet || ''} ${cleanBody.slice(0, 2500)}`;
 
   const classification = classifyNoticeStageAndType(cleanTitle, cleanBody, {

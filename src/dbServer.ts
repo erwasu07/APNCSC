@@ -2310,6 +2310,28 @@ export interface AutoSyncItemLog {
   action: 'published' | 'updated' | 'draft' | 'duplicate_skipped';
 }
 
+export type AutoSyncErrorCategory =
+  | 'dns'
+  | 'tls'
+  | 'timeout'
+  | 'network'
+  | 'http_restricted'
+  | 'http_error'
+  | 'robots'
+  | 'empty_js_shell'
+  | 'parse_empty'
+  | 'allowlist';
+
+export type AutoSyncSourceStatus =
+  | 'extracted'
+  | 'reachable_no_notices'
+  | 'restricted'
+  | 'failing'
+  | 'pending'
+  // Legacy values preserved for backwards compatibility with older db.json records
+  | 'ok'
+  | 'robots_restricted';
+
 export interface AutoSyncFailedSourceLog {
   sourceId: string;
   sourceName: string;
@@ -2317,7 +2339,11 @@ export interface AutoSyncFailedSourceLog {
   attempts: number;
   statusCode?: number;
   error: string;
+  errorCategory?: AutoSyncErrorCategory;
+  underlyingCause?: string;
+  usedIpv4Fallback?: boolean;
   robotsBlocked?: boolean;
+  restricted?: boolean;
 }
 
 export interface AutoSyncSourceHealth {
@@ -2327,10 +2353,19 @@ export interface AutoSyncSourceHealth {
   group: 'core' | 'rrb_regional' | 'existing_portal';
   category: string;
   lastCheckedAt?: string;
+  /** Timestamp of the last scan where HTTP responded 200 OK (even if 0 notices extracted) */
+  lastReachableAt?: string;
+  /** Timestamp of the last scan where at least 1 real official notice was successfully extracted */
   lastSuccessAt?: string;
-  lastStatus: 'ok' | 'failing' | 'robots_restricted' | 'pending';
+  lastSuccessfulExtractionAt?: string;
+  lastStatus: AutoSyncSourceStatus;
+  lastHttpStatus?: number;
+  lastErrorCategory?: AutoSyncErrorCategory;
+  lastDiagnosticDetail?: string;
+  usedIpv4Fallback?: boolean;
   consecutiveFailures: number;
   lastError?: string;
+  rawLinksDiscoveredLastRun?: number;
   itemsFoundLastRun?: number;
 }
 
@@ -2341,6 +2376,7 @@ export interface AutoSyncBrokenLinkLog {
   url: string;
   statusCode?: number;
   error: string;
+  errorCategory?: AutoSyncErrorCategory;
 }
 
 export interface AutoSyncNotificationRecord {
@@ -2366,6 +2402,13 @@ export interface AutoSyncRunRecord {
   windowStartIso: string;
   windowEndIso: string;
   sourcesChecked: number;
+  /** Sources where >= 1 real official notice was extracted */
+  sourcesExtracted?: number;
+  /** Sources that returned HTTP 200 OK but yielded 0 valid notices (e.g. JS SPA shell or empty page) */
+  sourcesReachableNoNotices?: number;
+  /** Sources returning HTTP 401/403/451 or disallowed by robots.txt */
+  sourcesRestricted?: number;
+  /** Backwards-compatible count of sources that returned verified extracted notices */
   sourcesSucceeded: number;
   sourcesFailed: number;
   candidatesExtracted: number;
@@ -2378,8 +2421,11 @@ export interface AutoSyncRunRecord {
   draftItems: AutoSyncItemLog[];
   duplicateItems: AutoSyncItemLog[];
   failedSources: AutoSyncFailedSourceLog[];
+  restrictedSources?: AutoSyncFailedSourceLog[];
+  reachableEmptySources?: AutoSyncFailedSourceLog[];
   brokenLinks?: AutoSyncBrokenLinkLog[];
   backupPath?: string;
+  storageMode?: 'db.json';
   error?: string;
 }
 
