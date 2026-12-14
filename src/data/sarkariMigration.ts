@@ -86,7 +86,7 @@ export function resolvePostSection(item: SarkariItem): PostSection {
   if (item.category === 'ignou' || item.institution === 'IGNOU') {
     return 'education';
   }
-  if (['admissions', 'cluster_univ', 'exam_forms', 'nta'].includes(item.category)) {
+  if (['admissions', 'scholarships', 'cluster_univ', 'exam_forms', 'nta'].includes(item.category)) {
     return 'education';
   }
   if (['jkssb', 'army_jobs', 'ssc_jobs', 'rrb_jobs', 'banking_jobs', 'jobs'].includes(item.category)) {

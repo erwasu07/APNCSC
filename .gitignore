@@ -9,4 +9,8 @@ coverage/
 firebase-applet-config.json
 server.js
 server.js.map
-
+data/db.json
+data/.auto-sync.lock
+data/auto-backups/
+backups/
+*.tmp

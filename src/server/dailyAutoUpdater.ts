@@ -7,13 +7,17 @@ import {
   saveAutoSyncSourceHealth,
   commitAutoSyncPostAtomic,
   upsertReviewQueueItem,
+  createAutomaticDbBackup,
+  addAutoSyncNotification,
   type AutoSyncRunRecord,
   type AutoSyncItemLog,
   type AutoSyncFailedSourceLog,
+  type AutoSyncBrokenLinkLog,
   type AutoSyncSourceHealth,
+  type AutoSyncSettings,
   type ReviewQueueItem,
 } from '../dbServer';
-import type { SarkariItem } from '../data/sarkariMeta';
+import type { SarkariItem, PostStructuredType, TimelineStep, PostFaqItem } from '../data/sarkariMeta';
 import {
   getAllVerifiedPortalSources,
   buildAllowedOfficialHostsSet,
@@ -26,6 +30,7 @@ import {
   stripHtmlToCleanText,
   parseIndianDateString,
   ddMmYyyyToIstMidnightMs,
+  inferUpperBoundHistoricalDateMs,
   getTodayIstDdMmYyyy,
   type RawDiscoveredNotice,
   type ExtractedNoticeCandidate,
@@ -35,7 +40,11 @@ import {
   evaluateCandidateAgainstDatabase,
   type ExistingCorpusSnapshot,
 } from './dedupEngine';
-import { sanitizeAlertLogText } from './whatsappAlerts';
+import {
+  sanitizeAlertLogText,
+  dispatchOwnerWhatsAppAlert,
+  STAFF_REVIEW_URL,
+} from './whatsappAlerts';
 
 const USER_AGENT = 'CSCDost-OfficialUpdater/2.0 (+https://www.cscdost.com/contact)';
 const MAX_HTML_BYTES = 1_500_000; // 1.5 MB cap
@@ -55,8 +64,15 @@ export function isAutoSyncRunning(): boolean {
   return activeRunPromise !== null;
 }
 
+function getInitialCutoffMs(settings: AutoSyncSettings): number {
+  const cutoffDateStr = settings.initialCutoffDateIst || '2026-12-11';
+  const [y, m, d] = cutoffDateStr.split('-').map((n) => parseInt(n, 10));
+  // 00:00:00 IST on cutoffDateStr
+  return Date.UTC(y || 2026, (m || 12) - 1, d || 11, 0, 0, 0) - 5.5 * 3600 * 1000;
+}
+
 /**
- * Computes the effective IST scan window start according to Rule 1:
+ * Computes the effective global IST scan window start according to Rule 1:
  * - Website is updated through 10 December 2026 -> initial cutoff = 11 December 2026 00:00:00 IST.
  * - After the first successful scan -> max(initialCutoff, lastSuccessfulScanAt - 48h overlap).
  */
@@ -67,10 +83,7 @@ export function computeScanWindowStartIso(now: Date = new Date()): {
 } {
   const settings = getAutoSyncSettings();
   const state = getAutoSyncState();
-  const cutoffDateStr = settings.initialCutoffDateIst || '2026-12-11';
-  const [y, m, d] = cutoffDateStr.split('-').map((n) => parseInt(n, 10));
-  // 00:00:00 IST on cutoffDateStr
-  const initialCutoffMs = Date.UTC(y || 2026, (m || 12) - 1, d || 11, 0, 0, 0) - 5.5 * 3600 * 1000;
+  const initialCutoffMs = getInitialCutoffMs(settings);
 
   let windowStartMs = initialCutoffMs;
   if (state.lastSuccessfulScanAt) {
@@ -85,6 +98,34 @@ export function computeScanWindowStartIso(now: Date = new Date()): {
     windowStartMs,
     windowStartIso: new Date(windowStartMs).toISOString(),
     windowEndIso: now.toISOString(),
+  };
+}
+
+/**
+ * Computes an independent scan window cursor PER PORTAL so a failing portal
+ * preserves its own lastSuccessfulScanAt (or initial 11 Dec 2026 cutoff if never succeeded)
+ * and catches up ALL missed notifications once it recovers.
+ */
+export function computePortalWindowStartMs(
+  sourceId: string,
+  settings: AutoSyncSettings,
+  sourceHealth: Record<string, AutoSyncSourceHealth>
+): { windowStartMs: number; windowStartIso: string } {
+  const initialCutoffMs = getInitialCutoffMs(settings);
+  const portalHealth = sourceHealth[sourceId];
+  let windowStartMs = initialCutoffMs;
+
+  if (portalHealth?.lastSuccessAt) {
+    const portalLastOkMs = Date.parse(portalHealth.lastSuccessAt);
+    if (!Number.isNaN(portalLastOkMs)) {
+      const overlapMs = (settings.overlapHours || 48) * 3600 * 1000;
+      windowStartMs = Math.max(initialCutoffMs, portalLastOkMs - overlapMs);
+    }
+  }
+
+  return {
+    windowStartMs,
+    windowStartIso: new Date(windowStartMs).toISOString(),
   };
 }
 
@@ -328,10 +369,14 @@ async function safeFetchOfficialResource(params: {
 }
 
 const RELEVANT_NOTICE_REGEX =
-  /\b(advt|advertisement|recruitment|vacanc|notification|notice|corrigendum|addendum|extension|extended|admit\s*card|hall\s*ticket|call\s*letter|result|selection\s*list|merit\s*list|shortlist|answer\s*key|objection|syllabus|date\s*sheet|datesheet|exam(?:ination)?\s*(?:form|schedule|calendar)|admission|counselling|scholarship|document\s*verification|dv\s*schedule|cen\s*\d|provisional|final\s*list|cut[\s-]?off|re-?evaluation|backlog)\b/i;
+  /\b(advt|advertisement|recruitment|vacanc|notification|notice|corrigendum|addendum|(?:date|deadline|last\s*date)\s*extension|extended\s*(?:till|up\s*to|date)|admit\s*card|hall\s*ticket|call\s*letter|result|selection\s*list|merit\s*list|shortlist|answer\s*key|objection|syllabus|date\s*sheet|datesheet|exam(?:ination)?\s*(?:form|schedule|calendar)|admission|counselling|scholarship|document\s*verification|dv\s*schedule|cen\s*\d|provisional|final\s*list|cut[\s-]?off|re-?evaluation|backlog)\b/i;
 
 const NOISE_ANCHOR_REGEX =
-  /^(home|about\s*us|contact\s*us|login|sign\s*in|register|sitemap|privacy\s*policy|terms|copyright|feedback|rti|help|faq|gallery|tenders?|archive|skip\s*to|screen\s*reader|hindi|english|urdu|read\s*more|view\s*all|click\s*here|more|download|\d+)$/i;
+  /^(home|about\s*us|contact\s*us|login|sign\s*in|register|sitemap|privacy\s*policy|terms|copyright|feedback|rti|help|faq|gallery|tenders?|archive|skip\s*to|screen\s*reader|hindi|english|urdu|read\s*more|view\s*all|click\s*here|more|download|examination\s*schedule|national\s*scholarship\s*portal|\d+)$/i;
+
+// Static administrative / directory / evergreen utility pages & PDFs that are never live notices
+const BOILERPLATE_LINK_REGEX =
+  /\b(chairman'?s?\s*message|dy\.?\s*rd'?s?\s*desk|regional\s*director'?s?\s*desk|telephone\s*directory|contact\s*directory|study\s*material\s*catalogue|grievance\s*redressal|abc\s*registration\s*guidelines|how\s*to\s*fill\s*(?:the\s*)?(?:online\s*)?registration\s*form|common\s*prospectus|archive\s*notice|archived\s*notices?|pay\s*online\s*fee|directorates?\s*of\s*admission|user\s*manual|citizen\s*charter|right\s*to\s*information|annual\s*report|list\s*of\s*study\s*centres?|regional\s*centres?\s*list|tender\s*notice|e-?nit\b|quotation|niq\b|frequently\s*asked\s*questions|helpdesk\s*contact|vision\s*&?\s*mission|org(?:anization|anisation)\s*chart|photo\s*gallery|vigilance\s*awareness|school\s*of\s+[a-z\s]+studies)\b/i;
 
 /**
  * Extracts official notification anchors & dates from HTML noticeboards / RSS feeds.
@@ -387,17 +432,27 @@ export function extractLinksFromPortalHtml(
     const anchorText = stripHtmlToCleanText(match[2]);
     if (!anchorText || anchorText.length < 14 || anchorText.length > 260) continue;
     if (NOISE_ANCHOR_REGEX.test(anchorText)) continue;
+    if (BOILERPLATE_LINK_REGEX.test(anchorText) || BOILERPLATE_LINK_REGEX.test(rawHref)) continue;
 
     let absUrl: string;
+    let parsedUrl: URL;
     try {
-      absUrl = new URL(rawHref, baseUrl).toString();
+      parsedUrl = new URL(rawHref, baseUrl);
+      absUrl = parsedUrl.toString();
     } catch {
       continue;
     }
     if (!/^https?:\/\//i.test(absUrl) || seenUrls.has(absUrl)) continue;
+    // A bare portal root ("/") with no query parameters is a website homepage link, not an official notification
+    if ((parsedUrl.pathname === '/' || parsedUrl.pathname === '') && !parsedUrl.search) continue;
 
     const isPdfUrl = /\.pdf(?:$|\?)|\/pdf\/|\/viewfile\/|\/foldermanager\/notification\/|\/attachment\//i.test(absUrl);
     if (!isPdfUrl && !RELEVANT_NOTICE_REGEX.test(anchorText)) continue;
+    // Require non-PDF anchors to look like real notices (at least 4 words OR contain a date/year/advt no.)
+    const wordCount = anchorText.split(/\s+/).filter(Boolean).length;
+    if (!isPdfUrl && wordCount < 4 && !/\b(?:202\d|advt|cen|no\.?\s*\d|\d{2}[/-]\d{2})\b/i.test(anchorText)) {
+      continue;
+    }
 
     // Look in a small 220-char window before/after the anchor for a date column (e.g. table row date)
     const startIdx = Math.max(0, match.index - 180);
@@ -467,9 +522,10 @@ function extractNoticesFromSscApiJson(jsonText: string, source: OfficialPortalSo
 }
 
 /**
- * Builds a complete, SEO-compliant SarkariItem matching CSCDost's exact schema.
+ * Builds a complete, SEO-compliant SarkariItem matching CSCDost's exact professional article format.
+ * Every field is grounded strictly in verified extracted official notice details (zero fabricated dates/posts).
  */
-function buildSarkariItemFromCandidate(params: {
+export function buildSarkariItemFromCandidate(params: {
   slug: string;
   candidate: ExtractedNoticeCandidate;
   publicationStatus: 'published' | 'draft';
@@ -480,14 +536,45 @@ function buildSarkariItemFromCandidate(params: {
   const todayIst = getTodayIstDdMmYyyy(now);
   const postDate = candidate.postDate || todayIst;
 
-  const postType: SarkariItem['postType'] =
-    candidate.stage === 'result'
-      ? 'Result'
+  const isScholarship = candidate.category === 'scholarships';
+  const postType: SarkariItem['postType'] = isScholarship
+    ? 'Scholarship'
+    : candidate.stage === 'admit_card'
+    ? 'Admit Card'
+    : candidate.stage === 'result'
+    ? 'Result'
+    : candidate.stage === 'answer_key'
+    ? 'Answer Key'
+    : candidate.stage === 'admission'
+    ? 'Admission'
+    : candidate.stage === 'scheme'
+    ? 'Scheme'
+    : 'Job';
+
+  const section: SarkariItem['section'] =
+    candidate.category === 'admissions' ||
+    candidate.category === 'scholarships' ||
+    candidate.category === 'exam_forms' ||
+    candidate.category === 'cluster_univ' ||
+    candidate.category === 'ignou' ||
+    candidate.category === 'nta'
+      ? 'education'
+      : 'jobs';
+
+  const structuredType: PostStructuredType =
+    candidate.stage === 'admit_card'
+      ? 'admit_card'
+      : candidate.stage === 'result'
+      ? 'result'
+      : candidate.stage === 'answer_key'
+      ? 'answer_key'
+      : candidate.stage === 'document_verification'
+      ? 'dv'
+      : candidate.stage === 'date_sheet' || candidate.stage === 'examination'
+      ? 'exam'
       : candidate.stage === 'admission'
-      ? 'Admission'
-      : candidate.stage === 'scheme'
-      ? 'Scheme'
-      : 'Job';
+      ? 'admission'
+      : 'application';
 
   const status: SarkariItem['status'] =
     candidate.stage === 'result' ? 'Result' : 'Open';
@@ -502,22 +589,111 @@ function buildSarkariItemFromCandidate(params: {
     sourceHistory.push(`Separate examination stage linked to existing recruitment post: /post/${relatedParentPostId}`);
   }
 
-  const seoTitle = `${candidate.title.slice(0, 56)} | CSC DOST`;
+  const cleanTitleForSeo = candidate.title.replace(/\s+/g, ' ').trim();
+  const seoTitle =
+    cleanTitleForSeo.length <= 54
+      ? `${cleanTitleForSeo} | CSC DOST`
+      : `${cleanTitleForSeo.slice(0, 51).trim()}... | CSC DOST`;
   const seoDescription = candidate.shortInfo.slice(0, 158);
-  const seoKeywords = [
-    candidate.org,
-    candidate.title,
-    candidate.advertisementNo || '',
-    candidate.examYear || '',
-    `${candidate.org} ${candidate.stage.replace('_', ' ')}`,
-    'CSC DOST',
-  ].filter(Boolean);
+  const seoKeywords = Array.from(
+    new Set(
+      [
+        candidate.org,
+        cleanTitleForSeo,
+        candidate.advertisementNo || '',
+        candidate.examYear || '',
+        `${candidate.org} ${postType}`,
+        candidate.jkDomicile ? 'Jammu and Kashmir' : '',
+        'Official Notification',
+        'CSC DOST',
+      ].filter(Boolean)
+    )
+  );
+
+  // Build grounded timeline steps exclusively from real extracted dates
+  const timelineSteps: TimelineStep[] = [
+    { label: 'Official Notice Issued', date: postDate, status: 'done' },
+  ];
+  if (candidate.startDate) {
+    timelineSteps.push({ label: 'Application / Portal Opens', date: candidate.startDate, status: 'done' });
+  }
+  if (candidate.lastDate) {
+    timelineSteps.push({ label: 'Last Date / Closing Deadline', date: candidate.lastDate, status: 'active' });
+  }
+  if (candidate.feeDeadline) {
+    timelineSteps.push({ label: 'Fee Payment Deadline', date: candidate.feeDeadline, status: 'upcoming' });
+  }
+  if (candidate.eventDate) {
+    const evtLabel =
+      candidate.stage === 'admit_card' || candidate.stage === 'date_sheet'
+        ? 'Examination / Schedule Date'
+        : candidate.stage === 'document_verification'
+        ? 'Document Verification Date'
+        : 'Scheduled Event Date';
+    timelineSteps.push({ label: evtLabel, date: candidate.eventDate, status: 'upcoming' });
+  }
+
+  // Stage-appropriate official document checklist
+  const documentsRequired: string[] =
+    candidate.stage === 'admit_card'
+      ? [
+          'Registration / Roll Number and Date of Birth',
+          'Printed Official Admit Card / Hall Ticket',
+          'Valid Original Photo ID Proof (Aadhaar / Voter ID / Driving Licence)',
+        ]
+      : candidate.stage === 'result' || candidate.stage === 'answer_key'
+      ? [
+          'Application / Roll Number for checking official list or response sheet',
+          'Copy of Official Notification / Result PDF for future reference',
+        ]
+      : [
+          'Valid Photo Identity Proof (Aadhaar Card / Voter ID / Passport)',
+          'Relevant Educational Qualification Marksheets & Certificates',
+          'Recent Passport-Size Photograph and Scanned Signature',
+          ...(candidate.jkDomicile ? ['Jammu & Kashmir Domicile / Category Certificate (if applicable)'] : ['Category / Reservation Certificate (if applicable)']),
+        ];
+
+  const isPdfLink = /\.pdf(?:$|\?)|\/pdf\/|\/viewfile\/|\/attachment\//i.test(
+    candidate.officialNotificationUrl
+  );
+  const notificationPdfUrl =
+    candidate.pdfSha256 || isPdfLink ? candidate.officialNotificationUrl : undefined;
+
+  // Grounded FAQs built strictly from verified extracted fields
+  const faq: PostFaqItem[] = [
+    {
+      question: `Which authority issued ${cleanTitleForSeo}?`,
+      answer: `This official ${postType.toLowerCase()} notification was published by ${candidate.org}${candidate.advertisementNo ? ` (${candidate.advertisementNo})` : ''} on ${postDate}.`,
+    },
+    ...(candidate.lastDate
+      ? [
+          {
+            question: `What is the last date mentioned in the official notice?`,
+            answer: `As per the verified official notice, the closing deadline is ${candidate.lastDate}. Always confirm final timings on the official portal before submitting.`,
+          },
+        ]
+      : []),
+    ...(candidate.eligibility
+      ? [
+          {
+            question: `What is the eligibility criteria for ${candidate.org} ${postType}?`,
+            answer: candidate.eligibility,
+          },
+        ]
+      : []),
+    {
+      question: `Where can I check the official notification PDF or portal link?`,
+      answer: `Use the verified official source link (${candidate.officialNotificationUrl}) provided in the Important Links section on this page.`,
+    },
+  ];
 
   const item: SarkariItem & { pdfSha256?: string; autoSyncedAt?: string; autoSyncSourceId?: string } = {
     id: slug,
     slug,
     title: candidate.title,
     category: candidate.category,
+    section,
+    type: structuredType,
     org: candidate.org,
     institution: candidate.org,
     department: candidate.org,
@@ -529,6 +705,7 @@ function buildSarkariItemFromCandidate(params: {
     isNew: true,
     jkDomicile: candidate.jkDomicile,
     postDate,
+    postedAt: postDate,
     updatedAt: todayIst,
     startDate: candidate.startDate,
     applyStart: candidate.startDate,
@@ -546,12 +723,17 @@ function buildSarkariItemFromCandidate(params: {
     qualification: candidate.eligibility,
     fees: candidate.fees,
     howToApply: candidate.howToApply,
+    documentsRequired,
+    documents: documentsRequired,
+    timelineSteps,
+    faq,
     shortInfo: candidate.shortInfo,
     summary: candidate.summary,
     officialLink: candidate.officialLink,
+    officialUrl: candidate.officialLink,
     officialNotificationUrl: candidate.officialNotificationUrl,
     officialApplicationUrl: candidate.officialApplicationUrl || candidate.officialLink,
-    notificationPdfUrl: candidate.pdfSha256 ? candidate.officialNotificationUrl : undefined,
+    notificationPdfUrl,
     sourceExcerpt: candidate.sourceExcerpt,
     seoTitle,
     seoDescription,
@@ -701,6 +883,7 @@ async function executeDailyContentAutoSyncInternal(
   const sourceHealth = getAutoSyncSourceHealth();
 
   const failedSources: AutoSyncFailedSourceLog[] = [];
+  const brokenLinks: AutoSyncBrokenLinkLog[] = [];
   const extractedCandidates: ExtractedNoticeCandidate[] = [];
   let sourcesSucceeded = 0;
 
@@ -715,6 +898,13 @@ async function executeDailyContentAutoSyncInternal(
     const worker = async () => {
       while (cursor < targetSources.length) {
         const src = targetSources[cursor++];
+        // Each portal maintains its OWN lastSuccessAt scan cursor so failed portals never miss notices on recovery
+        const { windowStartMs: portalWindowStartMs } = computePortalWindowStartMs(
+          src.id,
+          settings,
+          sourceHealth
+        );
+
         const urlsToTry =
           src.parserType === 'ssc_api'
             ? [...(src.fallbackUrls || []), src.url]
@@ -783,6 +973,7 @@ async function executeDailyContentAutoSyncInternal(
             error: 'Portal unreachable',
           };
           failedSources.push(failRecord);
+          // Preserve prevHealth.lastSuccessAt untouched so this portal resumes from its own last successful scan
           sourceHealth[src.id] = {
             ...prevHealth,
             lastCheckedAt: now.toISOString(),
@@ -801,10 +992,15 @@ async function executeDailyContentAutoSyncInternal(
         let keptFromSource = 0;
 
         for (const raw of selectedRaw) {
-          // Quick date pre-filter if the portal listing already shows an old date strictly before cutoff
-          const hintDate = parseIndianDateString(raw.publishedDateHint) || parseIndianDateString(raw.title) || parseIndianDateString(raw.noticeUrl);
-          const hintMs = ddMmYyyyToIstMidnightMs(hintDate);
-          if (hintMs !== undefined && hintMs < windowStartMs) {
+          // Quick date pre-filter (exact Indian date OR historical month/year upper bound like "June 2025")
+          const hintDate =
+            parseIndianDateString(raw.publishedDateHint) ||
+            parseIndianDateString(raw.title) ||
+            parseIndianDateString(raw.noticeUrl);
+          const hintMs =
+            ddMmYyyyToIstMidnightMs(hintDate) ??
+            inferUpperBoundHistoricalDateMs(`${raw.publishedDateHint || ''} ${raw.title} ${raw.noticeUrl}`);
+          if (hintMs !== undefined && hintMs < portalWindowStartMs) {
             continue;
           }
 
@@ -836,6 +1032,15 @@ async function executeDailyContentAutoSyncInternal(
               } else if (detailRes.text) {
                 fetchedText = stripHtmlToCleanText(detailRes.text).slice(0, 25_000);
               }
+            } else if (!detailRes.robotsBlocked) {
+              brokenLinks.push({
+                sourceId: src.id,
+                sourceName: src.name,
+                title: raw.title,
+                url: raw.noticeUrl,
+                statusCode: detailRes.status,
+                error: detailRes.error || 'Official link unreachable',
+              });
             }
           }
 
@@ -847,8 +1052,11 @@ async function executeDailyContentAutoSyncInternal(
             now,
           });
 
-          // Enforce Rule 1 cutoff window strictly once real notice date is known
-          if (candidate.publishedDateMs !== undefined && candidate.publishedDateMs < windowStartMs) {
+          // Enforce Rule 1 + per-portal cutoff strictly once real notice date or historical year is known
+          const effectiveDateMs =
+            candidate.publishedDateMs ??
+            inferUpperBoundHistoricalDateMs(`${candidate.title} ${fetchedText.slice(0, 400)}`);
+          if (effectiveDateMs !== undefined && effectiveDateMs < portalWindowStartMs) {
             continue;
           }
 
@@ -856,10 +1064,11 @@ async function executeDailyContentAutoSyncInternal(
           keptFromSource++;
         }
 
+        // Advance this portal's independent cursor ONLY on real (non-dry-run) scans!
         sourceHealth[src.id] = {
           ...prevHealth,
           lastCheckedAt: now.toISOString(),
-          lastSuccessAt: now.toISOString(),
+          lastSuccessAt: dryRun ? prevHealth.lastSuccessAt : now.toISOString(),
           lastStatus: 'ok',
           consecutiveFailures: 0,
           lastError: undefined,
@@ -881,6 +1090,13 @@ async function executeDailyContentAutoSyncInternal(
   // (e.g., 21 Regional RRBs posting the same CEN notice simultaneously) are deduplicated immediately!
   const corpus: ExistingCorpusSnapshot = loadFullExistingCorpus();
   let committedMutationsThisRun = 0;
+  let backupCreatedPath: string | null = null;
+
+  const ensurePreMutationBackup = () => {
+    if (!dryRun && !backupCreatedPath) {
+      backupCreatedPath = createAutomaticDbBackup('pre-autosync');
+    }
+  };
 
   for (const candidate of extractedCandidates) {
     if (committedMutationsThisRun >= (settings.maxPostsPerRun || 40)) {
@@ -934,6 +1150,7 @@ async function executeDailyContentAutoSyncInternal(
       }
 
       if (!dryRun && settings.autoPublishEnabled && candidate.confidence >= settings.minAutoPublishConfidence) {
+        ensurePreMutationBackup();
         await commitAutoSyncPostAtomic({
           mode: 'update',
           post: merged,
@@ -948,6 +1165,7 @@ async function executeDailyContentAutoSyncInternal(
         if (candidate.pdfSha256) corpus.uniqueIndex.pdfHashes[candidate.pdfSha256] = merged.id;
         committedMutationsThisRun++;
       } else if (!dryRun) {
+        ensurePreMutationBackup();
         // Queue update proposal for manual review when uncertain or auto-publish paused
         const prop: ReviewQueueItem = {
           id: `upd_${merged.id}_${Date.now().toString(36)}`,
@@ -1024,6 +1242,7 @@ async function executeDailyContentAutoSyncInternal(
     });
 
     if (!dryRun) {
+      ensurePreMutationBackup();
       const commitRes = await commitAutoSyncPostAtomic({
         mode: 'insert',
         post: newPost,
@@ -1139,9 +1358,11 @@ async function executeDailyContentAutoSyncInternal(
     draftItems: draftItems.slice(0, 50),
     duplicateItems: duplicateItems.slice(0, 50),
     failedSources: failedSources.slice(0, 50),
+    brokenLinks: brokenLinks.slice(0, 50),
+    backupPath: backupCreatedPath || undefined,
   };
 
-  if (!Array.isArray(options.injectedCandidates)) {
+  if (!Array.isArray(options.injectedCandidates) && !dryRun) {
     saveAutoSyncSourceHealth(sourceHealth);
   }
 
@@ -1160,6 +1381,77 @@ async function executeDailyContentAutoSyncInternal(
     totalDuplicatesSkipped: prevState.totalDuplicatesSkipped + duplicateItems.length,
     totalDraftsQueued: prevState.totalDraftsQueued + (dryRun ? 0 : draftItems.length),
   });
+
+  // Requirement 9: Persistent Admin Dashboard notifications + optional owner WhatsApp alert
+  // (Skipped on dry runs so dry runs never spam alerts or pollute unread inbox)
+  if (!dryRun) {
+    const isScheduledTrigger = options.trigger === 'scheduled_ist' || options.trigger === 'external_cron';
+
+    if (status === 'failed' || failedSources.length > 0) {
+      addAutoSyncNotification({
+        severity: status === 'failed' ? 'error' : 'warning',
+        type: 'scan_failed',
+        title:
+          status === 'failed'
+            ? `Auto-Sync Scan Failed (${failedSources.length}/${targetSources.length} portals unreachable)`
+            : `${failedSources.length} Official Portal(s) Unreachable During Scan`,
+        message:
+          status === 'failed'
+            ? 'All checked official portals failed to respond. Each portal preserved its own last successful scan timestamp for automatic catch-up.'
+            : `${sourcesSucceeded}/${targetSources.length} portals succeeded. Failed portals kept their previous scan timestamp so no notices will be missed.`,
+        runId,
+        details: failedSources.slice(0, 8).map((f) => `${f.sourceName}: ${f.error}`),
+      });
+
+      if (isScheduledTrigger && status === 'failed') {
+        dispatchOwnerWhatsAppAlert({
+          type: 'failure',
+          cooldownKey: `autosync_fail_${completedAt.slice(0, 10)}`,
+          message: `CSC DOST Auto-Sync failed: ${failedSources.length}/${targetSources.length} portals unreachable. Check Admin Dashboard: ${STAFF_REVIEW_URL}`,
+          now,
+        }).catch(() => {});
+      }
+    }
+
+    const totalNewOrUpdated = publishedItems.length + updatedItems.length + draftItems.length;
+    if (totalNewOrUpdated > 0) {
+      addAutoSyncNotification({
+        severity: 'info',
+        type: 'new_posts',
+        title: `Auto-Sync Found ${totalNewOrUpdated} New Official Update${totalNewOrUpdated === 1 ? '' : 's'}`,
+        message: `Published: ${publishedItems.length} • Updated: ${updatedItems.length} • Drafts queued: ${draftItems.length} • Duplicates skipped: ${duplicateItems.length}.`,
+        runId,
+        details: [...publishedItems, ...updatedItems, ...draftItems]
+          .slice(0, 8)
+          .map((item) => `[${item.category}] ${item.title}`),
+      });
+
+      if (isScheduledTrigger) {
+        dispatchOwnerWhatsAppAlert({
+          type: 'summary',
+          message: `CSC DOST Auto-Sync: ${publishedItems.length} published, ${updatedItems.length} updated, ${draftItems.length} drafts, ${failedSources.length} sources failing. Review: ${STAFF_REVIEW_URL}`,
+          summaryCounts: {
+            newDrafts: draftItems.length + publishedItems.length,
+            updateProposals: updatedItems.length,
+            carefulReview: draftItems.length,
+            sourcesFailing: failedSources.length,
+          },
+          now,
+        }).catch(() => {});
+      }
+    }
+
+    if (brokenLinks.length > 0) {
+      addAutoSyncNotification({
+        severity: 'warning',
+        type: 'broken_links',
+        title: `${brokenLinks.length} Broken Official Notice / PDF Link${brokenLinks.length === 1 ? '' : 's'} Detected`,
+        message: 'Some official portal notice or PDF URLs returned HTTP errors or timed out during extraction.',
+        runId,
+        details: brokenLinks.slice(0, 8).map((b) => `${b.sourceName}: ${b.url} (${b.error})`),
+      });
+    }
+  }
 
   return runRecord;
 }
@@ -1211,8 +1503,31 @@ export function getNextScheduledIstSlotInfo(now: Date = new Date()): {
 }
 
 /**
+ * Evaluates whether the current IST timestamp falls inside an unexecuted scheduled slot
+ * (08:00, 14:00, or 20:00 IST, with a 30-minute restart catch-up window).
+ */
+export function evaluateScheduledIstSlot(
+  now: Date = new Date(),
+  scheduledHours: number[] = [8, 14, 20],
+  lastScheduledSlotKey = ''
+): { shouldRun: boolean; slotKey: string; istHour: number; istMinute: number } {
+  const ist = new Date(now.getTime() + 19_800_000);
+  const dateKey = ist.toISOString().slice(0, 10);
+  const istHour = ist.getUTCHours();
+  const istMinute = ist.getUTCMinutes();
+  const slotKey = `${dateKey}-${String(istHour).padStart(2, '0')}-IST`;
+
+  // 30-minute catch-up window guarantees a Hostinger server restart near 8 AM / 2 PM / 8 PM IST never drops a run
+  const inCatchUpWindow = scheduledHours.includes(istHour) && istMinute < 30;
+  const shouldRun = inCatchUpWindow && lastScheduledSlotKey !== slotKey;
+
+  return { shouldRun, slotKey, istHour, istMinute };
+}
+
+/**
  * Starts the in-process IST scheduler running at 8:00 AM, 2:00 PM (14:00), and 8:00 PM (20:00) IST.
- * Works seamlessly alongside external Hostinger Cron / Google Cloud Scheduler via slot deduplication.
+ * Runs independently of website visitors (checks 15s after server boot + every 60s),
+ * and works seamlessly alongside external Hostinger Cron / Google Cloud Scheduler via slot deduplication.
  */
 export function startDailyContentAutoScheduler(): void {
   if (istSchedulerStarted) return;
@@ -1222,27 +1537,26 @@ export function startDailyContentAutoScheduler(): void {
     if (isAutoSyncRunning()) return;
     try {
       const now = new Date();
-      const ist = new Date(now.getTime() + 19_800_000);
-      const dateKey = ist.toISOString().slice(0, 10);
-      const hour = ist.getUTCHours();
-      const minute = ist.getUTCMinutes();
       const settings = getAutoSyncSettings();
+      const state = getAutoSyncState();
       const scheduledHours = settings.scheduleHoursIst || [8, 14, 20];
+      const evaluation = evaluateScheduledIstSlot(now, scheduledHours, state.lastScheduledSlotKey || '');
 
-      // Fire within the first 10 minutes of 08:00, 14:00, or 20:00 IST if slot has not yet run
-      if (scheduledHours.includes(hour) && minute < 10) {
-        const slotKey = `${dateKey}-${String(hour).padStart(2, '0')}-IST`;
-        const state = getAutoSyncState();
-        if (state.lastScheduledSlotKey !== slotKey) {
-          saveAutoSyncState({ ...state, lastScheduledSlotKey: slotKey });
-          console.log(`[AutoSync] Triggering scheduled IST scan for slot ${slotKey}`);
-          await runDailyContentAutoSync({ trigger: 'scheduled_ist', dryRun: false, now });
-        }
+      if (evaluation.shouldRun) {
+        saveAutoSyncState({ ...state, lastScheduledSlotKey: evaluation.slotKey });
+        console.log(`[AutoSync] Triggering scheduled IST scan for slot ${evaluation.slotKey}`);
+        await runDailyContentAutoSync({ trigger: 'scheduled_ist', dryRun: false, now });
       }
     } catch (err: any) {
       console.warn('[AutoSync] Scheduled IST tick warning:', sanitizeAlertLogText(err?.message || 'error'));
     }
   };
+
+  // Boot-time catch-up check 15 seconds after server starts (does NOT wait for any visitor HTTP request)
+  const bootTimer = setTimeout(tick, 15_000);
+  if (typeof bootTimer.unref === 'function') {
+    bootTimer.unref();
+  }
 
   const timer = setInterval(tick, 60_000);
   if (typeof timer.unref === 'function') {

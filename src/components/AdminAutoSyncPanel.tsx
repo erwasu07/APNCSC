@@ -17,6 +17,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   Upload,
+  Bell,
+  Link2Off,
 } from 'lucide-react';
 
 function getStaffAuthHeaders(includeJson = false): Record<string, string> {
@@ -56,7 +58,7 @@ function formatIst(iso?: string): string {
   );
 }
 
-type DetailTab = 'published' | 'updated' | 'drafts' | 'duplicates' | 'failed' | 'sources' | 'history';
+type DetailTab = 'published' | 'updated' | 'drafts' | 'duplicates' | 'failed' | 'broken' | 'sources' | 'history';
 
 export default function AdminAutoSyncPanel() {
   const [statusData, setStatusData] = useState<any>(null);
@@ -176,10 +178,26 @@ export default function AdminAutoSyncPanel() {
     }
   };
 
+  const markAlertsRead = async () => {
+    try {
+      const res = await fetch('/api/staff/auto-sync/notifications/read', {
+        method: 'POST',
+        headers: getStaffAuthHeaders(true),
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        await loadStatus();
+      }
+    } catch {}
+  };
+
   const latestRun = statusData?.runs?.[0] || null;
   const settings = statusData?.settings;
   const state = statusData?.state;
   const sources: any[] = statusData?.sources || [];
+  const notifications: any[] = statusData?.notifications || [];
+  const unreadNotifications = notifications.filter((n) => !n.read);
+  const brokenLinks: any[] = latestRun?.brokenLinks || [];
   const summary = statusData?.sourcesSummary || { total: 0, core: 0, rrbRegional: 0, existingPortals: 0, failing: 0 };
 
   const failedSourceIds = sources
@@ -212,6 +230,44 @@ export default function AdminAutoSyncPanel() {
           >
             Dismiss
           </button>
+        </div>
+      )}
+
+      {unreadNotifications.length > 0 && (
+        <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-bold text-amber-950">
+              <Bell className="w-4 h-4 text-amber-700" />
+              <span>Admin Auto-Sync Alerts ({unreadNotifications.length} unread)</span>
+            </div>
+            <button
+              type="button"
+              onClick={markAlertsRead}
+              className="text-[11px] font-bold text-amber-900 underline cursor-pointer"
+            >
+              Mark All Read
+            </button>
+          </div>
+          <div className="space-y-1.5 max-h-40 overflow-y-auto">
+            {unreadNotifications.slice(0, 6).map((n: any) => (
+              <div
+                key={n.id}
+                className={`p-2.5 rounded-xl border text-xs ${
+                  n.severity === 'error'
+                    ? 'bg-rose-50 border-rose-200 text-rose-950'
+                    : n.severity === 'warning'
+                    ? 'bg-white border-amber-200 text-amber-950'
+                    : 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold">{n.title}</span>
+                  <span className="text-[10px] font-mono opacity-75 shrink-0">{formatIst(n.createdAt)}</span>
+                </div>
+                <p className="text-[11px] opacity-90 mt-0.5">{n.message}</p>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
@@ -398,6 +454,7 @@ export default function AdminAutoSyncPanel() {
             { id: 'drafts', label: `Drafts (${latestRun?.draftsCount ?? 0})` },
             { id: 'duplicates', label: `Duplicates Skipped (${latestRun?.duplicatesSkippedCount ?? 0})` },
             { id: 'failed', label: `Failed Sources (${latestRun?.sourcesFailed ?? 0})` },
+            { id: 'broken', label: `Broken Links (${brokenLinks.length})` },
             { id: 'sources', label: `All Portals (${summary.total})` },
             { id: 'history', label: `Run History (${statusData?.runs?.length ?? 0})` },
           ].map((tab) => (
@@ -485,6 +542,34 @@ export default function AdminAutoSyncPanel() {
             </div>
           )}
 
+          {activeTab === 'broken' && (
+            <div className="space-y-2">
+              {brokenLinks.length === 0 ? (
+                <p className="text-xs text-slate-400 py-4 text-center">
+                  No broken official notice or PDF links detected in the latest scan.
+                </p>
+              ) : (
+                brokenLinks.map((b: any, idx: number) => (
+                  <div
+                    key={`${b.sourceId}-${idx}`}
+                    className="p-3 rounded-xl border border-amber-200 bg-amber-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-amber-950 flex items-center gap-1.5">
+                        <Link2Off className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                        <span className="truncate">{b.title}</span>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-600 truncate">{b.url}</div>
+                      <div className="text-[11px] text-amber-800 mt-0.5">
+                        {b.sourceName} &bull; {b.error}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
           {activeTab === 'sources' && (
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -521,6 +606,9 @@ export default function AdminAutoSyncPanel() {
                         </span>
                       </div>
                       <div className="text-[11px] font-mono text-slate-500 truncate">{src.url}</div>
+                      <div className="text-[10px] text-slate-500">
+                        Last OK scan: <span className="font-mono">{formatIst(src.lastSuccessAt)}</span>
+                      </div>
                       {src.lastError && (
                         <div className="text-[10.5px] text-rose-600 truncate">{src.lastError}</div>
                       )}

@@ -142,6 +142,40 @@ export function parseIndianDateString(input?: string): string | undefined {
 }
 
 /**
+ * Infers an upper-bound IST timestamp when a notice only mentions Month+Year (e.g. "June 2025")
+ * or a strictly historical year (2020–2025) so pre-cutoff archival links never bypass the 11 Dec 2026 cutoff.
+ */
+export function inferUpperBoundHistoricalDateMs(text: string): number | undefined {
+  if (!text) return undefined;
+  const clean = text.replace(/\s+/g, ' ');
+
+  // Month + Year (e.g. "June 2025", "November 2026", "Dec 2024")
+  const monYear = clean.match(
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s,._-]*(202[0-9])\b/i
+  );
+  if (monYear) {
+    const mon = MONTHS_MAP[monYear[1].toLowerCase()];
+    const year = parseInt(monYear[2], 10);
+    if (mon && year) {
+      // End of that month in IST
+      const lastDay = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+      return Date.UTC(year, mon - 1, lastDay, 23, 59, 59) - 5.5 * 3600 * 1000;
+    }
+  }
+
+  // Strictly past year (2018-2025) with no 2026/2027 mention
+  if (!/\b202[6-9]\b|\b2030\b/.test(clean)) {
+    const oldYears = Array.from(clean.matchAll(/\b(201[89]|202[0-5])\b/g)).map((m) => parseInt(m[1], 10));
+    if (oldYears.length > 0) {
+      const maxOldYear = Math.max(...oldYears);
+      return Date.UTC(maxOldYear, 11, 31, 23, 59, 59) - 5.5 * 3600 * 1000;
+    }
+  }
+
+  return undefined;
+}
+
+/**
  * Extracts plain text safely from a downloaded PDF buffer and returns its SHA-256 hash.
  * Uses pdfjs-dist when available, with a pure-Node Flate/BT-ET text stream fallback.
  */
@@ -292,23 +326,37 @@ export function classifyNoticeStageAndType(
     ) ||
     /\b(corrigendum|addendum|last\s+date\s+(?:is\s+)?(?:hereby\s+)?extended)\b/i.test(combined);
 
-  // Order matters: check specific downstream exam stages before generic recruitment
-  if (/\b(answer\s*key|provisional\s*key|final\s*key|objection\s*(?:window|tracker|link)|response\s*sheet)\b/i.test(titleLower)) {
+  // Strict Category Mapping (Requirement 4):
+  // 1. Answer Keys -> Answer Keys only
+  if (/\b(answer\s*keys?|provisional\s*keys?|final\s*keys?|objection\s*(?:window|tracker|link)|response\s*sheets?)\b/i.test(titleLower)) {
     return { stage: 'answer_key', noticeType: 'answer_key', category: 'answer_keys', isAmendmentOrExtension };
   }
-  if (/\b(admit\s*card|hall\s*ticket|call\s*letter|e-admit|city\s*intimation)\b/i.test(titleLower)) {
+  // 2. Admit Cards -> Admit Cards tab only
+  if (/\b(admit\s*cards?|hall\s*tickets?|call\s*letters?|e-admit|city\s*intimation)\b/i.test(titleLower)) {
     return { stage: 'admit_card', noticeType: 'admit_card', category: 'admit_cards', isAmendmentOrExtension };
   }
-  if (/\b(document\s*verification|dv\s*schedule|dv\s*notice|counselling\s*schedule|scrutiny\s*of\s*documents)\b/i.test(titleLower)) {
-    return { stage: 'document_verification', noticeType: 'document_verification', category: source.defaultCategory, isAmendmentOrExtension };
-  }
-  if (/\b(result|selection\s*list|merit\s*list|shortlist|shortlisted|final\s*list|provisional\s*selection|cut[\s-]?off|score\s*card)\b/i.test(titleLower)) {
+  // 3. Results, Merit Lists and Selection Lists -> Results tab only
+  if (/\b(results?|selection\s*lists?|merit\s*lists?|shortlist(?:ed)?|final\s*lists?|provisional\s*selection|cut[\s-]?off|score\s*cards?|waiting\s*lists?|select\s*lists?)\b/i.test(titleLower)) {
     return { stage: 'result', noticeType: 'result', category: 'results', isAmendmentOrExtension };
   }
+  // 4. Scholarships -> Scholarships
+  if (/\b(scholarships?|fellowships?|stipends?|nsp|post[\s-]?matric|pre[\s-]?matric|pragati\s*scholarship|saksham\s*scholarship|merit[\s-]?cum[\s-]?means)\b/i.test(titleLower)) {
+    return { stage: 'admission', noticeType: 'admission', category: 'scholarships', isAmendmentOrExtension };
+  }
+  // 5. Admissions -> Admissions
+  if (/\b(admissions?|entrance\s*tests?|counselling|seat\s*allotment|pg\s*admission|ug\s*admission|phd\s*admission|b\.?ed\s*admission|information\s*bulletin)\b/i.test(titleLower)) {
+    return { stage: 'admission', noticeType: 'admission', category: 'admissions', isAmendmentOrExtension };
+  }
+  // 6. Document Verification -> Admit Cards / Exam Schedule workflow (never Recruitment Jobs)
+  if (/\b(document\s*verification|dv\s*schedule|dv\s*notice|scrutiny\s*of\s*documents)\b/i.test(titleLower)) {
+    return { stage: 'document_verification', noticeType: 'document_verification', category: source.defaultCategory, isAmendmentOrExtension };
+  }
+  // 7. Syllabus -> Syllabus
   if (/\b(syllabus|exam\s*pattern|scheme\s*of\s*examination|curriculum)\b/i.test(titleLower)) {
     return { stage: 'examination', noticeType: 'date_sheet', category: 'syllabus', isAmendmentOrExtension };
   }
-  if (/\b(date\s*sheet|datesheet|exam(?:ination)?\s*schedule|time\s*table|timetable|exam\s*calendar)\b/i.test(titleLower)) {
+  // 8. Date Sheets & Exam Schedules
+  if (/\b(date\s*sheets?|datesheets?|exam(?:ination)?\s*schedules?|time\s*tables?|timetables?|exam\s*calendar)\b/i.test(titleLower)) {
     return {
       stage: 'date_sheet',
       noticeType: 'date_sheet',
@@ -319,7 +367,8 @@ export function classifyNoticeStageAndType(
       isAmendmentOrExtension,
     };
   }
-  if (/\b(exam(?:ination)?\s*form|re-?evaluation|rechecking|backlog\s*form|supplementary\s*form)\b/i.test(titleLower)) {
+  // 9. Exam Forms
+  if (/\b(exam(?:ination)?\s*forms?|re-?evaluation|rechecking|backlog\s*forms?|supplementary\s*forms?|r\/r\s*portal|re-?registration)\b/i.test(titleLower)) {
     return {
       stage: 'exam_form',
       noticeType: 'exam_form',
@@ -327,25 +376,36 @@ export function classifyNoticeStageAndType(
       isAmendmentOrExtension,
     };
   }
-  if (/\b(scholarship|fellowship|stipend|nsp|post[\s-]?matric|pre[\s-]?matric|scheme|ration\s*card|pension|yojana)\b/i.test(titleLower)) {
+  // 10. Government Schemes (non-scholarship citizen schemes)
+  if (/\b(schemes?|ration\s*card|pension|yojana|cbdc)\b/i.test(titleLower)) {
     return { stage: 'scheme', noticeType: 'scheme', category: 'govt_schemes', isAmendmentOrExtension };
-  }
-  if (/\b(admission|entrance\s*test|counselling|seat\s*allotment|prospectus|pg\s*admission|ug\s*admission|phd\s*admission|b\.?ed\s*admission)\b/i.test(titleLower)) {
-    return {
-      stage: 'admission',
-      noticeType: 'admission',
-      category: source.defaultCategory === 'cluster_univ' || source.defaultCategory === 'ignou' || source.defaultCategory === 'nta' ? source.defaultCategory : 'admissions',
-      isAmendmentOrExtension,
-    };
   }
   if (isAmendmentOrExtension && /\b(correction\s*window|edit\s*window)\b/i.test(titleLower)) {
     return { stage: 'correction', noticeType: 'correction', category: source.defaultCategory, isAmendmentOrExtension: true };
   }
 
+  // 11. Preserve education/scholarship category when portal is an education/scholarship authority and notice is not recruitment
+  const eduCategories: SarkariItem['category'][] = ['admissions', 'exam_forms', 'cluster_univ', 'ignou', 'nta', 'scholarships'];
+  const explicitRecruitment = /\b(recruitment|vacanc(?:y|ies)|employment\s*notice|post\s+of|walk-?in\s*interview|advt\.?\s*no|hiring|apprentice)\b/i.test(titleLower);
+  if (eduCategories.includes(source.defaultCategory) && !explicitRecruitment) {
+    return {
+      stage: source.defaultCategory === 'exam_forms' ? 'exam_form' : 'admission',
+      noticeType: source.defaultCategory === 'exam_forms' ? 'exam_form' : 'admission',
+      category: source.defaultCategory,
+      isAmendmentOrExtension,
+    };
+  }
+
+  // 12. Recruitment -> Jobs (org-specific job category or general 'jobs')
+  const jobCategories: SarkariItem['category'][] = ['jkssb', 'ssc_jobs', 'rrb_jobs', 'army_jobs', 'banking_jobs', 'jobs'];
+  const recruitmentCategory: SarkariItem['category'] = jobCategories.includes(source.defaultCategory)
+    ? source.defaultCategory
+    : 'jobs';
+
   return {
     stage: 'recruitment',
     noticeType: 'recruitment',
-    category: source.defaultCategory,
+    category: recruitmentCategory,
     isAmendmentOrExtension,
   };
 }

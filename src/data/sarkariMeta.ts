@@ -189,7 +189,8 @@ export interface SarkariItem {
     | 'rrb_jobs'
     | 'army_jobs'
     | 'banking_jobs'
-    | 'govt_schemes';
+    | 'govt_schemes'
+    | 'scholarships';
   institution?: string;
   learnerGroup?: string;
   noticeType?: NoticeType;
@@ -292,6 +293,7 @@ export const SARKARI_CATEGORIES = {
   ssc_jobs: { label: 'SSC Jobs', color: 'border-orange-600 text-orange-700 bg-orange-50 dark:bg-orange-950/40' },
   rrb_jobs: { label: 'RRB Jobs', color: 'border-emerald-600 text-emerald-700 bg-emerald-50 dark:bg-emerald-950/40' },
   army_jobs: { label: 'Indian Army Jobs', color: 'border-red-700 text-red-800 bg-red-50 dark:bg-red-950/40' },
+  scholarships: { label: 'Scholarships', color: 'border-violet-600 text-violet-700 bg-violet-50 dark:bg-violet-950/40' },
 };
 
 export function isPublishedSarkariItem(item: SarkariItem): boolean {

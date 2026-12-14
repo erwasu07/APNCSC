@@ -2,7 +2,18 @@ import fs from 'fs';
 import path from 'path';
 import { ContactRequest, Appointment, Announcement, GalleryItem, WebsiteSettings, AnalyticsStats } from './types';
 
-const DB_PATH = path.join(process.cwd(), 'data', 'db.json');
+const DATA_DIR = (process.env.CSC_DATA_DIR || '').trim()
+  ? path.resolve(process.env.CSC_DATA_DIR!.trim())
+  : path.join(process.cwd(), 'data');
+const DB_PATH = path.join(DATA_DIR, 'db.json');
+
+export function getResolvedDataDir(): string {
+  return DATA_DIR;
+}
+
+export function getResolvedDbPath(): string {
+  return DB_PATH;
+}
 
 interface DatabaseSchema {
   settings: WebsiteSettings;
@@ -40,6 +51,7 @@ interface DatabaseSchema {
   autoSyncUniqueIndex?: AutoSyncUniqueIndex;
   autoSyncRuns?: AutoSyncRunRecord[];
   autoSyncSourceHealth?: Record<string, AutoSyncSourceHealth>;
+  autoSyncNotifications?: AutoSyncNotificationRecord[];
 }
 
 export interface FormArticleOverrideRecord {
@@ -147,6 +159,7 @@ const DEFAULT_DB: DatabaseSchema = {
   },
   autoSyncRuns: [],
   autoSyncSourceHealth: {},
+  autoSyncNotifications: [],
 };
 
 let memoryDb: DatabaseSchema | null = null;
@@ -221,6 +234,7 @@ function normalizeLoadedDb(parsed: any): DatabaseSchema {
   }
   if (!Array.isArray(parsed.autoSyncRuns)) parsed.autoSyncRuns = [];
   if (!parsed.autoSyncSourceHealth || typeof parsed.autoSyncSourceHealth !== 'object') parsed.autoSyncSourceHealth = {};
+  if (!Array.isArray(parsed.autoSyncNotifications)) parsed.autoSyncNotifications = [];
 
   // Normalize legacy placeholder settings email on disk to urnxtfd@gmail.com
   const curEmail = String(parsed.settings?.email || '').trim().toLowerCase();
@@ -2320,6 +2334,27 @@ export interface AutoSyncSourceHealth {
   itemsFoundLastRun?: number;
 }
 
+export interface AutoSyncBrokenLinkLog {
+  sourceId: string;
+  sourceName: string;
+  title: string;
+  url: string;
+  statusCode?: number;
+  error: string;
+}
+
+export interface AutoSyncNotificationRecord {
+  id: string;
+  createdAt: string;
+  severity: 'info' | 'warning' | 'error';
+  type: 'scan_failed' | 'new_posts' | 'broken_links';
+  title: string;
+  message: string;
+  runId?: string;
+  read: boolean;
+  details?: string[];
+}
+
 export interface AutoSyncRunRecord {
   id: string;
   startedAt: string;
@@ -2343,6 +2378,8 @@ export interface AutoSyncRunRecord {
   draftItems: AutoSyncItemLog[];
   duplicateItems: AutoSyncItemLog[];
   failedSources: AutoSyncFailedSourceLog[];
+  brokenLinks?: AutoSyncBrokenLinkLog[];
+  backupPath?: string;
   error?: string;
 }
 
@@ -2607,6 +2644,100 @@ export function saveAutoSyncSourceHealth(healthMap: Record<string, AutoSyncSourc
   db.autoSyncSourceHealth = healthMap;
   saveDb(db);
 }
+
+/**
+ * Creates an automatic rotating snapshot of db.json inside <DATA_DIR>/auto-backups/
+ * before automated content mutations so existing posts and records can always be restored.
+ */
+export function createAutomaticDbBackup(reason = 'autosync', maxBackups = 14): string | null {
+  try {
+    initDb();
+    if (!fs.existsSync(DB_PATH)) return null;
+    const backupDir = path.join(DATA_DIR, 'auto-backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+
+    const now = new Date();
+    const stamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, '').replace('T', '-');
+    const safeReason = String(reason || 'autosync').replace(/[^a-z0-9_-]/gi, '').slice(0, 24) || 'autosync';
+    const fileName = `db-${stamp}-${safeReason}.json`;
+    const targetPath = path.join(backupDir, fileName);
+    const tmpPath = `${targetPath}.${process.pid}.tmp`;
+
+    fs.copyFileSync(DB_PATH, tmpPath);
+    fs.renameSync(tmpPath, targetPath);
+
+    // Prune older backups beyond maxBackups
+    try {
+      const files = fs
+        .readdirSync(backupDir)
+        .filter((f) => f.startsWith('db-') && f.endsWith('.json'))
+        .sort();
+      if (files.length > maxBackups) {
+        for (const stale of files.slice(0, files.length - maxBackups)) {
+          try {
+            fs.unlinkSync(path.join(backupDir, stale));
+          } catch {}
+        }
+      }
+    } catch {}
+
+    return targetPath;
+  } catch (err) {
+    console.warn('[AutoSync] Automatic DB backup warning:', err);
+    return null;
+  }
+}
+
+export function addAutoSyncNotification(
+  input: Omit<AutoSyncNotificationRecord, 'id' | 'createdAt' | 'read'> & {
+    id?: string;
+    createdAt?: string;
+    read?: boolean;
+  }
+): AutoSyncNotificationRecord {
+  const db = getDb();
+  if (!Array.isArray(db.autoSyncNotifications)) db.autoSyncNotifications = [];
+  const record: AutoSyncNotificationRecord = {
+    id: input.id || `asnotif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    createdAt: input.createdAt || new Date().toISOString(),
+    severity: input.severity,
+    type: input.type,
+    title: input.title,
+    message: input.message,
+    runId: input.runId,
+    read: Boolean(input.read),
+    details: Array.isArray(input.details) ? input.details.slice(0, 12) : undefined,
+  };
+  db.autoSyncNotifications.unshift(record);
+  if (db.autoSyncNotifications.length > 80) {
+    db.autoSyncNotifications = db.autoSyncNotifications.slice(0, 80);
+  }
+  saveDb(db);
+  return record;
+}
+
+export function getAutoSyncNotifications(limit = 40): AutoSyncNotificationRecord[] {
+  const db = getDb();
+  return (Array.isArray(db.autoSyncNotifications) ? db.autoSyncNotifications : []).slice(0, limit);
+}
+
+export function markAutoSyncNotificationsRead(ids?: string[]): number {
+  const db = getDb();
+  if (!Array.isArray(db.autoSyncNotifications)) return 0;
+  const targetSet = Array.isArray(ids) && ids.length > 0 ? new Set(ids) : null;
+  let updated = 0;
+  for (const notif of db.autoSyncNotifications) {
+    if (!notif.read && (!targetSet || targetSet.has(notif.id))) {
+      notif.read = true;
+      updated++;
+    }
+  }
+  if (updated > 0) {
+    saveDb(db);
+  }
+  return updated;
+}
+
 
 
 

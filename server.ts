@@ -243,7 +243,11 @@ import {
   updateAutoSyncSettings,
   getAutoSyncState,
   getAutoSyncRuns,
-  getAutoSyncSourceHealth
+  getAutoSyncSourceHealth,
+  getAutoSyncNotifications,
+  markAutoSyncNotificationsRead,
+  getResolvedDataDir,
+  getResolvedDbPath
 } from './src/dbServer';
 import {
   runDailyContentAutoSync,
@@ -360,6 +364,9 @@ const PUBLIC_ROOT = resolveRuntimeRoot(path.join('public', 'favicon.svg'));
 const PUBLIC_DIR = fs.existsSync(path.join(PUBLIC_ROOT, 'public', 'favicon.svg'))
   ? path.join(PUBLIC_ROOT, 'public')
   : DIST_DIR;
+const PERSISTENT_UPLOADS_DIR = (process.env.CSC_UPLOADS_DIR || '').trim()
+  ? path.resolve(process.env.CSC_UPLOADS_DIR!.trim())
+  : null;
 const ROOT_INDEX_HTML = path.join(resolveRuntimeRoot('index.html'), 'index.html');
 
 const IS_RUNNING_DEV_TS = Boolean(
@@ -4293,6 +4300,9 @@ app.get('/api/staff/auto-sync/status', authenticateAdmin, (_req: Request, res: R
       };
     });
 
+    const notifications = getAutoSyncNotifications(30);
+    const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
+
     res.json({
       success: true,
       running: isAutoSyncRunning(),
@@ -4301,6 +4311,15 @@ app.get('/api/staff/auto-sync/status', authenticateAdmin, (_req: Request, res: R
       window: computeScanWindowStartIso(),
       schedule: getNextScheduledIstSlotInfo(),
       cronSecretConfigured: Boolean((process.env.AUTO_SYNC_CRON_SECRET || '').trim()),
+      storage: {
+        persistentDataConfigured: Boolean((process.env.CSC_DATA_DIR || '').trim()),
+        persistentUploadsConfigured: Boolean(PERSISTENT_UPLOADS_DIR),
+        dataDir: getResolvedDataDir(),
+        dbPath: getResolvedDbPath(),
+        uploadsDir: PERSISTENT_UPLOADS_DIR || path.join(PUBLIC_DIR, 'downloads'),
+      },
+      notifications,
+      unreadNotificationsCount,
       sourcesSummary: {
         total: mergedSources.length,
         core: mergedSources.filter((s) => s.group === 'core').length,
@@ -4314,6 +4333,19 @@ app.get('/api/staff/auto-sync/status', authenticateAdmin, (_req: Request, res: R
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to read auto-sync status' });
+  }
+});
+
+app.post('/api/staff/auto-sync/notifications/read', authenticateAdmin, (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  try {
+    const ids = Array.isArray(req.body?.ids)
+      ? req.body.ids.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+      : undefined;
+    const markedCount = markAutoSyncNotificationsRead(ids);
+    return res.json({ success: true, markedCount });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to update notifications' });
   }
 });
 
@@ -5030,21 +5062,27 @@ function getRelatedPostSummaries(target: SarkariItem, allPublished: SarkariItem[
   return [...sameCategory, ...others].slice(0, limit).map(toCompactSarkariSummary);
 }
 
-// Helper: Resolve real public PDF path safely inside PUBLIC_DIR/downloads or DIST_DIR/downloads
+// Helper: Resolve real public PDF path safely inside PERSISTENT_UPLOADS_DIR, PUBLIC_DIR/downloads or DIST_DIR/downloads
 function resolveStoredPublicAsset(relativeUrlPath: string): { exists: boolean; fileSizeBytes: number; fileSizeFormatted: string } {
   try {
     const cleanRel = String(relativeUrlPath || '').split('?')[0].replace(/^\/+/, '');
     if (!cleanRel || cleanRel.includes('..')) {
       return { exists: false, fileSizeBytes: 0, fileSizeFormatted: '' };
     }
-    const candidates = [
-      path.resolve(PUBLIC_DIR, cleanRel),
-      path.resolve(DIST_DIR, cleanRel),
-    ];
-    for (const resolved of candidates) {
-      const allowedPublic = resolved.startsWith(path.resolve(PUBLIC_DIR) + path.sep);
-      const allowedDist = resolved.startsWith(path.resolve(DIST_DIR) + path.sep);
-      if (!allowedPublic && !allowedDist) continue;
+    const candidates: Array<{ base: string; resolved: string }> = [];
+    if (PERSISTENT_UPLOADS_DIR && cleanRel.toLowerCase().startsWith('downloads/')) {
+      const subFile = cleanRel.slice('downloads/'.length);
+      candidates.push({
+        base: path.resolve(PERSISTENT_UPLOADS_DIR),
+        resolved: path.resolve(PERSISTENT_UPLOADS_DIR, subFile),
+      });
+    }
+    candidates.push(
+      { base: path.resolve(PUBLIC_DIR), resolved: path.resolve(PUBLIC_DIR, cleanRel) },
+      { base: path.resolve(DIST_DIR), resolved: path.resolve(DIST_DIR, cleanRel) }
+    );
+    for (const { base, resolved } of candidates) {
+      if (!resolved.startsWith(base + path.sep)) continue;
       if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
         const bytes = fs.statSync(resolved).size;
         const kb = Math.max(1, Math.round(bytes / 1024));
@@ -5245,6 +5283,15 @@ app.post('/api/admin/form-articles/:slug/upload-pdf', authenticateAdmin, (req: R
       return res.status(400).json({ success: false, message: 'Invalid target file path.' });
     }
     fs.writeFileSync(targetPublicPath, buf);
+
+    // Save into persistent CSC_UPLOADS_DIR when configured so Hostinger redeployments never erase uploaded PDFs
+    if (PERSISTENT_UPLOADS_DIR) {
+      fs.mkdirSync(PERSISTENT_UPLOADS_DIR, { recursive: true });
+      const targetPersistPath = path.resolve(PERSISTENT_UPLOADS_DIR, safeFileName);
+      if (targetPersistPath.startsWith(path.resolve(PERSISTENT_UPLOADS_DIR) + path.sep)) {
+        fs.writeFileSync(targetPersistPath, buf);
+      }
+    }
 
     // Mirror into dist/downloads if production dist directory exists
     if (fs.existsSync(DIST_DIR)) {
@@ -8482,6 +8529,17 @@ function setStaticAssetHeaders(res: Response, filePath: string, immutableAsset =
   } else if (/\.(png|jpg|jpeg|webp|avif|svg|ico|woff2?|ttf)$/i.test(lower)) {
     res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
   }
+}
+
+// Serve persistent uploaded PDFs/documents first when CSC_UPLOADS_DIR is configured outside Git deploy dir
+if (PERSISTENT_UPLOADS_DIR && fs.existsSync(PERSISTENT_UPLOADS_DIR)) {
+  app.use(
+    '/downloads',
+    express.static(PERSISTENT_UPLOADS_DIR, {
+      index: false,
+      setHeaders: (res, filePath) => setStaticAssetHeaders(res, filePath, false),
+    })
+  );
 }
 
 // Explicitly serve static public assets like favicons, AVIF/WebP images, and PDFs with verified MIME types

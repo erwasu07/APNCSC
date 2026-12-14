@@ -148,8 +148,8 @@ export const CORE_OFFICIAL_SOURCES: OfficialPortalSource[] = [
     id: 'jammu-univ-main',
     name: 'University of Jammu & COEJU',
     org: 'University of Jammu',
-    url: 'https://www.jammuuniversity.ac.in/',
-    fallbackUrls: ['https://www.coeju.com/'],
+    url: 'https://www.coeju.com/',
+    fallbackUrls: ['https://www.jammuuniversity.ac.in/'],
     parserType: 'html_links',
     defaultCategory: 'exam_forms',
     jkDomicile: true,
@@ -161,7 +161,11 @@ export const CORE_OFFICIAL_SOURCES: OfficialPortalSource[] = [
     id: 'cluster-univ-srinagar',
     name: 'Cluster University Srinagar',
     org: 'Cluster University Srinagar',
-    url: 'https://www.cusrinagar.edu.in/',
+    url: 'https://www.cusrinagar.edu.in/Notification/Notification',
+    fallbackUrls: [
+      'https://www.cusrinagar.edu.in/Result/ResultNotification',
+      'https://www.cusrinagar.edu.in/',
+    ],
     parserType: 'html_links',
     defaultCategory: 'cluster_univ',
     jkDomicile: true,
@@ -246,7 +250,7 @@ function inferPortalMetaFromHost(
   const h = normalizeHost(host);
   if (h.includes('ignou')) return { name: `IGNOU Portal (${h})`, org: 'IGNOU', category: 'ignou' };
   if (h.includes('nta')) return { name: `NTA Examination Portal (${h})`, org: 'NTA', category: 'nta' };
-  if (h.includes('scholarship')) return { name: `National Scholarship Portal (${h})`, org: 'NSP', category: 'govt_schemes' };
+  if (h.includes('scholarship')) return { name: `National Scholarship Portal (${h})`, org: 'NSP', category: 'scholarships' };
   if (h.includes('fcsca.jk') || h.includes('smartpds')) return { name: `J&K FCS&CA Portal (${h})`, org: 'J&K FCS&CA', category: 'govt_schemes', jkDomicile: true };
   if (h.includes('apprenticeshipindia')) return { name: `NAPS Apprenticeship Portal (${h})`, org: 'NAPS India', category: 'jobs' };
   if (h.includes('kashmiruniversity') || h.includes('uok.edu.in')) return { name: `University of Kashmir (${h})`, org: 'University of Kashmir', category: 'exam_forms', jkDomicile: true };
@@ -306,11 +310,15 @@ export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
 
   for (const [host, info] of Array.from(discoveredByHost.entries()).sort((a, b) => a[0].localeCompare(b[0]))) {
     const meta = inferPortalMetaFromHost(host, info.samplePost);
+    const primaryUrl =
+      host === 'ignou.ac.in' ? 'https://www.ignou.ac.in/announcements/0' : info.url;
+    const fallbackUrls = host === 'ignou.ac.in' ? [info.url] : undefined;
     result.push({
       id: `portal-${host.replace(/[^a-z0-9]+/g, '-')}`,
       name: meta.name,
       org: meta.org,
-      url: info.url,
+      url: primaryUrl,
+      fallbackUrls,
       parserType: 'html_links',
       defaultCategory: meta.category,
       jkDomicile: meta.jkDomicile,
