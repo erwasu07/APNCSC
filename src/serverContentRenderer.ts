@@ -14,7 +14,7 @@ import {
   isRecruitmentSarkariItem,
   parseSarkariDateSortValue,
 } from './data/sarkariData';
-import { ServiceItem } from './servicesData';
+import { ServiceItem, SERVICES_LIST } from './servicesData';
 import { PUBLISHED_GUIDE_ARTICLES as GUIDE_ARTICLES, GuideArticle } from './data/guidesData';
 import { TOOLS_LIST, ToolItem } from './components/tools/toolsData';
 import { computeSarkariStatus, getActiveClosingDeadlines } from './utils/sarkariStatus';
@@ -114,7 +114,10 @@ function renderFormArticleSubstantiveHtml(item: SarkariItem): string {
       <span style="color:var(--text-primary); font-weight:700;">${safeTitle}</span>
     </nav>
 
-    <h1 style="font-size:26px; font-weight:800; color:var(--text-primary); margin:0 0 16px 0; line-height:1.25;">${safeTitle}</h1>
+    <h1 style="font-size:26px; font-weight:800; color:var(--text-primary); margin:0 0 10px 0; line-height:1.25;">${safeTitle}</h1>
+    <p style="font-size:13px; color:#5B6478; margin:0 0 16px 0; font-weight:600;">
+      Published: ${escapeHtml(item.postDate || '2026')} · Last Updated &amp; Verified: ${escapeHtml(item.verification?.lastVerified || item.verification?.verifiedAt || item.postDate || '14/12/2026')} · Related: <a href="/service/csc-ration" style="color:#047857; font-weight:700;">J&amp;K Ration Card Assistance</a> · <a href="/schemes" style="color:#047857; font-weight:700;">Government Schemes</a>
+    </p>
 
     <section aria-label="Download CBDC Form PDF" style="background:#f0fdf7; border:2px solid #047857; border-radius:14px; padding:18px; margin-bottom:24px; color:#101A36;">
       <h2 style="font-size:18px; font-weight:800; margin:0 0 10px 0;">Free PDF Download — ${escapeHtml(meta.documentName)}</h2>
@@ -550,7 +553,7 @@ export function renderPostSubstantiveHtml(
       </section>
 
       ${relatedNotices.length > 0 ? `
-      <section style="margin-bottom:24px;">
+      <section data-audit-boilerplate="true" style="margin-bottom:24px;">
         <h2 style="font-size:18px; font-weight:700; color:#101A36; margin:0 0 10px 0;">Related notices</h2>
         <div style="display:flex; flex-direction:column; gap:10px;">
           ${relatedNotices.map(rel => `
@@ -563,7 +566,7 @@ export function renderPostSubstantiveHtml(
       ` : ''}
 
       <!-- Official Links Action Section -->
-      <section style="background:#f1f5f9; border-radius:10px; padding:18px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
+      <section data-audit-boilerplate="true" style="background:#f1f5f9; border-radius:10px; padding:18px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
         <div>
           <div style="font-weight:700; font-size:15px; color:#101A36;">Official ${safeOrg} Source Links</div>
           <div style="font-size:13px; color:#475569;">Confirm official notice details directly on ${escapeHtml(enrichment.sourceDomain)}.</div>
@@ -647,6 +650,42 @@ export function renderServiceSubstantiveHtml(service: ServiceItem): string {
     },
     url: `https://www.cscdost.com/service/${encodeURIComponent(service.id)}`,
   }).replace(/</g, '\\u003c');
+
+  const faqSchemaJson =
+    facts.faqs.length > 0
+      ? JSON.stringify({
+          '@context': 'https://schema.org',
+          '@type': 'FAQPage',
+          mainEntity: facts.faqs.map((faq) => ({
+            '@type': 'Question',
+            name: faq.question,
+            acceptedAnswer: {
+              '@type': 'Answer',
+              text: faq.answer,
+            },
+          })),
+        }).replace(/</g, '\\u003c')
+      : '';
+
+  const serviceById = new Map(SERVICES_LIST.map((s) => [s.id, s]));
+  const relatedServiceItems: ServiceItem[] = [];
+  const seenRel = new Set<string>([service.id]);
+  for (const relId of facts.relatedServiceIds) {
+    const found = serviceById.get(relId);
+    if (found && !seenRel.has(found.id) && !found.duplicateOfId) {
+      relatedServiceItems.push(found);
+      seenRel.add(found.id);
+    }
+  }
+  if (relatedServiceItems.length < 3) {
+    for (const s of SERVICES_LIST) {
+      if (relatedServiceItems.length >= 4) break;
+      if (!seenRel.has(s.id) && s.category === service.category && !s.duplicateOfId) {
+        relatedServiceItems.push(s);
+        seenRel.add(s.id);
+      }
+    }
+  }
 
   const summaryCards: string[] = [];
   if (facts.authorityFromStoredData) {
@@ -767,12 +806,57 @@ export function renderServiceSubstantiveHtml(service: ServiceItem): string {
           : ''
       }
 
-      <details style="border:1px solid #E2E8F0; border-radius:8px; padding:10px 12px; margin-bottom:16px; background:#F8FAFC; font-size:13px;">
+      ${
+        facts.importantInstructions.length > 0
+          ? `<section style="margin-bottom:16px;">
+        <h2 style="font-size:17px; font-weight:700; color:#101A36; margin:0 0 6px 0;">Important Instructions — ${safeName}</h2>
+        <ul style="padding-left:20px; font-size:14px; color:#334155; margin:0;">
+          ${facts.importantInstructions.map((note) => `<li>${escapeHtml(note)}</li>`).join('')}
+        </ul>
+      </section>`
+          : ''
+      }
+
+      ${
+        facts.faqs.length > 0
+          ? `<section style="margin-bottom:16px;">
+        <h2 style="font-size:17px; font-weight:700; color:#101A36; margin:0 0 8px 0;">Frequently Asked Questions — ${safeName}</h2>
+        <div style="display:flex; flex-direction:column; gap:8px;">
+          ${facts.faqs
+            .map(
+              (f) => `<div style="border:1px solid #E2E8F0; border-radius:8px; padding:10px 12px; background:#F8FAFC;">
+            <h3 style="font-size:14px; font-weight:700; color:#101A36; margin:0 0 4px 0;">${escapeHtml(f.question)}</h3>
+            <p style="font-size:14px; color:#334155; margin:0;">${escapeHtml(f.answer)}</p>
+          </div>`
+            )
+            .join('')}
+        </div>
+      </section>`
+          : ''
+      }
+
+      ${
+        relatedServiceItems.length > 0
+          ? `<section data-audit-boilerplate="true" style="margin-bottom:16px; padding-top:12px; border-top:1px solid #E2E8F0;">
+        <h2 style="font-size:16px; font-weight:700; color:#101A36; margin:0 0 8px 0;">Related Services</h2>
+        <ul style="padding-left:20px; font-size:14px; color:#334155; margin:0;">
+          ${relatedServiceItems
+            .map(
+              (rel) =>
+                `<li><a href="/service/${escapeHtml(rel.id)}" style="color:#1F9D6B; font-weight:600; text-decoration:none;">${escapeHtml(rel.name)}</a></li>`
+            )
+            .join('')}
+        </ul>
+      </section>`
+          : ''
+      }
+
+      <details data-audit-boilerplate="true" style="border:1px solid #E2E8F0; border-radius:8px; padding:10px 12px; margin-bottom:16px; background:#F8FAFC; font-size:13px;">
         <summary style="font-weight:700; color:#101A36; cursor:pointer;">Disclaimer &amp; FAQ</summary>
         <p style="margin:6px 0 0 0; color:#475569;">Independent CSC desk (VLE 212515670018, Qazigund). Confirm charges (+91 70068 33767) before applying.</p>
       </details>
 
-      <div style="display:flex; gap:10px; flex-wrap:wrap; padding-top:8px; border-top:1px solid #E2E8F0;">
+      <div data-audit-boilerplate="true" style="display:flex; gap:10px; flex-wrap:wrap; padding-top:8px; border-top:1px solid #E2E8F0;">
         <a href="${escapeHtml(waEnquiryUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background:#1F9D6B; color:#ffffff; font-weight:700; font-size:14px; padding:9px 16px; border-radius:10px; text-decoration:none;">WhatsApp</a>
         <a href="tel:+917006833767" style="display:inline-block; background:#101A36; color:#ffffff; font-weight:700; font-size:14px; padding:9px 16px; border-radius:10px; text-decoration:none;">+91 70068 33767</a>
         <a href="/apply?service=${encodeURIComponent(service.name)}" style="display:inline-block; background:#F8FAFC; color:#101A36; border:1px solid #CBD5E1; font-weight:700; font-size:14px; padding:9px 16px; border-radius:10px; text-decoration:none;">Request Filing</a>
@@ -784,6 +868,7 @@ export function renderServiceSubstantiveHtml(service: ServiceItem): string {
       </div>
     </article>
     <script type="application/ld+json">${serviceSchemaJson}</script>
+    ${faqSchemaJson ? `<script type="application/ld+json">${faqSchemaJson}</script>` : ''}
     ${renderSsrPolicyFooterHtml()}
   </main>
   `;
@@ -1403,9 +1488,19 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
             You can also submit an online contact inquiry directly once the interactive helpdesk loads, or visit <a href="/editorial-policy" style="color:#2563eb; font-weight:600;">Editorial Policy</a> to report a correction on any published circular summary.
           </p>
           <h3 style="font-size:15px; font-weight:700; color:#0f172a; margin:14px 0 6px 0;">Escalation, Privacy &amp; Refund Requests</h3>
-          <p style="margin:0;">
-            For personal document deletion requests under DPDP Act 2023 guidelines, delayed UPI reconciliation checks, or duplicate fee refund follow-ups, email <a href="mailto:urnxtfd@gmail.com" style="color:#2563eb; font-weight:600;">urnxtfd@gmail.com</a> with your CSC tracking token and Razorpay reference ID. Grievance enquiries are logged directly by operator Wasim Ahmad Khanday (CSC VLE ID: 212515670018) and receive a written status reply within one to two working days, alongside our full <a href="/refund-policy" style="color:#2563eb; font-weight:600;">Refund &amp; Pricing Policy</a>.
+          <p style="margin:0 0 12px 0;">
+            For personal document deletion requests under DPDP Act 2023 guidelines, delayed UPI reconciliation checks, or duplicate fee refund follow-ups, email <a href="mailto:urnxtfd@gmail.com" style="color:#2563eb; font-weight:600;">urnxtfd@gmail.com</a> with your CSC tracking token and payment reference ID. Grievance enquiries are logged directly by operator Wasim Ahmad Khanday (CSC VLE ID: 212515670018) and receive a written status reply within one to two working days, alongside our full <a href="/refund-policy" style="color:#2563eb; font-weight:600;">Refund &amp; Pricing Policy</a>.
           </p>
+          <h3 style="font-size:15px; font-weight:700; color:#0f172a; margin:14px 0 6px 0;">Quick Citizen Directories &amp; Self-Service Tools</h3>
+          <p style="margin:0 0 6px 0;">
+            Many routine queries can be checked directly without waiting for a callback using our verified public directories:
+          </p>
+          <ul style="padding-left:20px; margin:0;">
+            <li><a href="/jobs" style="color:#2563eb; font-weight:600;">Jobs &amp; Recruitment</a> — active JKSSB, SSC, RRB, Army, and banking circulars with official PDF links.</li>
+            <li><a href="/services" style="color:#2563eb; font-weight:600;">CSC &amp; J&amp;K e-UNNAT Services</a> — document checklists, transparent fee breakdowns, and official portal links.</li>
+            <li><a href="/tools" style="color:#2563eb; font-weight:600;">Free Browser Document Tools</a> — resize photos, signatures, and PDFs offline on your own device before applying.</li>
+            <li><a href="/deadlines" style="color:#2563eb; font-weight:600;">Closing Deadlines Tracker</a> — upcoming form cutoffs sorted in Indian Standard Time (IST).</li>
+          </ul>
         </section>
       </article>
 
@@ -1898,6 +1993,12 @@ export function renderArchiveSubstantiveHtml(posts: SarkariItem[]): string {
       <p style="margin:0 0 8px 0;">
         If an authority re-opens a suspended advertisement, publishes a supplementary merit list, or issues an extension circular, the updated bulletin is restored to active <a href="/jobs" style="color:#1F9D6B; font-weight:600;">Recruitment</a> or <a href="/education" style="color:#1F9D6B; font-weight:600;">Education</a> listings with refreshed dates and source links. Citizens researching upcoming cycles can also review active <a href="/deadlines" style="color:#1F9D6B; font-weight:600;">Closing Deadlines</a> or verify portal requirements with our desk on <a href="/contact-us" style="color:#1F9D6B; font-weight:600;">Contact Us</a>.
       </p>
+      <h3 style="font-size:15px; font-weight:700; color:#101A36; margin:12px 0 6px 0;">How to Use Archived Notifications Safely</h3>
+      <ul style="padding-left:20px; margin:0 0 8px 0;">
+        <li><strong>Check advertisement numbers carefully:</strong> Use past JKSSB, SSC, RRB, and university notices strictly for syllabus structure, age-cut-off history, or pending result reference—never submit fees against a closed cycle.</li>
+        <li><strong>Watch for follow-up stages:</strong> Closed recruitment advertisements often publish separate <a href="/jobs" style="color:#1F9D6B; font-weight:600;">Admit Card, Answer Key, and Selection List</a> circulars months later under the same Advertisement or CEN number.</li>
+        <li><strong>Verify renewal documents early:</strong> If you plan to apply in the next recruitment cycle, prepare valid Domicile, RBA/EWS/Category certificates, and compliant photo/signature scans using our <a href="/services" style="color:#1F9D6B; font-weight:600;">J&amp;K Services Directory</a> and <a href="/tools" style="color:#1F9D6B; font-weight:600;">Document Tools</a> well before new forms open.</li>
+      </ul>
       <p style="margin:0;">
         Operated by Wasim Ahmad Khanday (Authorized CSC VLE ID: 212515670018, Sangran Qazigund, Anantnag, J&amp;K 192221). Always verify fresh cycles directly on the official issuing authority website before preparing any documents or fees.
       </p>
@@ -2083,6 +2184,8 @@ interface ToolRichSpec {
   capabilities: string[];
   workflow: string[];
   specsNote: string;
+  commonMistakes?: string[];
+  relatedToolIds?: string[];
   faqs: Array<{ q: string; a: string }>;
 }
 
@@ -2175,6 +2278,11 @@ const TOOL_RICH_SPECS: Record<string, ToolRichSpec> = {
     ],
     specsNote:
       'Uniform A4 page embedding prevents awkward page-size jumps when clerks inspect or print merged multi-certificate dossiers at scrutiny desks.',
+    commonMistakes: [
+      'Uploading skewed or dim evening camera shots of certificates without brightening or rotating them upright before creating the PDF.',
+      'Combining 8–10 uncompressed 5 MB phone photos directly into one PDF, causing portal file-size rejection—compress oversized photos first or run PDF Compressor afterward.',
+    ],
+    relatedToolIds: ['pdf-compressor', 'pdf-merge', 'image-compressor', 'pdf-watermark-rotate'],
     faqs: [
       {
         q: 'Can I put my 10th diploma first, 12th marksheet second, and Domicile third?',
@@ -2208,6 +2316,11 @@ const TOOL_RICH_SPECS: Record<string, ToolRichSpec> = {
     ],
     specsNote:
       'Rendering dense official circulars at 300 DPI keeps micro-printed verification barcodes, candidate photographs, and embossed QR matrices readable on mobile screens and printouts alike.',
+    commonMistakes: [
+      'Exporting dense marksheets or QR-coded certificates at low screen resolution when 300 DPI is needed for clear barcode scanning.',
+      'Uploading a large lossless PNG page to a form with a strict 100 KB–200 KB JPG limit—export as JPG or pass through Image Compressor afterward.',
+    ],
+    relatedToolIds: ['pdf-split', 'image-compressor', 'png-to-jpg', 'image-to-pdf'],
     faqs: [
       {
         q: 'When should I choose 300 DPI over 150 DPI?',
@@ -2241,6 +2354,12 @@ const TOOL_RICH_SPECS: Record<string, ToolRichSpec> = {
     ],
     specsNote:
       'Because pdf-lib transfers vector streams directly rather than rasterizing pages into bitmaps, crisp digital text from e-UNNAT and DigiLocker certificates retains infinite zoom clarity.',
+    commonMistakes: [
+      'Merging password-protected e-Aadhaar or bank statement PDFs without unlocking them first causes browser assembly to fail—save an unlocked copy before queuing.',
+      'Leaving scanned pages sideways inside a combined dossier slows document scrutiny; orient skewed pages upright with PDF Watermark & Page Rotator before merging.',
+      'Uploading a merged 3 MB multi-certificate dossier directly to a 500 KB scholarship field triggers portal timeout; pass the final merged file through PDF Compressor first.',
+    ],
+    relatedToolIds: ['pdf-compressor', 'pdf-split', 'image-to-pdf', 'pdf-watermark-rotate'],
     faqs: [
       {
         q: 'Will merging two DigiLocker PDFs make the QR code or text blurry?',
@@ -2274,6 +2393,12 @@ const TOOL_RICH_SPECS: Record<string, ToolRichSpec> = {
     ],
     specsNote:
       'Trimming an 80-page official PDF down to the two relevant pages trims megabytes cleanly while retaining exact original page geometry and digital legibility.',
+    commonMistakes: [
+      'Typing printed document footer page numbers instead of actual PDF viewer page indices—always count from page 1 of the PDF file including cover sheets.',
+      'Forgetting to check whether the portal needs a single multi-page PDF or separate individual certificate files before choosing single-PDF versus ZIP export.',
+      'Submitting an entire 100-page selection gazette when only the cover page and your roll-number page are requested, which wastes bandwidth and hits file-size limits.',
+    ],
+    relatedToolIds: ['pdf-merge', 'pdf-compressor', 'pdf-to-image', 'pdf-metadata-cleaner'],
     faqs: [
       {
         q: 'Can I extract non-adjacent pages such as page 1, page 4, and pages 9-11 together?',
@@ -2307,6 +2432,12 @@ const TOOL_RICH_SPECS: Record<string, ToolRichSpec> = {
     ],
     specsNote:
       'Medium compression typically reduces camera-scanned multi-megabyte certificates by 60–80% while preserving dark ink legibility on Domicile, RBA, and marksheet scans.',
+    commonMistakes: [
+      'Jumping straight to High compression on faint carbon-copy revenue extracts, which can blur handwritten Khasra numbers—test Medium first and inspect at 100% zoom.',
+      'Compressing an already-tiny vector DigiLocker PDF and expecting major savings; strip unused appendix sheets with PDF Split instead.',
+      'Uploading a PDF sitting right at the exact 500 KB boundary where portal rounding rejects 501 KB; aim 10–20 KB below the notified cap.',
+    ],
+    relatedToolIds: ['pdf-merge', 'pdf-split', 'image-to-pdf', 'image-compressor'],
     faqs: [
       {
         q: 'Which preset is safest for Domicile, Category, and Revenue Fard PDFs?',
@@ -2340,6 +2471,12 @@ const TOOL_RICH_SPECS: Record<string, ToolRichSpec> = {
     ],
     specsNote:
       'Even front daylight facing a plain doorway with zero harsh flash shadows behind the head produces the cleanest automated hair and shoulder separation.',
+    commonMistakes: [
+      'Wearing a bright white shirt against a pale white wall without shoulder contrast can cause segmentation to trim collar edges—wear a medium or dark collared top for crisp cutouts.',
+      'Uploading a transparent PNG portrait directly to SSC, JKSSB, or RRB forms instead of choosing a solid white backdrop and exporting as JPEG.',
+      'Using heavy smartphone beauty filters before background removal, which softens hair strands and creates artificial halo outlines.',
+    ],
+    relatedToolIds: ['passport-photo-maker', 'png-to-jpg', 'image-compressor', 'image-resizer'],
     faqs: [
       {
         q: 'Should I upload a transparent PNG cutout directly to SSC or JKSSB?',
@@ -2373,6 +2510,11 @@ const TOOL_RICH_SPECS: Record<string, ToolRichSpec> = {
     ],
     specsNote:
       'Maintaining exact physical aspect ratios protects against automated biometric distortion rejection that happens when rectangular smartphone photos are squeezed directly into passport boxes.',
+    commonMistakes: [
+      'Printing the A4 multi-copy photo sheet with "Fit to Page" enabled instead of "100% Actual Size", which shrinks every 35×45 mm passport cutout slightly.',
+      'Using a selfie taken too close to the lens, which distorts facial proportions and crops out ear margins required by passport and OTR portals.',
+    ],
+    relatedToolIds: ['background-remover', 'image-compressor', 'image-resizer', 'signature-resizer'],
     faqs: [
       {
         q: 'What printer scale setting should I choose for the 8-copy or 16-copy A4 sheet?',
@@ -2406,6 +2548,11 @@ const TOOL_RICH_SPECS: Record<string, ToolRichSpec> = {
     ],
     specsNote:
       'Signing on ruled lined paper or using faint pale gel pens hurts cleanup thresholds; plain white printer paper plus dark ballpoint ink delivers crisp scanner-grade contrast.',
+    commonMistakes: [
+      'Signing in ALL CAPITAL BLOCK LETTERS or on ruled notebook paper—most boards (SSC, IBPS, JKSSB) invalidate block-capital signatures during document verification.',
+      'Leaving wide empty margins around a tiny signature, which forces portals to shrink the actual ink strokes until they become unreadable.',
+    ],
+    relatedToolIds: ['image-compressor', 'image-resizer', 'png-to-jpg', 'passport-photo-maker'],
     faqs: [
       {
         q: 'Why do examination boards reject signatures signed in ALL CAPS or on lined pages?',
@@ -2439,6 +2586,12 @@ const TOOL_RICH_SPECS: Record<string, ToolRichSpec> = {
     ],
     specsNote:
       'Remember that converting an already-compressed JPG into PNG freezes existing pixels losslessly—it stops future degradation, though PNG files naturally take more kilobytes than JPEGs.',
+    commonMistakes: [
+      'Expecting JPG-to-PNG conversion to restore detail already lost in a heavily compressed WhatsApp photo; always start from the original sharp scan when possible.',
+      'Uploading lossless PNG files to government exam portals that strictly validate .jpg/.jpeg MIME headers and reject larger PNG byte sizes.',
+      'Assuming PNG conversion automatically strips the background—use Background Remover to create a transparent alpha cutout.',
+    ],
+    relatedToolIds: ['png-to-jpg', 'background-remover', 'image-resizer', 'image-compressor'],
     faqs: [
       {
         q: 'Why does a 45 KB JPG become 240 KB after converting to PNG?',
@@ -2472,6 +2625,12 @@ const TOOL_RICH_SPECS: Record<string, ToolRichSpec> = {
     ],
     specsNote:
       'Pre-filling pure white before RGB encoding guarantees predictable brightness across older portal scripts that strip alpha transparency channels blindly.',
+    commonMistakes: [
+      'Simply renaming a ".png" file extension to ".jpg" in your phone file manager—recruitment portals inspect actual binary headers and reject disguised PNG files.',
+      'Setting JPEG quality too low (below 50%) on small text screenshots or handwritten signatures, which introduces fuzzy ringing artifacts around black ink.',
+      'Forgetting to check pixel dimensions after format conversion—if the portal requires exact pixels (e.g. 200×230 px), follow up with Image Resizer.',
+    ],
+    relatedToolIds: ['jpg-to-png', 'image-compressor', 'signature-resizer', 'image-resizer'],
     faqs: [
       {
         q: 'Why do transparent PNG signatures turn into a black rectangle on some exam forms?',
@@ -2500,11 +2659,17 @@ const TOOL_RICH_SPECS: Record<string, ToolRichSpec> = {
     workflow: [
       'Select the sideways PDF scan or sensitive identity document you want prepared.',
       'Click rotate buttons to orient skewed pages cleanly upright.',
-      'Optionally enter a concise diagonal purpose label (for example: "Submitted for Bank KYC · Nov 2026") and tune opacity.',
+      'Optionally enter a concise diagonal purpose label (for example: "Submitted for Bank KYC · Dec 2026") and tune opacity.',
       'Generate and inspect every rotated/watermarked page before sharing or printing.',
     ],
     specsNote:
       'Stamping low-opacity diagonal purpose notes across identity PDFs clarifies submission context and deters unauthorized reuse while keeping QR codes and serial numbers scannable.',
+    commonMistakes: [
+      'Applying dark, high-opacity watermarks directly over QR codes, Aadhaar numbers, or Tehsildar signatures, which can cause automated e-KYC or officer verification to fail.',
+      'Stamping a watermark onto official certificates meant for government recruitment portals that explicitly require clean, unaltered original scans.',
+      'Rotating a file inside a temporary PDF viewer without saving—permanent dictionary rotation ensures every examiner sees pages upright.',
+    ],
+    relatedToolIds: ['pdf-merge', 'pdf-compressor', 'pdf-metadata-cleaner', 'pdf-split'],
     faqs: [
       {
         q: 'Does page rotation stick permanently when clerks open the PDF on office Windows PCs?',
@@ -2538,6 +2703,12 @@ const TOOL_RICH_SPECS: Record<string, ToolRichSpec> = {
     ],
     specsNote:
       'Stripping trailer dictionary tags modifies zero visible layout coordinates while removing personal workstation names and automated scanner software signatures.',
+    commonMistakes: [
+      'Running digitally signed government PDFs (such as e-signed DigiLocker or e-UNNAT certificates carrying cryptographic DSC signatures) through metadata cleaners can invalidate their digital signature—only sanitize resumes, scans, and non-signed packets.',
+      'Forgetting to rename the saved file itself (e.g., removing personal draft version numbers from the filename) after scrubbing internal metadata.',
+      'Assuming metadata cleaning hides visible contact numbers or watermarks printed inside page content—always review the actual PDF pages before sharing publicly.',
+    ],
+    relatedToolIds: ['pdf-watermark-rotate', 'pdf-compressor', 'pdf-merge', 'pdf-split'],
     faqs: [
       {
         q: 'Will wiping PDF metadata erase any visible signature, stamp, or resume line?',
@@ -2607,6 +2778,17 @@ export function renderToolDetailSubstantiveHtml(tool: ToolItem): string {
       </section>
 
       ${
+        rich?.commonMistakes && rich.commonMistakes.length > 0
+          ? `<section style="background:#FFFBEB; border:1px solid #FDE68A; border-radius:10px; padding:16px; margin-bottom:16px;">
+        <h2 style="font-size:18px; font-weight:700; color:#101A36; margin:0 0 8px 0;">Common ${safeName} Mistakes to Avoid</h2>
+        <ul style="padding-left:20px; font-size:14px; color:#334155; margin:0;">
+          ${rich.commonMistakes.map((m) => `<li>${escapeHtml(m)}</li>`).join('')}
+        </ul>
+      </section>`
+          : ''
+      }
+
+      ${
         rich && rich.faqs.length > 0
           ? `<section style="margin-bottom:18px;">
         <h2 style="font-size:18px; font-weight:700; color:#101A36; margin:0 0 10px 0;">${safeName} Questions</h2>
@@ -2625,12 +2807,30 @@ export function renderToolDetailSubstantiveHtml(tool: ToolItem): string {
           : ''
       }
 
-      <details style="border:1px solid #E2E8F0; border-radius:8px; padding:10px 12px; margin-bottom:18px; background:#ECFDF5; font-size:13px;">
+      ${
+        rich?.relatedToolIds && rich.relatedToolIds.length > 0
+          ? `<section data-audit-boilerplate="true" style="margin-bottom:16px; padding-top:12px; border-top:1px solid #E2E8F0;">
+        <h2 style="font-size:16px; font-weight:700; color:#101A36; margin:0 0 8px 0;">Related Document Tools</h2>
+        <ul style="padding-left:20px; font-size:14px; color:#334155; margin:0;">
+          ${rich.relatedToolIds
+            .map((rid) => TOOLS_LIST.find((t) => t.id === rid))
+            .filter((t): t is ToolItem => Boolean(t))
+            .map(
+              (rel) =>
+                `<li><a href="/tools/${escapeHtml(rel.id)}" style="color:#1F9D6B; font-weight:600; text-decoration:none;">${escapeHtml(rel.name)}</a> — ${escapeHtml(rel.shortDescription)}</li>`
+            )
+            .join('')}
+        </ul>
+      </section>`
+          : ''
+      }
+
+      <details data-audit-boilerplate="true" style="border:1px solid #E2E8F0; border-radius:8px; padding:10px 12px; margin-bottom:18px; background:#ECFDF5; font-size:13px;">
         <summary style="font-weight:700; color:#101A36; cursor:pointer;">Local Privacy &amp; Portal Spec Check</summary>
         <p style="margin:6px 0 0 0; color:#334155;">${safeName} processes files offline inside your device browser (zero server upload). Verify final pixel/KB figures with <a href="/calculators" style="color:#1F9D6B; font-weight:700;">Citizen Calculators</a>.</p>
       </details>
 
-      <div style="display:flex; flex-wrap:wrap; gap:10px;">
+      <div data-audit-boilerplate="true" style="display:flex; flex-wrap:wrap; gap:10px;">
         <a href="/tools" style="background:#101A36; color:#ffffff; font-weight:700; font-size:14px; padding:10px 18px; border-radius:10px; text-decoration:none;">All Document Tools</a>
         <a href="/calculators" style="background:#1F9D6B; color:#ffffff; font-weight:700; font-size:14px; padding:10px 18px; border-radius:10px; text-decoration:none;">Photo Spec Inspector</a>
       </div>
@@ -2707,9 +2907,15 @@ export function renderCategorySubstantiveHtml(
         <p style="margin:0 0 8px 0;">
           All countdown dates on this page follow Indian Standard Time (<code>Asia/Kolkata</code>) and display exact closing times where explicitly notified by JKSSB, SSC, RRB, Kashmir University, Cluster University Srinagar, or IGNOU. Notifications whose closing date has already passed are automatically removed from this active tracker and tagged <strong>Closed</strong> on their individual summary pages.
         </p>
-        <p style="margin:0;">
+        <p style="margin:0 0 10px 0;">
           Avoid waiting for the final few hours before a deadline, as official recruitment and examination portals frequently slow down under heavy traffic. Always confirm fee payment cutoffs and edit-window notices on the issuing authority's primary website, or reach CSC DOST desk at <a href="tel:+917006833767" style="color:#1F9D6B; font-weight:700;">+91 70068 33767</a> (<a href="/contact-us" style="color:#1F9D6B; font-weight:600;">Sangran Qazigund, Anantnag</a>) for assisted online submission during working hours (Mon–Sat, 9 AM–7 PM IST). Browse full directories: <a href="/jobs" style="color:#1F9D6B; font-weight:600;">Jobs</a> · <a href="/education" style="color:#1F9D6B; font-weight:600;">Education</a> · <a href="/archive" style="color:#1F9D6B; font-weight:600;">Notice Archive</a>.
         </p>
+        <h3 style="font-size:15px; font-weight:700; color:#101A36; margin:10px 0 6px 0;">Last-Minute Application Checklist Before Closing Date</h3>
+        <ul style="padding-left:20px; margin:0;">
+          <li><strong>Separate fee payment cutoff:</strong> Many SSC, RRB, and JKSSB notices keep online fee payment open 24 hours after registration closes—verify both dates inside the official PDF.</li>
+          <li><strong>Prepare compliant uploads early:</strong> Resize your passport photo, running-hand signature, and merged certificate PDF in advance using our free <a href="/tools" style="color:#1F9D6B; font-weight:600;">Browser Document Tools</a>.</li>
+          <li><strong>Save final acknowledgment PDF:</strong> Download and retain the submitted form copy and UPI/SBI Collect transaction reference number until final selection or result publication.</li>
+        </ul>
       </section>
       ${renderSsrPolicyFooterHtml()}
     </main>

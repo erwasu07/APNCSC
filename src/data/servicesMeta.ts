@@ -1,3 +1,8 @@
+export interface ServiceFaqItem {
+  question: string;
+  answer: string;
+}
+
 export interface ServiceItem {
   id: string;
   name: string;
@@ -16,8 +21,13 @@ export interface ServiceItem {
   rejectionReasons?: string[];
   stepFlow?: string[];
   staffChecks?: string[];
+  importantInstructions?: string[];
+  faqs?: ServiceFaqItem[];
+  relatedServiceIds?: string[];
   publicationStatus?: 'published' | 'draft' | 'archived';
   robotsNoindex?: boolean;
+  indexingApproved?: boolean;
+  requiresManualFeeVerification?: boolean;
   duplicateOfId?: string;
   lastVerifiedDate?: string;
   updatedAt?: string;

@@ -1,7 +1,8 @@
 import type { ServiceItem } from './data/servicesMeta';
+import { applyServiceEnrichments } from './data/serviceEnrichments';
 export { CATEGORY_LABELS, type ServiceItem } from './data/servicesMeta';
 
-export const SERVICES_LIST: ServiceItem[] = [
+const BASE_SERVICES_LIST: ServiceItem[] = [
   // CSC Services
   {
     id: 'csc-pan',
@@ -733,4 +734,7 @@ export const SERVICES_LIST: ServiceItem[] = [
     price: '₹70 (Portal Fee)'
   }
 ];
+
+export const SERVICES_LIST: ServiceItem[] = applyServiceEnrichments(BASE_SERVICES_LIST);
+
 

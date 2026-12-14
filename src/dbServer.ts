@@ -2165,6 +2165,7 @@ export interface ServiceHealthOverride {
   id: string;
   publicationStatus?: 'published' | 'draft' | 'archived';
   robotsNoindex?: boolean;
+  indexingApproved?: boolean;
   duplicateOfId?: string;
   name?: string;
   description?: string;
@@ -2194,6 +2195,7 @@ export interface ServiceClusterOverrideRecord {
   officialSources?: Array<{ label: string; url: string }>;
   perServiceDifferences?: Record<string, string>;
   lastVerifiedDate?: string;
+  indexingApproved?: boolean;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -2232,7 +2234,10 @@ export interface ContentHealthLog {
     | 'service_csv_import'
     | 'service_cluster_save'
     | 'approve_service_merge'
-    | 'revert_service_merge';
+    | 'revert_service_merge'
+    | 'approve_service_indexing'
+    | 'approve_cluster_indexing'
+    | 'hold_cluster_noindex';
   actor: string;
   timestamp: string;
   details: string;

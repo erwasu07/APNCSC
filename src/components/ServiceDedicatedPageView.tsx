@@ -9,6 +9,8 @@ import {
   Clock,
   ExternalLink,
   GitMerge,
+  HelpCircle,
+  Info,
   MessageCircle,
   PhoneCall,
   Printer,
@@ -95,18 +97,61 @@ export default function ServiceDedicatedPageView({
       url: `https://www.cscdost.com/service/${encodeURIComponent(service.id)}`,
     });
 
+    const faqScriptId = 'csc-service-faq-schema';
+    let faqScriptEl = document.getElementById(faqScriptId) as HTMLScriptElement | null;
+    if (facts.faqs.length > 0) {
+      if (!faqScriptEl) {
+        faqScriptEl = document.createElement('script');
+        faqScriptEl.id = faqScriptId;
+        faqScriptEl.type = 'application/ld+json';
+        document.head.appendChild(faqScriptEl);
+      }
+      faqScriptEl.textContent = JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'FAQPage',
+        mainEntity: facts.faqs.map((faq) => ({
+          '@type': 'Question',
+          name: faq.question,
+          acceptedAnswer: {
+            '@type': 'Answer',
+            text: faq.answer,
+          },
+        })),
+      });
+    } else if (faqScriptEl) {
+      faqScriptEl.remove();
+    }
+
     return () => {
       try {
         document.getElementById(scriptId)?.remove();
+        document.getElementById(faqScriptId)?.remove();
       } catch {}
     };
-  }, [service, categoryTitle]);
+  }, [service, categoryTitle, facts.faqs]);
 
   const relatedServices = useMemo(() => {
-    return allServices
-      .filter((s) => s.id !== service.id && s.category === service.category && !s.duplicateOfId)
-      .slice(0, 4);
-  }, [allServices, service]);
+    const byId = new Map(allServices.map((s) => [s.id, s]));
+    const picked: ServiceItem[] = [];
+    const seen = new Set<string>([service.id]);
+    for (const relId of facts.relatedServiceIds) {
+      const found = byId.get(relId);
+      if (found && !seen.has(found.id) && !found.duplicateOfId) {
+        picked.push(found);
+        seen.add(found.id);
+      }
+    }
+    if (picked.length < 4) {
+      for (const s of allServices) {
+        if (picked.length >= 4) break;
+        if (!seen.has(s.id) && s.category === service.category && !s.duplicateOfId) {
+          picked.push(s);
+          seen.add(s.id);
+        }
+      }
+    }
+    return picked.slice(0, 4);
+  }, [allServices, service, facts.relatedServiceIds]);
 
   const navigateRoute = (href: string) => {
     if (href === '/services') {
@@ -388,6 +433,50 @@ export default function ServiceDedicatedPageView({
                     </li>
                   ))}
                 </ul>
+              </Card>
+            )}
+
+            {facts.importantInstructionsFromStoredData && facts.importantInstructions.length > 0 && (
+              <Card className="p-4 sm:p-5 space-y-3 text-start">
+                <div className="flex items-center gap-2">
+                  <Info className="w-4 h-4 text-[#2563EB] shrink-0" aria-hidden="true" />
+                  <h2 className="text-lg font-bold text-[var(--text-primary)] m-0">
+                    Important Instructions — {service.name}
+                  </h2>
+                </div>
+                <ul className="space-y-2 list-disc pl-5 m-0 text-sm text-[var(--text-secondary)]">
+                  {facts.importantInstructions.map((note, idx) => (
+                    <li key={`${service.id}-instr-${idx}`} className="leading-relaxed">
+                      {note}
+                    </li>
+                  ))}
+                </ul>
+              </Card>
+            )}
+
+            {facts.faqsFromStoredData && facts.faqs.length > 0 && (
+              <Card className="p-4 sm:p-5 space-y-3 text-start">
+                <div className="flex items-center gap-2">
+                  <HelpCircle className="w-4 h-4 text-[#1F9D6B] shrink-0" aria-hidden="true" />
+                  <h2 className="text-lg font-bold text-[var(--text-primary)] m-0">
+                    Frequently Asked Questions — {service.name}
+                  </h2>
+                </div>
+                <div className="space-y-2.5">
+                  {facts.faqs.map((faq, idx) => (
+                    <details
+                      key={`${service.id}-faq-${idx}`}
+                      className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5"
+                    >
+                      <summary className="text-sm font-bold text-[var(--text-primary)] cursor-pointer select-none">
+                        {faq.question}
+                      </summary>
+                      <p className="mt-2 mb-0 text-sm text-[var(--text-secondary)] leading-relaxed">
+                        {faq.answer}
+                      </p>
+                    </details>
+                  ))}
+                </div>
               </Card>
             )}
 

@@ -226,3 +226,175 @@ export function validatePostPublishQuality(
     copiedCheck,
   };
 }
+
+export interface AutomatedArticleQualityInput {
+  title?: string;
+  shortInfo?: string;
+  summary?: string;
+  eligibility?: string;
+  postDate?: string;
+  startDate?: string;
+  lastDate?: string;
+  officialLink?: string;
+  officialNotificationUrl?: string;
+  howToApply?: string[];
+  documentsRequired?: string[];
+  faq?: Array<{ question?: string; answer?: string }>;
+  sourceExcerpt?: string;
+  minAllowedPostDateDdMmYyyy?: string;
+}
+
+export interface AutomatedArticleQualityResult {
+  passed: boolean;
+  blockAutoPublish: boolean;
+  errors: string[];
+  warnings: string[];
+  wordCount: number;
+  repetitiveSentenceCount: number;
+}
+
+function parseDdMmYyyySafe(raw?: string): number | null {
+  const s = String(raw || '').trim();
+  const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (!m) return null;
+  const d = Number(m[1]);
+  const mo = Number(m[2]);
+  const y = Number(m[3]);
+  if (y < 2000 || y > 2035 || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {
+    return null;
+  }
+  return dt.getTime();
+}
+
+const GENERIC_PLACEHOLDER_PATTERNS: RegExp[] = [
+  /\[verify\]/i,
+  /\btbd\b/i,
+  /\blorem ipsum\b/i,
+  /\bcoming soon\b/i,
+  /\bask us\b/i,
+  /\bcheck website for details\b/i,
+  /\brefer official website for all details\b/i,
+  /\bclick here to view\b/i,
+];
+
+/**
+ * Automated Quality Gate for Daily Auto-Updater drafts.
+ * Prevents incomplete articles, fabricated details, bad/inconsistent dates,
+ * broken/unverified links, repetitive content, and generic descriptions from
+ * ever auto-publishing—holding flagged items strictly in Draft-Only Mode.
+ */
+export function validateAutomatedArticleQuality(
+  input: AutomatedArticleQualityInput
+): AutomatedArticleQualityResult {
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  const title = String(input.title || '').trim();
+  const shortInfo = String(input.shortInfo || '').trim();
+  const summary = String(input.summary || '').trim();
+  const primaryDesc = shortInfo || summary;
+
+  if (!title || countWords(title) < 4 || title.length < 18) {
+    errors.push('Title is too short or incomplete (minimum 4 words required).');
+  }
+  if (/^(notice|circular|notification|update|click here|download pdf|view|new)$/i.test(title)) {
+    errors.push('Generic non-descriptive notice title detected.');
+  }
+
+  if (countWords(primaryDesc) < 15) {
+    errors.push('Article overview/description is incomplete (under 15 meaningful words).');
+  }
+  for (const pat of GENERIC_PLACEHOLDER_PATTERNS) {
+    if (pat.test(`${title} ${shortInfo} ${summary}`)) {
+      errors.push(`Placeholder or generic filler detected (${pat.source}).`);
+      break;
+    }
+  }
+
+  const officialUrl = String(input.officialNotificationUrl || input.officialLink || '').trim();
+  if (!isValidHttpUrl(officialUrl)) {
+    errors.push('Official notification link is missing or malformed.');
+  } else {
+    try {
+      const u = new URL(officialUrl);
+      const host = u.hostname.toLowerCase();
+      if (
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host.endsWith('.local') ||
+        host === 'example.com' ||
+        host === 'www.cscdost.com'
+      ) {
+        errors.push(`Invalid or non-official source host: ${host}`);
+      }
+    } catch {
+      errors.push('Official URL failed strict URL parsing.');
+    }
+  }
+
+  const postMs = parseDdMmYyyySafe(input.postDate);
+  const startMs = parseDdMmYyyySafe(input.startDate);
+  const lastMs = parseDdMmYyyySafe(input.lastDate);
+  if (input.postDate && postMs === null) {
+    warnings.push(`Unrecognized publication date format: "${input.postDate}".`);
+  }
+  if (postMs !== null && input.minAllowedPostDateDdMmYyyy) {
+    const cutoffMs = parseDdMmYyyySafe(input.minAllowedPostDateDdMmYyyy);
+    if (cutoffMs !== null && postMs < cutoffMs) {
+      errors.push(`Publication date (${input.postDate}) precedes active cutoff (${input.minAllowedPostDateDdMmYyyy}).`);
+    }
+  }
+  if (startMs !== null && lastMs !== null && lastMs < startMs) {
+    errors.push(`Inconsistent dates: closing date (${input.lastDate}) is earlier than start date (${input.startDate}).`);
+  }
+  if (postMs !== null && lastMs !== null && lastMs < postMs - 365 * 86400_000) {
+    errors.push(`Stale or inconsistent closing date (${input.lastDate}) relative to post date (${input.postDate}).`);
+  }
+
+  const combinedParts = [
+    title,
+    shortInfo,
+    summary,
+    String(input.eligibility || ''),
+    ...(Array.isArray(input.howToApply) ? input.howToApply : []),
+    ...(Array.isArray(input.documentsRequired) ? input.documentsRequired : []),
+    ...(Array.isArray(input.faq) ? input.faq.map((f) => `${f.question || ''} ${f.answer || ''}`) : []),
+  ].filter(Boolean);
+  const combinedText = combinedParts.join('. ');
+  const wordCount = countWords(combinedText);
+
+  // Detect repetitive sentences across generated sections
+  const sentences = splitIntoSentences(combinedText).map(normalizeSentenceForCompare).filter((s) => s.length >= 25);
+  const seenSentences = new Set<string>();
+  let repetitiveSentenceCount = 0;
+  for (const s of sentences) {
+    if (seenSentences.has(s)) repetitiveSentenceCount++;
+    else seenSentences.add(s);
+  }
+  if (repetitiveSentenceCount >= 2 || (sentences.length >= 5 && repetitiveSentenceCount / sentences.length > 0.2)) {
+    warnings.push(`Repetitive content detected (${repetitiveSentenceCount} repeated sentence(s)) — review before publishing.`);
+  }
+
+  if (input.sourceExcerpt) {
+    const copyCheck = checkConsecutiveCopiedSentences(combinedText, input.sourceExcerpt, 2);
+    if (copyCheck.hasExcessiveCopy) {
+      warnings.push(`Copied text overlap (${copyCheck.runLength} consecutive sentences match raw PDF excerpt).`);
+    }
+  }
+
+  if (wordCount < 120) {
+    warnings.push(`Generated article body is concise (${wordCount} words) — verify official PDF and add details before publishing.`);
+  }
+
+  return {
+    passed: errors.length === 0,
+    blockAutoPublish: errors.length > 0 || warnings.length > 0,
+    errors,
+    warnings,
+    wordCount,
+    repetitiveSentenceCount,
+  };
+}
+

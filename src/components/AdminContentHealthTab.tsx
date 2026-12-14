@@ -21,7 +21,7 @@ import type { ServiceItem } from '../servicesData';
 interface ContentHealthItem {
   id: string;
   url: string;
-  kind: 'post' | 'guide' | 'static' | 'service' | 'tool';
+  kind: 'post' | 'guide' | 'static' | 'service' | 'tool' | 'cluster';
   title: string;
   auditClass: 'A' | 'B' | 'C' | 'D';
   wordCount: number;
@@ -29,6 +29,15 @@ interface ContentHealthItem {
   hasLastUpdated: boolean;
   publicationStatus?: 'published' | 'draft' | 'archived';
   robotsNoindex?: boolean;
+  indexingStatus?:
+    | 'indexed'
+    | 'eligible_for_review'
+    | 'needs_verification'
+    | 'excluded_duplicate'
+    | 'excluded_stale'
+    | 'draft';
+  qualityReady?: boolean;
+  indexingApproved?: boolean;
   duplicateOfId?: string;
   hasVerifyPlaceholders?: boolean;
   missingVerifyFields?: string[];
@@ -84,6 +93,23 @@ interface MergeClusterSuggestion {
   approved: boolean;
   approvedAt?: string | null;
   approvedBy?: string | null;
+  qualityReady?: boolean;
+  isIndexable?: boolean;
+  wordCount?: number;
+}
+
+interface ProposedMergeItem {
+  sourceId: string;
+  sourceUrl: string;
+  sourceTitle: string;
+  targetId: string;
+  targetUrl: string;
+  targetTitle: string;
+  kind: 'post' | 'service';
+  confidence: 'verified' | 'high' | 'moderate';
+  reason: string;
+  alreadyLinked: boolean;
+  jaccard: number;
 }
 
 interface ContentHealthLogEntry {
@@ -107,9 +133,10 @@ const FLAG_VERIFY_HINT = (val?: string) => {
 export default function AdminContentHealthTab({ adminToken }: AdminContentHealthTabProps) {
   const [items, setItems] = useState<ContentHealthItem[]>([]);
   const [mergeClusters, setMergeClusters] = useState<MergeClusterSuggestion[]>([]);
+  const [proposedMerges, setProposedMerges] = useState<ProposedMergeItem[]>([]);
   const [logs, setLogs] = useState<ContentHealthLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [classFilter, setClassFilter] = useState<'BCD' | 'ALL' | 'A' | 'B' | 'C' | 'D'>('BCD');
+  const [classFilter, setClassFilter] = useState<'BCD' | 'READY' | 'ALL' | 'A' | 'B' | 'C' | 'D'>('BCD');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusMessage, setStatusMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -173,6 +200,7 @@ export default function AdminContentHealthTab({ adminToken }: AdminContentHealth
       }
       setItems(data.items || []);
       setMergeClusters(data.mergeClusters || []);
+      setProposedMerges(data.proposedMerges || []);
       setLogs(data.logs || []);
     } catch {
       setStatusMessage({ type: 'err', text: 'Network error loading Content Health data.' });
@@ -192,6 +220,7 @@ export default function AdminContentHealthTab({ adminToken }: AdminContentHealth
       C: items.filter((i) => i.auditClass === 'C').length,
       D: items.filter((i) => i.auditClass === 'D').length,
       noindex: items.filter((i) => i.robotsNoindex).length,
+      readyForReview: items.filter((i) => i.indexingStatus === 'eligible_for_review').length,
       drafts: items.filter((i) => i.publicationStatus === 'draft').length,
       total: items.length,
     };
@@ -234,6 +263,7 @@ export default function AdminContentHealthTab({ adminToken }: AdminContentHealth
     const q = searchQuery.trim().toLowerCase();
     return items.filter((item) => {
       if (classFilter === 'BCD' && item.auditClass === 'A') return false;
+      if (classFilter === 'READY' && item.indexingStatus !== 'eligible_for_review') return false;
       if (['A', 'B', 'C', 'D'].includes(classFilter) && item.auditClass !== classFilter) return false;
       if (!q) return true;
       return (
@@ -441,9 +471,9 @@ export default function AdminContentHealthTab({ adminToken }: AdminContentHealth
 
   const handleQuickAction = async (
     id: string,
-    action: 'set_draft' | 'set_published' | 'mark_noindex' | 'clear_noindex' | 'merge_301',
+    action: 'set_draft' | 'set_published' | 'mark_noindex' | 'clear_noindex' | 'approve_indexing' | 'hold_noindex' | 'merge_301',
     targetId?: string,
-    kind: 'post' | 'service' = 'post'
+    kind: 'post' | 'service' | 'cluster' = 'post'
   ) => {
     setBusy(true);
     setStatusMessage(null);
@@ -606,7 +636,7 @@ export default function AdminContentHealthTab({ adminToken }: AdminContentHealth
       </div>
 
       {/* Summary Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-6 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-7 gap-2.5">
         <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3">
           <div className="text-[10px] font-bold uppercase text-emerald-600">Class A</div>
           <div className="text-xl font-extrabold text-[var(--text-primary)] mt-1">{summary.A}</div>
@@ -622,6 +652,10 @@ export default function AdminContentHealthTab({ adminToken }: AdminContentHealth
         <div className="rounded-xl border border-rose-500/30 bg-rose-500/5 p-3">
           <div className="text-[10px] font-bold uppercase text-rose-600">Class D</div>
           <div className="text-xl font-extrabold text-[var(--text-primary)] mt-1">{summary.D}</div>
+        </div>
+        <div className="rounded-xl border border-teal-500/30 bg-teal-500/5 p-3">
+          <div className="text-[10px] font-bold uppercase text-teal-600">Ready to Index</div>
+          <div className="text-xl font-extrabold text-[var(--text-primary)] mt-1">{summary.readyForReview}</div>
         </div>
         <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-card)] p-3">
           <div className="text-[10px] font-bold uppercase text-[var(--text-muted)]">Noindex</div>
@@ -738,11 +772,76 @@ export default function AdminContentHealthTab({ adminToken }: AdminContentHealth
         </section>
       )}
 
+      {/* Proposed Duplicate Merges Preview (Individual Admin Approval Required) */}
+      {proposedMerges.length > 0 && (
+        <section className="bg-[var(--bg-card)] border border-rose-500/30 rounded-2xl p-4 space-y-3">
+          <div>
+            <h3 className="text-sm font-extrabold text-[var(--text-primary)] flex items-center gap-1.5 m-0">
+              <GitMerge className="w-4 h-4 text-rose-600" />
+              <span>Proposed Duplicate Merges Preview ({proposedMerges.length})</span>
+            </h3>
+            <p className="text-[11px] text-[var(--text-secondary)] m-0 mt-0.5">
+              Entity-verified duplicates only (same organization, exam/course, year, and notification scope). No 301 redirect is applied automatically — review and approve each merge individually.
+            </p>
+          </div>
+          <div className="space-y-2">
+            {proposedMerges.map((pm) => (
+              <div
+                key={`${pm.sourceId}->${pm.targetId}`}
+                className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded bg-rose-500/15 text-rose-600">
+                      {pm.confidence} duplicate
+                    </span>
+                    <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                      {pm.sourceUrl} → {pm.targetUrl}
+                    </span>
+                    {pm.alreadyLinked && (
+                      <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600">
+                        301 Active
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs font-bold text-[var(--text-primary)]">
+                    {pm.sourceTitle} <span className="text-[var(--text-muted)]">→</span> {pm.targetTitle}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)]">{pm.reason}</div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={pm.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-2.5 py-1.5 rounded-lg border border-[var(--border-default)] text-[11px] font-semibold text-[var(--text-secondary)] hover:bg-[var(--bg-card)]"
+                  >
+                    Compare
+                  </a>
+                  {!pm.alreadyLinked && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleQuickAction(pm.sourceId, 'merge_301', pm.targetId, pm.kind)}
+                      className="px-2.5 py-1.5 rounded-lg bg-purple-600 hover:bg-purple-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <GitMerge className="w-3 h-3" />
+                      <span>Approve 301 Merge</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* Filters */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {([
             ['BCD', `Needs Work (B/C/D: ${summary.B + summary.C + summary.D})`],
+            ['READY', `Ready for Indexing Review (${summary.readyForReview})`],
             ['C', `Class C (${summary.C})`],
             ['D', `Class D (${summary.D})`],
             ['B', `Class B (${summary.B})`],
@@ -804,6 +903,11 @@ export default function AdminContentHealthTab({ adminToken }: AdminContentHealth
                   <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded border border-[var(--border-default)] text-[var(--text-muted)]">
                     {item.kind}
                   </span>
+                  {item.indexingStatus === 'eligible_for_review' && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-teal-500/15 text-teal-700 dark:text-teal-300">
+                      READY FOR INDEX REVIEW
+                    </span>
+                  )}
                   {item.robotsNoindex && (
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-500/15 text-slate-600 dark:text-slate-300">
                       NOINDEX
@@ -846,68 +950,88 @@ export default function AdminContentHealthTab({ adminToken }: AdminContentHealth
                 )}
               </div>
 
-              {(item.kind === 'post' || item.kind === 'service') && (
+              {(item.kind === 'post' || item.kind === 'service' || item.kind === 'cluster') && (
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => openEnrichModal(item)}
-                    className="px-2.5 py-1.5 rounded-lg bg-[#101A36] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:bg-[#1E2B4F]"
-                  >
-                    <Edit3 className="w-3 h-3" />
-                    <span>{item.kind === 'service' ? 'Edit & Verify' : 'Edit & Enrich'}</span>
-                  </button>
-
-                  {item.publicationStatus === 'draft' ? (
+                  {(item.kind === 'post' || item.kind === 'service') && (
                     <button
                       type="button"
-                      disabled={busy}
-                      onClick={() => handleQuickAction(item.id, 'set_published', undefined, item.kind === 'service' ? 'service' : 'post')}
-                      className="px-2.5 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-600 text-[11px] font-bold cursor-pointer hover:bg-emerald-500/10"
+                      onClick={() => openEnrichModal(item)}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#101A36] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:bg-[#1E2B4F]"
                     >
-                      Publish
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleQuickAction(item.id, 'set_draft', undefined, item.kind === 'service' ? 'service' : 'post')}
-                      className="px-2.5 py-1.5 rounded-lg border border-[var(--border-default)] text-[var(--text-secondary)] text-[11px] font-semibold cursor-pointer hover:bg-[var(--bg-subtle)]"
-                    >
-                      Set Draft
+                      <Edit3 className="w-3 h-3" />
+                      <span>{item.kind === 'service' ? 'Edit & Verify' : 'Edit & Enrich'}</span>
                     </button>
                   )}
 
-                  {item.robotsNoindex ? (
+                  {(item.kind === 'post' || item.kind === 'service') &&
+                    (item.publicationStatus === 'draft' ? (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleQuickAction(item.id, 'set_published', undefined, item.kind === 'service' ? 'service' : 'post')}
+                        className="px-2.5 py-1.5 rounded-lg border border-emerald-500/40 text-emerald-600 text-[11px] font-bold cursor-pointer hover:bg-emerald-500/10"
+                      >
+                        Publish
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => handleQuickAction(item.id, 'set_draft', undefined, item.kind === 'service' ? 'service' : 'post')}
+                        className="px-2.5 py-1.5 rounded-lg border border-[var(--border-default)] text-[var(--text-secondary)] text-[11px] font-semibold cursor-pointer hover:bg-[var(--bg-subtle)]"
+                      >
+                        Set Draft
+                      </button>
+                    ))}
+
+                  {(item.kind === 'post' || item.kind === 'service' || item.kind === 'cluster') &&
+                    (item.robotsNoindex ? (
+                      <button
+                        type="button"
+                        disabled={busy || ((item.kind === 'service' || item.kind === 'cluster') && !item.qualityReady)}
+                        onClick={() =>
+                          handleQuickAction(
+                            item.id,
+                            item.kind === 'post' ? 'clear_noindex' : 'approve_indexing',
+                            undefined,
+                            item.kind as 'post' | 'service' | 'cluster'
+                          )
+                        }
+                        className="px-2.5 py-1.5 rounded-lg border border-teal-500/40 bg-teal-500/10 text-teal-700 dark:text-teal-300 disabled:opacity-40 text-[11px] font-bold cursor-pointer hover:bg-teal-500/20"
+                      >
+                        {item.kind === 'post' ? 'Allow Index' : 'Approve Indexing'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          handleQuickAction(
+                            item.id,
+                            item.kind === 'cluster' ? 'hold_noindex' : 'mark_noindex',
+                            undefined,
+                            item.kind as 'post' | 'service' | 'cluster'
+                          )
+                        }
+                        className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 text-amber-600 text-[11px] font-bold cursor-pointer hover:bg-amber-500/10"
+                      >
+                        Mark Noindex
+                      </button>
+                    ))}
+
+                  {(item.kind === 'post' || item.kind === 'service') && (
                     <button
                       type="button"
-                      disabled={busy}
-                      onClick={() => handleQuickAction(item.id, 'clear_noindex', undefined, item.kind === 'service' ? 'service' : 'post')}
-                      className="px-2.5 py-1.5 rounded-lg border border-[var(--border-default)] text-[var(--text-secondary)] text-[11px] font-semibold cursor-pointer hover:bg-[var(--bg-subtle)]"
+                      onClick={() => {
+                        setMergeSource(item);
+                        setMergeTargetId('');
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg border border-purple-500/40 text-purple-600 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:bg-purple-500/10"
                     >
-                      Allow Index
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => handleQuickAction(item.id, 'mark_noindex', undefined, item.kind === 'service' ? 'service' : 'post')}
-                      className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 text-amber-600 text-[11px] font-bold cursor-pointer hover:bg-amber-500/10"
-                    >
-                      Mark Noindex
+                      <GitMerge className="w-3 h-3" />
+                      <span>Merge 301</span>
                     </button>
                   )}
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMergeSource(item);
-                      setMergeTargetId('');
-                    }}
-                    className="px-2.5 py-1.5 rounded-lg border border-purple-500/40 text-purple-600 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer hover:bg-purple-500/10"
-                  >
-                    <GitMerge className="w-3 h-3" />
-                    <span>Merge 301</span>
-                  </button>
                 </div>
               )}
             </div>

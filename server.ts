@@ -22,6 +22,7 @@ import { KNOWN_DUPLICATE_MAP, resolvePostOrg } from './src/data/sarkariMigration
 import { SERVICES_LIST, ServiceItem } from './src/servicesData';
 import {
   SERVICE_MERGE_CLUSTERS,
+  DEFAULT_CLUSTER_HUB_OVERRIDES,
   getServiceClusterById,
   getClusterForServiceId,
   deriveStoredServiceFacts,
@@ -42,12 +43,15 @@ import {
   validateGuideReadyForPublish,
 } from './src/utils/guidesMerge';
 import {
+  analyzeSemanticDuplicatePair,
+  buildSemanticFingerprint,
   buildWordShingles,
   classifyAuditPage,
   detectOutboundOfficialLinks,
   evaluatePostCopyAndWords,
   jaccardSimilarity,
   stripBoilerplateForAudit,
+  type SemanticPageFingerprint,
 } from './src/utils/contentAuditRules';
 import { validatePostPublishQuality } from './src/utils/contentQualityValidator';
 import { PUBLIC_CONTACT_EMAIL } from './src/config/siteContact';
@@ -6250,6 +6254,12 @@ function getAllMergedServices(): ServiceItem[] {
         ...next,
         publicationStatus: ov.publicationStatus ?? next.publicationStatus,
         robotsNoindex: ov.robotsNoindex !== undefined ? ov.robotsNoindex : next.robotsNoindex,
+        indexingApproved:
+          ov.indexingApproved !== undefined
+            ? ov.indexingApproved
+            : ov.robotsNoindex === false
+              ? true
+              : next.indexingApproved,
         duplicateOfId: ov.duplicateOfId !== undefined ? ov.duplicateOfId : next.duplicateOfId,
         name: ov.name || next.name,
         description: ov.description !== undefined ? ov.description : next.description,
@@ -6273,11 +6283,29 @@ function getAllMergedServices(): ServiceItem[] {
     if (clusterTarget && !next.duplicateOfId) {
       next.duplicateOfId = clusterTarget;
       next.robotsNoindex = true;
+      next.indexingApproved = false;
     }
     return next;
   });
   cachedMergedServices = { revision: rev, items };
   return items;
+}
+
+function getEffectiveClusterHubOverride(
+  clusterId: string,
+  dbOverrides?: Record<string, ServiceClusterOverrideRecord>
+): ServiceClusterHubOverride {
+  const base = DEFAULT_CLUSTER_HUB_OVERRIDES[clusterId] || { clusterId, indexingApproved: false };
+  const stored = (dbOverrides || getServiceClusterOverrides())[clusterId];
+  if (!stored) {
+    return { ...base, clusterId, indexingApproved: Boolean(base.indexingApproved) };
+  }
+  return {
+    ...base,
+    ...stored,
+    clusterId,
+    indexingApproved: stored.indexingApproved === true,
+  };
 }
 
 function getClusterHubEvaluations(mergedServices: ServiceItem[]) {
@@ -6294,7 +6322,7 @@ function getClusterHubEvaluations(mergedServices: ServiceItem[]) {
 
   for (const c of SERVICE_MERGE_CLUSTERS) {
     const members = c.memberIds.map((id) => byId.get(id)).filter((s): s is ServiceItem => Boolean(s));
-    const override = (clusterOverrides[c.clusterId] || { clusterId: c.clusterId }) as ServiceClusterHubOverride;
+    const override = getEffectiveClusterHubOverride(c.clusterId, clusterOverrides);
     const html = renderServiceClusterHubHtml(c, members, override);
     const wordCount = extractMainTextWordCount(html).wordCount;
     const readiness = evaluateClusterHubReadiness(c, members, override, wordCount);
@@ -6305,6 +6333,7 @@ function getClusterHubEvaluations(mergedServices: ServiceItem[]) {
 
 function isServiceReadyAndIndexable(service: ServiceItem): {
   isIndexable: boolean;
+  qualityReady: boolean;
   wordCount: number;
   validation: ReturnType<typeof validateServiceReadyToPublish>;
 } {
@@ -6316,8 +6345,10 @@ function isServiceReadyAndIndexable(service: ServiceItem): {
     service.publicationStatus === 'archived' ||
     Boolean(service.duplicateOfId) ||
     Boolean(service.robotsNoindex);
+  const qualityReady = !isBlocked && validation.canPublish;
   return {
-    isIndexable: !isBlocked && validation.canPublish,
+    isIndexable: qualityReady && service.indexingApproved === true,
+    qualityReady,
     wordCount,
     validation,
   };
@@ -6596,35 +6627,35 @@ app.get('/api/staff/content-health', authenticateAdmin, (_req: Request, res: Res
   const svcOverrides = getServiceHealthOverrides();
   const approvedMerges = getApprovedServiceMerges();
   const publishedGuides = getPublishedMergedGuides(getGuideStates(), ALL_GUIDE_ARTICLES);
+  const { evaluations: clusterEvaluations } = getClusterHubEvaluations(allServices);
 
-  let auditMap = new Map<string, any>();
-  try {
-    const auditJsonPath = path.join(process.cwd(), 'reports', 'content_audit.json');
-    if (fs.existsSync(auditJsonPath)) {
-      const parsed = JSON.parse(fs.readFileSync(auditJsonPath, 'utf-8'));
-      if (Array.isArray(parsed?.pages)) {
-        for (const p of parsed.pages) {
-          if (p?.path) auditMap.set(p.path, p);
-        }
-      }
-    }
-  } catch {}
-
-  // Live pairwise shingle Jaccard across active non-duplicate posts, services & tools
-  const shingleCandidates: Array<{
-    path: string;
-    shingles: Set<string>;
-  }> = [];
+  // Live semantic duplicate analysis (entity-aware, boilerplate-stripped) across active pages
+  const semanticCandidates: SemanticPageFingerprint[] = [];
 
   const postMetricsMap = new Map<string, { wordCount: number; hasOfficialLink: boolean; hasLastUpdated: boolean }>();
+  const postById = new Map(allPosts.map((p) => [p.id, p]));
   for (const post of allPosts) {
-    if (!isPublishedSarkariItem(post) || post.duplicateOfId || KNOWN_DUPLICATE_MAP[post.id]) continue;
     const urlPath = `/post/${post.id}`;
     const html = renderPostSubstantiveHtml(post, allPosts);
     const metrics = extractMainTextWordCount(html);
     postMetricsMap.set(urlPath, metrics);
+    if (!isPublishedSarkariItem(post) || post.duplicateOfId || KNOWN_DUPLICATE_MAP[post.id]) continue;
     if (!post.robotsNoindex && !isStaleOver90Days(post)) {
-      shingleCandidates.push({ path: urlPath, shingles: buildWordShingles(stripBoilerplateForAudit(html), 5) });
+      const org = resolvePostOrg(post);
+      semanticCandidates.push(
+        buildSemanticFingerprint({
+          id: post.id,
+          path: urlPath,
+          kind: 'post',
+          title: post.title,
+          org,
+          category: post.category,
+          stage: post.postType || post.type,
+          advertisementNo: post.advertisementNo,
+          officialUrl: post.officialNotificationUrl || post.officialLink,
+          html,
+        })
+      );
     }
   }
 
@@ -6634,8 +6665,19 @@ app.get('/api/staff/content-health', authenticateAdmin, (_req: Request, res: Res
     const html = renderServiceSubstantiveHtml(svc);
     const metrics = extractMainTextWordCount(html);
     serviceMetricsMap.set(urlPath, metrics);
-    if (isServiceReadyAndIndexable(svc).isIndexable) {
-      shingleCandidates.push({ path: urlPath, shingles: buildWordShingles(stripBoilerplateForAudit(html), 5) });
+    if (!svc.duplicateOfId && svc.publicationStatus !== 'draft' && svc.publicationStatus !== 'archived') {
+      semanticCandidates.push(
+        buildSemanticFingerprint({
+          id: svc.id,
+          path: urlPath,
+          kind: 'service',
+          title: svc.name,
+          org: svc.issuingAuthority || svc.category,
+          category: svc.category,
+          officialUrl: svc.officialUrl,
+          html,
+        })
+      );
     }
   }
 
@@ -6645,19 +6687,104 @@ app.get('/api/staff/content-health', authenticateAdmin, (_req: Request, res: Res
     const html = renderToolDetailSubstantiveHtml(tool);
     const metrics = extractMainTextWordCount(html);
     toolMetricsMap.set(urlPath, metrics);
-    shingleCandidates.push({ path: urlPath, shingles: buildWordShingles(stripBoilerplateForAudit(html), 5) });
+    semanticCandidates.push(
+      buildSemanticFingerprint({
+        id: tool.id,
+        path: urlPath,
+        kind: 'tool',
+        title: tool.name,
+        org: 'CSC DOST Tools',
+        category: tool.categoryLabel,
+        html,
+      })
+    );
   }
 
-  const liveJaccardMap = new Map<string, { score: number; peer: string }>();
-  for (let i = 0; i < shingleCandidates.length; i++) {
-    for (let j = i + 1; j < shingleCandidates.length; j++) {
-      const a = shingleCandidates[i];
-      const b = shingleCandidates[j];
-      const score = jaccardSimilarity(a.shingles, b.shingles);
-      const prevA = liveJaccardMap.get(a.path);
-      if (!prevA || score > prevA.score) liveJaccardMap.set(a.path, { score, peer: b.path });
-      const prevB = liveJaccardMap.get(b.path);
-      if (!prevB || score > prevB.score) liveJaccardMap.set(b.path, { score, peer: a.path });
+  interface ProposedMergeItem {
+    sourceId: string;
+    sourceUrl: string;
+    sourceTitle: string;
+    targetId: string;
+    targetUrl: string;
+    targetTitle: string;
+    kind: 'post' | 'service';
+    confidence: 'verified' | 'high' | 'moderate';
+    reason: string;
+    alreadyLinked: boolean;
+    jaccard: number;
+  }
+
+  const semanticDupMap = new Map<
+    string,
+    {
+      isGenuineDuplicate: boolean;
+      score: number;
+      peer: string;
+      peerId: string;
+      peerTitle: string;
+      reason: string;
+      confidence: 'verified' | 'high' | 'moderate' | 'none';
+    }
+  >();
+  const proposedMerges: ProposedMergeItem[] = [];
+  const proposedMergeKeys = new Set<string>();
+
+  for (let i = 0; i < semanticCandidates.length; i++) {
+    for (let j = i + 1; j < semanticCandidates.length; j++) {
+      const a = semanticCandidates[i];
+      const b = semanticCandidates[j];
+      if (a.kind !== b.kind) continue;
+      const cmp = analyzeSemanticDuplicatePair(a, b);
+      if (cmp.isDuplicate) {
+        const mappedConfidence: 'verified' | 'high' | 'moderate' =
+          cmp.confidence === 'verified' ? 'verified' : cmp.confidence === 'high' ? 'high' : 'moderate';
+        const prevA = semanticDupMap.get(a.path);
+        if (!prevA || cmp.contentSimilarity > prevA.score) {
+          semanticDupMap.set(a.path, {
+            isGenuineDuplicate: true,
+            score: cmp.contentSimilarity,
+            peer: b.path,
+            peerId: b.id,
+            peerTitle: b.title,
+            reason: cmp.reason,
+            confidence: mappedConfidence,
+          });
+        }
+        const prevB = semanticDupMap.get(b.path);
+        if (!prevB || cmp.contentSimilarity > prevB.score) {
+          semanticDupMap.set(b.path, {
+            isGenuineDuplicate: true,
+            score: cmp.contentSimilarity,
+            peer: a.path,
+            peerId: a.id,
+            peerTitle: a.title,
+            reason: cmp.reason,
+            confidence: mappedConfidence,
+          });
+        }
+        if (a.kind === 'post' || a.kind === 'service') {
+          const pairKey = [a.id, b.id].sort().join('::');
+          if (!proposedMergeKeys.has(pairKey)) {
+            proposedMergeKeys.add(pairKey);
+            const wcA = (a.kind === 'post' ? postMetricsMap : serviceMetricsMap).get(a.path)?.wordCount || 0;
+            const wcB = (b.kind === 'post' ? postMetricsMap : serviceMetricsMap).get(b.path)?.wordCount || 0;
+            const [src, tgt] = wcA <= wcB ? [a, b] : [b, a];
+            proposedMerges.push({
+              sourceId: src.id,
+              sourceUrl: src.path,
+              sourceTitle: src.title,
+              targetId: tgt.id,
+              targetUrl: tgt.path,
+              targetTitle: tgt.title,
+              kind: a.kind,
+              confidence: mappedConfidence,
+              reason: cmp.reason,
+              alreadyLinked: false,
+              jaccard: cmp.contentSimilarity,
+            });
+          }
+        }
+      }
     }
   }
 
@@ -6672,8 +6799,35 @@ app.get('/api/staff/content-health', authenticateAdmin, (_req: Request, res: Res
       [post.shortInfo, post.summary, post.eligibility, ...(post.howToApply || [])].filter(Boolean).join(' '),
       post.sourceExcerpt
     );
-    const liveDup = liveJaccardMap.get(urlPath);
-    const highestJaccard = liveDup?.score || 0;
+    const knownDupEntry = KNOWN_DUPLICATE_MAP[post.id];
+    const knownDupTargetId = knownDupEntry?.canonicalId;
+    const effectiveDupTarget = post.duplicateOfId || knownDupTargetId;
+    const liveDup = semanticDupMap.get(urlPath);
+    const isGenuineDup = Boolean(effectiveDupTarget || liveDup?.isGenuineDuplicate);
+
+    if (knownDupTargetId) {
+      const targetPost = postById.get(knownDupTargetId);
+      const pairKey = [post.id, knownDupTargetId].sort().join('::');
+      if (!proposedMergeKeys.has(pairKey)) {
+        proposedMergeKeys.add(pairKey);
+        proposedMerges.push({
+          sourceId: post.id,
+          sourceUrl: urlPath,
+          sourceTitle: post.title,
+          targetId: knownDupTargetId,
+          targetUrl: `/post/${knownDupTargetId}`,
+          targetTitle: targetPost?.title || knownDupTargetId,
+          kind: 'post',
+          confidence: 'verified',
+          reason:
+            knownDupEntry?.note ||
+            'Verified duplicate notification mapped to canonical article (same organization, exam/course, and cycle).',
+          alreadyLinked: Boolean(post.duplicateOfId),
+          jaccard: 0.9,
+        });
+      }
+    }
+
     const cls = classifyAuditPage({
       url: `${SITE_ORIGIN}${urlPath}`,
       httpStatus: 200,
@@ -6685,23 +6839,42 @@ app.get('/api/staff/content-health', authenticateAdmin, (_req: Request, res: Res
       hasLastUpdated,
       hasFaqOrHowTo: Boolean((post.faq && post.faq.length > 0) || (post.howToApply && post.howToApply.length > 0)),
       copiedRunLength: copyEval.copiedCheck.runLength,
-      highestJaccardScore: highestJaccard,
-      nearDuplicateOf: liveDup?.peer || post.duplicateOfId,
-      canonicalMismatch: Boolean(post.duplicateOfId),
+      highestJaccardScore: liveDup?.isGenuineDuplicate ? liveDup.score : 0,
+      nearDuplicateOf: effectiveDupTarget ? `/post/${effectiveDupTarget}` : liveDup?.peer,
+      isGenuineDuplicate: isGenuineDup,
+      duplicateReason: knownDupTargetId
+        ? `Verified duplicate of /post/${knownDupTargetId}`
+        : liveDup?.reason,
+      canonicalMismatch: Boolean(effectiveDupTarget),
     });
+
+    const isDraft = (post.publicationStatus || 'published') === 'draft';
+    const isStale = isStaleOver90Days(post);
+    const effectiveNoindex = Boolean(post.robotsNoindex || isStale || effectiveDupTarget);
+    const indexingStatus = isDraft
+      ? 'draft'
+      : effectiveDupTarget
+        ? 'excluded_duplicate'
+        : isStale
+          ? 'excluded_stale'
+          : effectiveNoindex
+            ? 'needs_verification'
+            : 'indexed';
 
     items.push({
       id: post.id,
       url: urlPath,
       kind: 'post',
       title: post.title,
-      auditClass: ov?.auditClass && ov.duplicateOfId ? 'D' : cls.auditClass,
+      auditClass: effectiveDupTarget || liveDup?.isGenuineDuplicate ? 'D' : cls.auditClass,
       wordCount,
       hasOfficialLink,
       hasLastUpdated,
       publicationStatus: post.publicationStatus || 'published',
-      robotsNoindex: Boolean(post.robotsNoindex || isStaleOver90Days(post) || post.duplicateOfId || KNOWN_DUPLICATE_MAP[post.id]),
-      duplicateOfId: post.duplicateOfId || KNOWN_DUPLICATE_MAP[post.id],
+      robotsNoindex: effectiveNoindex,
+      indexingStatus,
+      qualityReady: !isDraft && !isStale && !isGenuineDup && cls.auditClass === 'A',
+      duplicateOfId: effectiveDupTarget,
       reasons: cls.reasons,
       rawPost: {
         id: post.id,
@@ -6728,8 +6901,8 @@ app.get('/api/staff/content-health', authenticateAdmin, (_req: Request, res: Res
     const facts = deriveStoredServiceFacts(svc);
     const metrics = serviceMetricsMap.get(urlPath) || { wordCount: 0, hasOfficialLink: false, hasLastUpdated: false };
     const readyCheck = validateServiceReadyToPublish(svc, metrics.wordCount);
-    const liveDup = liveJaccardMap.get(urlPath);
-    const highestJaccard = liveDup?.score || 0;
+    const liveDup = semanticDupMap.get(urlPath);
+    const isGenuineDup = Boolean(svc.duplicateOfId || liveDup?.isGenuineDuplicate);
     const feeText = facts.feesFromStoredData ? ` Fee: ${facts.feesText}.` : '';
     const cls = classifyAuditPage({
       url: `${SITE_ORIGIN}${urlPath}`,
@@ -6740,31 +6913,55 @@ app.get('/api/staff/content-health', authenticateAdmin, (_req: Request, res: Res
       wordCount: metrics.wordCount,
       hasOfficialLink: Boolean(facts.officialPortalUrl),
       hasLastUpdated: Boolean(facts.lastVerifiedDate),
-      hasFaqOrHowTo: facts.stepFlow.length > 0,
+      hasFaqOrHowTo: facts.stepFlow.length > 0 || facts.faqs.length > 0,
       copiedRunLength: 0,
-      highestJaccardScore: highestJaccard,
-      nearDuplicateOf: liveDup?.peer || svc.duplicateOfId,
+      highestJaccardScore: liveDup?.isGenuineDuplicate ? liveDup.score : 0,
+      nearDuplicateOf: svc.duplicateOfId || liveDup?.peer,
+      isGenuineDuplicate: isGenuineDup,
+      duplicateReason: liveDup?.reason,
       canonicalMismatch: Boolean(svc.duplicateOfId),
     });
 
-    const effectiveNoindex = Boolean(svc.robotsNoindex || svc.duplicateOfId || !readyCheck.canPublish);
+    const isDraft = (svc.publicationStatus || 'published') === 'draft';
+    const qualityReady = !isDraft && !svc.duplicateOfId && readyCheck.canPublish;
+    const isLiveIndexed = qualityReady && !svc.robotsNoindex && svc.indexingApproved === true;
+    const effectiveNoindex = !isLiveIndexed;
+    const indexingStatus = isDraft
+      ? 'draft'
+      : svc.duplicateOfId
+        ? 'excluded_duplicate'
+        : !readyCheck.canPublish
+          ? 'needs_verification'
+          : isLiveIndexed
+            ? 'indexed'
+            : 'eligible_for_review';
+
+    const itemReasons = [...cls.reasons];
+    if (!readyCheck.canPublish && readyCheck.missingFields.length > 0) {
+      itemReasons.push(`Manual verification needed: ${readyCheck.missingFields.join(', ')}`);
+    } else if (qualityReady && !isLiveIndexed) {
+      itemReasons.push('Quality verified — awaiting admin approval to enable live indexing');
+    }
 
     items.push({
       id: svc.id,
       url: urlPath,
       kind: 'service',
       title: svc.name,
-      auditClass: svc.duplicateOfId ? 'D' : cls.auditClass,
+      auditClass: isGenuineDup ? 'D' : !readyCheck.canPublish ? 'B' : cls.auditClass,
       wordCount: metrics.wordCount,
       hasOfficialLink: Boolean(facts.officialPortalUrl),
       hasLastUpdated: Boolean(facts.lastVerifiedDate),
       publicationStatus: svc.publicationStatus || 'published',
       robotsNoindex: effectiveNoindex,
+      indexingStatus,
+      qualityReady,
+      indexingApproved: svc.indexingApproved === true,
       duplicateOfId: svc.duplicateOfId,
       hasVerifyPlaceholders: facts.hasVerifyPlaceholders,
       missingVerifyFields: facts.missingVerifyFields,
       clusterId: getClusterForServiceId(svc.id)?.clusterId,
-      reasons: cls.reasons,
+      reasons: itemReasons,
       rawService: {
         id: svc.id,
         name: svc.name,
@@ -6788,10 +6985,58 @@ app.get('/api/staff/content-health', authenticateAdmin, (_req: Request, res: Res
     });
   }
 
+  for (const c of SERVICE_MERGE_CLUSTERS) {
+    const ev = clusterEvaluations[c.clusterId];
+    const wc = ev?.wordCount || 0;
+    const readiness = ev?.readiness;
+    const isLiveIndexed = Boolean(readiness?.isIndexable);
+    const qualityReady = Boolean(readiness?.qualityReady);
+    const cls = classifyAuditPage({
+      url: `${SITE_ORIGIN}${c.hubPath}`,
+      httpStatus: 200,
+      title: formatSeoTitle(c.title),
+      metaDescription: formatSeoDescription(c.summary),
+      h1Count: 1,
+      wordCount: wc,
+      hasOfficialLink: (ev?.override?.officialSources?.length || 0) > 0,
+      hasLastUpdated: Boolean(ev?.override?.lastVerifiedDate),
+      hasFaqOrHowTo: (ev?.override?.commonMistakes?.length || 0) > 0,
+      copiedRunLength: 0,
+      highestJaccardScore: 0,
+      canonicalMismatch: false,
+    });
+    const hubReasons = [...cls.reasons];
+    if (!qualityReady && readiness?.missingData?.length) {
+      hubReasons.push(`Missing hub data: ${readiness.missingData.join('; ')}`);
+    } else if (qualityReady && !isLiveIndexed) {
+      hubReasons.push('Hub quality verified — awaiting admin approval to enable live indexing');
+    }
+    items.push({
+      id: c.clusterId,
+      url: c.hubPath,
+      kind: 'cluster',
+      title: c.title,
+      auditClass: qualityReady ? cls.auditClass : 'C',
+      wordCount: wc,
+      hasOfficialLink: (ev?.override?.officialSources?.length || 0) > 0,
+      hasLastUpdated: Boolean(ev?.override?.lastVerifiedDate),
+      publicationStatus: 'published',
+      robotsNoindex: !isLiveIndexed,
+      indexingStatus: !qualityReady
+        ? 'needs_verification'
+        : isLiveIndexed
+          ? 'indexed'
+          : 'eligible_for_review',
+      qualityReady,
+      indexingApproved: Boolean(ev?.override?.indexingApproved),
+      reasons: hubReasons,
+    });
+  }
+
   for (const tool of TOOLS_LIST) {
     const urlPath = `/tools/${tool.id}`;
     const metrics = toolMetricsMap.get(urlPath) || { wordCount: 0, hasOfficialLink: false, hasLastUpdated: false };
-    const liveDup = liveJaccardMap.get(urlPath);
+    const liveDup = semanticDupMap.get(urlPath);
     const cls = classifyAuditPage({
       url: `${SITE_ORIGIN}${urlPath}`,
       httpStatus: 200,
@@ -6803,8 +7048,10 @@ app.get('/api/staff/content-health', authenticateAdmin, (_req: Request, res: Res
       hasLastUpdated: true,
       hasFaqOrHowTo: true,
       copiedRunLength: 0,
-      highestJaccardScore: liveDup?.score || 0,
+      highestJaccardScore: liveDup?.isGenuineDuplicate ? liveDup.score : 0,
       nearDuplicateOf: liveDup?.peer,
+      isGenuineDuplicate: Boolean(liveDup?.isGenuineDuplicate),
+      duplicateReason: liveDup?.reason,
       canonicalMismatch: false,
     });
     items.push({
@@ -6812,12 +7059,14 @@ app.get('/api/staff/content-health', authenticateAdmin, (_req: Request, res: Res
       url: urlPath,
       kind: 'tool',
       title: tool.name,
-      auditClass: cls.auditClass,
+      auditClass: liveDup?.isGenuineDuplicate ? 'D' : cls.auditClass,
       wordCount: metrics.wordCount,
       hasOfficialLink: false,
       hasLastUpdated: true,
       publicationStatus: 'published',
       robotsNoindex: false,
+      indexingStatus: 'indexed',
+      qualityReady: cls.auditClass === 'A',
       reasons: cls.reasons,
     });
   }
@@ -6850,38 +7099,151 @@ app.get('/api/staff/content-health', authenticateAdmin, (_req: Request, res: Res
       hasLastUpdated: Boolean(guide.lastUpdated),
       publicationStatus: guide.status || 'published',
       robotsNoindex: false,
+      indexingStatus: 'indexed',
+      qualityReady: cls.auditClass === 'A',
       reasons: cls.reasons,
     });
   }
 
-  // Include remaining static pages from cached audit if present
-  for (const [p, entry] of auditMap.entries()) {
-    if (p.startsWith('/post/') || p.startsWith('/scheme/') || p.startsWith('/service/') || p.startsWith('/tools/')) continue;
+  // Evaluate core static, directory, and legal pages LIVE (never stale reports/content_audit.json)
+  const staticPageSpecs: Array<{
+    path: string;
+    title: string;
+    description: string;
+    html: string;
+  }> = [
+    {
+      path: '/',
+      title: HOMEPAGE_SEO.title,
+      description: HOMEPAGE_SEO.description,
+      html: renderHomepageSubstantiveHtml(allPosts, allServices, undefined, publishedGuides),
+    },
+    {
+      path: '/jobs',
+      title: getCategorySeoMeta('jobs').title,
+      description: getCategorySeoMeta('jobs').description,
+      html: renderCategorySubstantiveHtml('jobs', allPosts, allServices, publishedGuides),
+    },
+    {
+      path: '/education',
+      title: getCategorySeoMeta('education').title,
+      description: getCategorySeoMeta('education').description,
+      html: renderCategorySubstantiveHtml('education', allPosts, allServices, publishedGuides),
+    },
+    {
+      path: '/education/ignou',
+      title: IGNOU_EDUCATION_SEO.title,
+      description: IGNOU_EDUCATION_SEO.description,
+      html: renderCategorySubstantiveHtml('ignou', allPosts, allServices, publishedGuides),
+    },
+    {
+      path: '/deadlines',
+      title: DEADLINES_SEO.title,
+      description: DEADLINES_SEO.description,
+      html: renderCategorySubstantiveHtml('deadlines', allPosts, allServices, publishedGuides),
+    },
+    {
+      path: '/archive',
+      title: ARCHIVE_SEO.title,
+      description: ARCHIVE_SEO.description,
+      html: renderArchiveSubstantiveHtml(allPosts),
+    },
+    {
+      path: '/schemes',
+      title: getCategorySeoMeta('schemes').title,
+      description: getCategorySeoMeta('schemes').description,
+      html: renderCategorySubstantiveHtml('schemes', allPosts, allServices, publishedGuides),
+    },
+    {
+      path: '/services',
+      title: getCategorySeoMeta('services').title,
+      description: getCategorySeoMeta('services').description,
+      html: renderCategorySubstantiveHtml('services', allPosts, allServices, publishedGuides),
+    },
+    {
+      path: '/tools',
+      title: getCategorySeoMeta('tools').title,
+      description: getCategorySeoMeta('tools').description,
+      html: renderCategorySubstantiveHtml('tools', allPosts, allServices, publishedGuides),
+    },
+    {
+      path: '/calculators',
+      title: getCategorySeoMeta('calculators').title,
+      description: getCategorySeoMeta('calculators').description,
+      html: renderCategorySubstantiveHtml('calculators', allPosts, allServices, publishedGuides),
+    },
+    ...(['about', 'contact', 'editorial', 'privacy', 'terms', 'disclaimer', 'refund'] as const).map((k) => {
+      const seo = LEGAL_SEO_MAP[k];
+      const pathMap: Record<typeof k, string> = {
+        about: '/about-us',
+        contact: '/contact-us',
+        editorial: '/editorial-policy',
+        privacy: '/privacy-policy',
+        terms: '/terms-of-service',
+        disclaimer: '/disclaimer',
+        refund: '/refund-policy',
+      };
+      return {
+        path: pathMap[k],
+        title: seo.title,
+        description: seo.description,
+        html: renderLegalPageSubstantiveHtml(k),
+      };
+    }),
+  ];
+
+  for (const sp of staticPageSpecs) {
+    const metrics = extractMainTextWordCount(sp.html);
+    const cls = classifyAuditPage({
+      url: `${SITE_ORIGIN}${sp.path}`,
+      httpStatus: 200,
+      title: sp.title,
+      metaDescription: sp.description,
+      h1Count: 1,
+      wordCount: metrics.wordCount,
+      hasOfficialLink: metrics.hasOfficialLink,
+      hasLastUpdated: true,
+      hasFaqOrHowTo: true,
+      copiedRunLength: 0,
+      highestJaccardScore: 0,
+      canonicalMismatch: false,
+    });
     items.push({
-      id: p,
-      url: p,
+      id: sp.path,
+      url: sp.path,
       kind: 'static',
-      title: entry.title || p,
-      auditClass: entry.auditClass || 'A',
-      wordCount: entry.wordCount || 0,
-      hasOfficialLink: Boolean(entry.hasOfficialLink),
-      hasLastUpdated: Boolean(entry.hasLastUpdated),
-      reasons: entry.reasons || [],
+      title: sp.title,
+      auditClass: cls.auditClass,
+      wordCount: metrics.wordCount,
+      hasOfficialLink: metrics.hasOfficialLink,
+      hasLastUpdated: true,
+      publicationStatus: 'published',
+      robotsNoindex: false,
+      indexingStatus: 'indexed',
+      qualityReady: cls.auditClass === 'A',
+      reasons: cls.reasons,
     });
   }
 
-  const mergeClusters = SERVICE_MERGE_CLUSTERS.map((c) => ({
-    ...c,
-    approved: Boolean(approvedMerges[c.clusterId]?.approved),
-    approvedAt: approvedMerges[c.clusterId]?.approvedAt || null,
-    approvedBy: approvedMerges[c.clusterId]?.approvedBy || null,
-    memberCount: c.memberIds.length,
-  }));
+  const mergeClusters = SERVICE_MERGE_CLUSTERS.map((c) => {
+    const ev = clusterEvaluations[c.clusterId];
+    return {
+      ...c,
+      approved: Boolean(approvedMerges[c.clusterId]?.approved),
+      approvedAt: approvedMerges[c.clusterId]?.approvedAt || null,
+      approvedBy: approvedMerges[c.clusterId]?.approvedBy || null,
+      memberCount: c.memberIds.length,
+      qualityReady: Boolean(ev?.readiness?.qualityReady),
+      isIndexable: Boolean(ev?.readiness?.isIndexable),
+      wordCount: ev?.wordCount || 0,
+    };
+  });
 
   res.json({
     success: true,
     items,
     mergeClusters,
+    proposedMerges,
     logs: getContentHealthLogs(80),
   });
 });
@@ -7546,12 +7908,61 @@ app.post('/api/staff/content-health/merge-group', authenticateAdmin, (req: Reque
 app.post('/api/staff/content-health/action', authenticateAdmin, (req: Request, res: Response) => {
   const { id, action, targetId, kind } = req.body || {};
   const itemId = String(id || '').trim();
-  const itemKind = kind === 'service' ? 'service' : 'post';
+  const itemKind = kind === 'service' ? 'service' : kind === 'cluster' ? 'cluster' : 'post';
   if (!itemId || !action) {
     return res.status(400).json({ success: false, error: 'Missing id or action.' });
   }
   const actor = (req as any).adminUser?.email || (req as any).adminUser?.username || 'Staff Admin';
   const nowDate = new Date().toISOString().slice(0, 10);
+
+  if (itemKind === 'cluster') {
+    const cluster = getServiceClusterById(itemId);
+    if (!cluster) {
+      return res.status(404).json({ success: false, error: 'Service cluster hub not found.' });
+    }
+    const mergedServices = getAllMergedServices();
+    const { evaluations } = getClusterHubEvaluations(mergedServices);
+    const ev = evaluations[cluster.clusterId];
+    if (action === 'clear_noindex' || action === 'approve_indexing') {
+      if (!ev?.readiness?.qualityReady) {
+        return res.status(400).json({
+          success: false,
+          error: `Cluster hub is not ready for indexing yet: ${(ev?.readiness?.missingData || []).join('; ')}`,
+        });
+      }
+      upsertServiceClusterOverride({
+        clusterId: cluster.clusterId,
+        indexingApproved: true,
+        updatedAt: nowDate,
+        updatedBy: actor,
+      });
+      addContentHealthLog({
+        postId: cluster.clusterId,
+        action: 'approve_cluster_indexing',
+        actor,
+        timestamp: new Date().toISOString(),
+        details: `Admin approved live indexing for cluster hub ${cluster.hubPath} (added to sitemap.xml)`,
+      });
+      return res.json({ success: true, message: `Approved live indexing for hub ${cluster.hubPath}.` });
+    }
+    if (action === 'mark_noindex' || action === 'hold_noindex') {
+      upsertServiceClusterOverride({
+        clusterId: cluster.clusterId,
+        indexingApproved: false,
+        updatedAt: nowDate,
+        updatedBy: actor,
+      });
+      addContentHealthLog({
+        postId: cluster.clusterId,
+        action: 'hold_cluster_noindex',
+        actor,
+        timestamp: new Date().toISOString(),
+        details: `Set cluster hub ${cluster.hubPath} to noindex, follow and removed from sitemap.xml`,
+      });
+      return res.json({ success: true, message: `Set cluster hub ${cluster.hubPath} to noindex, follow.` });
+    }
+    return res.status(400).json({ success: false, error: 'Unsupported cluster action.' });
+  }
 
   if (itemKind === 'service') {
     const targetSvc = getAllMergedServices().find((s) => s.id === itemId);
@@ -7559,12 +7970,12 @@ app.post('/api/staff/content-health/action', authenticateAdmin, (req: Request, r
       return res.status(404).json({ success: false, error: 'Service not found.' });
     }
     if (action === 'set_draft') {
-      upsertServiceHealthOverride({ id: itemId, publicationStatus: 'draft', updatedAt: nowDate, updatedBy: actor });
+      upsertServiceHealthOverride({ id: itemId, publicationStatus: 'draft', indexingApproved: false, updatedAt: nowDate, updatedBy: actor });
       addContentHealthLog({ postId: itemId, action: 'service_draft', actor, timestamp: new Date().toISOString(), details: 'Moved service to draft (hidden from public & sitemap)' });
       return res.json({ success: true, message: `Marked service ${itemId} as draft.` });
     }
     if (action === 'set_published') {
-      const check = validateServiceReadyToPublish(targetSvc);
+      const check = validateServiceReadyToPublish(targetSvc, extractMainTextWordCount(renderServiceSubstantiveHtml(targetSvc)).wordCount);
       if (!check.canPublish) {
         return res.status(400).json({
           success: false,
@@ -7577,15 +7988,25 @@ app.post('/api/staff/content-health/action', authenticateAdmin, (req: Request, r
       addContentHealthLog({ postId: itemId, action: 'service_publish', actor, timestamp: new Date().toISOString(), details: 'Published verified service page' });
       return res.json({ success: true, message: `Published service ${itemId}.` });
     }
-    if (action === 'mark_noindex') {
-      upsertServiceHealthOverride({ id: itemId, robotsNoindex: true, updatedAt: nowDate, updatedBy: actor });
+    if (action === 'mark_noindex' || action === 'hold_noindex') {
+      upsertServiceHealthOverride({ id: itemId, robotsNoindex: true, indexingApproved: false, updatedAt: nowDate, updatedBy: actor });
       addContentHealthLog({ postId: itemId, action: 'mark_noindex', actor, timestamp: new Date().toISOString(), details: 'Set robots noindex, follow on service and removed from sitemap.xml' });
       return res.json({ success: true, message: `Marked service ${itemId} as noindex, follow.` });
     }
-    if (action === 'clear_noindex') {
-      upsertServiceHealthOverride({ id: itemId, robotsNoindex: false, updatedAt: nowDate, updatedBy: actor });
-      addContentHealthLog({ postId: itemId, action: 'clear_noindex', actor, timestamp: new Date().toISOString(), details: 'Cleared manual noindex flag on service' });
-      return res.json({ success: true, message: `Cleared noindex on service ${itemId}.` });
+    if (action === 'clear_noindex' || action === 'approve_indexing') {
+      const wc = extractMainTextWordCount(renderServiceSubstantiveHtml(targetSvc)).wordCount;
+      const check = validateServiceReadyToPublish(targetSvc, wc);
+      if (!check.canPublish) {
+        return res.status(400).json({
+          success: false,
+          error: check.errors[0] || 'Service still requires manual verification before approving live indexing.',
+          errors: check.errors,
+          missingFields: check.missingFields,
+        });
+      }
+      upsertServiceHealthOverride({ id: itemId, robotsNoindex: false, indexingApproved: true, updatedAt: nowDate, updatedBy: actor });
+      addContentHealthLog({ postId: itemId, action: 'approve_service_indexing', actor, timestamp: new Date().toISOString(), details: 'Admin approved live indexing on verified service (added to sitemap.xml)' });
+      return res.json({ success: true, message: `Approved live indexing for service ${itemId}.` });
     }
     if (action === 'merge_301') {
       const cleanTarget = String(targetId || '').trim();
@@ -7593,7 +8014,7 @@ app.post('/api/staff/content-health/action', authenticateAdmin, (req: Request, r
         return res.status(400).json({ success: false, error: 'Choose a valid distinct canonical target service or hub path.' });
       }
       const dest = cleanTarget.startsWith('/') ? cleanTarget : `/service/${cleanTarget}`;
-      upsertServiceHealthOverride({ id: itemId, duplicateOfId: cleanTarget, robotsNoindex: true, updatedAt: nowDate, updatedBy: actor });
+      upsertServiceHealthOverride({ id: itemId, duplicateOfId: cleanTarget, robotsNoindex: true, indexingApproved: false, updatedAt: nowDate, updatedBy: actor });
       addContentHealthLog({ postId: itemId, action: 'merge_301', actor, timestamp: new Date().toISOString(), details: `Applied 301 redirect to ${dest} and excluded from sitemap.xml` });
       return res.json({ success: true, message: `Merged service ${itemId} -> 301 ${dest}.` });
     }
@@ -8562,7 +8983,7 @@ function renderDynamicMetaHtml(
       const mergedServices = getAllMergedServices();
       const byId = new Map(mergedServices.map((s) => [s.id, s]));
       const members = cluster.memberIds.map((id) => byId.get(id)).filter((s): s is ServiceItem => Boolean(s));
-      const hubOverride = getServiceClusterOverrides()[cluster.clusterId];
+      const hubOverride = getEffectiveClusterHubOverride(cluster.clusterId);
       substantiveBodyHtml = renderServiceClusterHubHtml(cluster, members, hubOverride);
       const hubWordCount = extractMainTextWordCount(substantiveBodyHtml).wordCount;
       const hubReadiness = evaluateClusterHubReadiness(cluster, members, hubOverride, hubWordCount);
@@ -8604,7 +9025,7 @@ function renderDynamicMetaHtml(
       ogImage = `${baseOrigin}/api/og-image/${encodeURIComponent(service.id)}.png?v=srv_v3`;
       canonicalUrl = `${SITE_ORIGIN}/service/${service.id}`;
       robotsContent =
-        service.robotsNoindex || service.duplicateOfId || !svcCheck.canPublish
+        service.robotsNoindex || service.duplicateOfId || !svcCheck.canPublish || service.indexingApproved !== true
           ? 'noindex, follow'
           : 'index, follow';
       ogType = 'website';

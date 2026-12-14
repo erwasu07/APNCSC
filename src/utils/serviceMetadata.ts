@@ -1,4 +1,4 @@
-import type { ServiceItem } from '../servicesData';
+import type { ServiceItem, ServiceFaqItem } from '../data/servicesMeta';
 
 export interface DerivedServiceFacts {
   issuingAuthority: string;
@@ -22,6 +22,11 @@ export interface DerivedServiceFacts {
   staffChecksFromStoredData: boolean;
   rejectionReasons: string[];
   rejectionReasonsFromStoredData: boolean;
+  importantInstructions: string[];
+  importantInstructionsFromStoredData: boolean;
+  faqs: ServiceFaqItem[];
+  faqsFromStoredData: boolean;
+  relatedServiceIds: string[];
   officialPortalUrl: string;
   officialPortalLabel: string;
   officialUrlFromStoredData: boolean;
@@ -48,12 +53,14 @@ export interface ServiceClusterHubOverride {
   officialSources?: Array<{ label: string; url: string }>;
   perServiceDifferences?: Record<string, string>;
   lastVerifiedDate?: string;
+  indexingApproved?: boolean;
   updatedAt?: string;
   updatedBy?: string;
 }
 
 export interface ClusterHubReadinessResult {
   isIndexable: boolean;
+  qualityReady: boolean;
   missingData: string[];
   sectionStatus: {
     whatDocumentIsFor: boolean;
@@ -266,6 +273,25 @@ export function deriveStoredServiceFacts(service: ServiceItem): DerivedServiceFa
     ? service.rejectionReasons!.map((s) => s.trim()).filter(Boolean)
     : [];
 
+  const importantInstructionsFromStoredData = hasExplicitList(service.importantInstructions);
+  const importantInstructions = importantInstructionsFromStoredData
+    ? service.importantInstructions!.map((s) => s.trim()).filter(Boolean)
+    : [];
+
+  const faqs: ServiceFaqItem[] = Array.isArray(service.faqs)
+    ? service.faqs
+        .map((f) => ({
+          question: String(f?.question || '').trim(),
+          answer: String(f?.answer || '').trim(),
+        }))
+        .filter((f) => hasExplicitContent(f.question) && hasExplicitContent(f.answer))
+    : [];
+  const faqsFromStoredData = faqs.length > 0;
+
+  const relatedServiceIds = Array.isArray(service.relatedServiceIds)
+    ? service.relatedServiceIds.map((id) => String(id || '').trim()).filter(Boolean)
+    : [];
+
   const rawLastVerified = String(service.lastVerifiedDate || service.updatedAt || '').trim();
   const lastVerifiedFromStoredData = hasExplicitContent(rawLastVerified);
   const lastVerifiedDate = lastVerifiedFromStoredData ? rawLastVerified : '';
@@ -305,6 +331,11 @@ export function deriveStoredServiceFacts(service: ServiceItem): DerivedServiceFa
     staffChecksFromStoredData,
     rejectionReasons,
     rejectionReasonsFromStoredData,
+    importantInstructions,
+    importantInstructionsFromStoredData,
+    faqs,
+    faqsFromStoredData,
+    relatedServiceIds,
     officialPortalUrl: portal.url,
     officialPortalLabel: portal.label,
     officialUrlFromStoredData,
@@ -359,8 +390,8 @@ export function validateServiceReadyToPublish(
   if (!facts.lastVerifiedFromStoredData) {
     errors.push('Last Verified Date is missing.');
   }
-  if (typeof renderedWordCount === 'number' && renderedWordCount < 400) {
-    errors.push(`Original main content is ${renderedWordCount} words (requires 400+ words before indexing).`);
+  if (typeof renderedWordCount === 'number' && renderedWordCount < 300) {
+    errors.push(`Original main content is ${renderedWordCount} words (requires 300+ substantive words before indexing).`);
   }
 
   return {
@@ -438,8 +469,11 @@ export function evaluateClusterHubReadiness(
     missingData.push('Word count threshold: requires 800+ original words.');
   }
 
+  const qualityReady = missingData.length === 0;
   return {
-    isIndexable: missingData.length === 0,
+    // Live indexing requires BOTH full quality readiness AND explicit admin approval
+    isIndexable: qualityReady && override?.indexingApproved === true,
+    qualityReady,
     missingData,
     sectionStatus: {
       whatDocumentIsFor: hasWhatFor,
@@ -452,3 +486,137 @@ export function evaluateClusterHubReadiness(
     },
   };
 }
+
+export const DEFAULT_CLUSTER_HUB_OVERRIDES: Record<string, ServiceClusterHubOverride> = {
+  'jk-category-certificates': {
+    clusterId: 'jk-category-certificates',
+    whatDocumentIsFor:
+      'Reservation and social category certificates in Jammu & Kashmir are legally required to claim reserved seats in JKSSB, JKPSC, SSC, RRB, Kashmir University, Cluster University Srinagar, BOPEE professional admissions (NEET/Engineering/Nursing), and state welfare or scholarship programmes. Each certificate is issued online through the J&K e-UNNAT / ServicePlus portal after Tehsil-level Patwari and Naib Tehsildar verification.',
+    howServicesDiffer:
+      'Although these certificates share the e-UNNAT filing workflow, each category is governed by distinct statutory rules under the Jammu & Kashmir Reservation Act and Rules. RBA and ALC/IB depend on notified village residence plus annual family income thresholds, SC and ST depend on notified caste/tribal lineage recorded in revenue or ancestral documents, OBC/OSC and Pahari Ethnic depend on notified social/ethnic lists and non-creamy-layer criteria, while EWS applies strictly to General-category households below the notified income and asset ceiling.',
+    commonMistakes: [
+      'Applying for RBA or ALC/IB without verifying whether the village is currently notified in the latest J&K Reservation Rules schedule.',
+      'Uploading an expired income certificate or omitting income affidavits for EWS, RBA, or OBC non-creamy-layer categories.',
+      'Submitting mismatched applicant or father spellings across Aadhaar, Domicile Certificate, and Matriculation records.',
+      'Forgetting to renew time-bound category certificates (such as EWS or RBA/OBC financial validity) before recruitment cut-off dates.',
+    ],
+    officialSources: [
+      { label: 'J&K e-UNNAT Citizen Services Portal (ServicePlus)', url: 'https://serviceonline.gov.in/jammu/' },
+      { label: 'Official Jammu & Kashmir Government Portal', url: 'https://jk.gov.in/' },
+      { label: 'Social Welfare Department, J&K', url: 'https://jksocialwelfare.nic.in/' },
+    ],
+    perServiceDifferences: {
+      'jk-rba-cert': 'Issued specifically to residents of notified Backward Area villages in J&K who meet continuous residence and notified annual family income norms.',
+      'jk-obc-cert': 'Covers notified Other Backward Classes / Weak and Under-Privileged Classes (OSC) subject to non-creamy-layer verification.',
+      'jk-st-cert': 'Issued to members of Scheduled Tribes notified for Jammu & Kashmir (including Gujjar, Bakerwal, Gaddi, Sippi, and notified ST communities) based on ancestral/revenue lineage.',
+      'jk-sc-cert': 'Issued strictly to citizens belonging to notified Scheduled Caste communities recorded in J&K statutory schedules.',
+      'jk-alc-ib-cert': 'Restricted to bonafide residents living within notified distance limits of the Actual Line of Control (ALC) or International Border (IB).',
+      'jk-pahari-cert': 'Issued to eligible members of the Pahari Ethnic Group notified under J&K reservation amendments with verified community/revenue proof.',
+      'jk-ews-cert': 'Meant exclusively for General/Unreserved citizens whose family gross annual income and land/property holdings fall below notified EWS limits.',
+      'csc-certificates': 'General assisted filing guide for selecting and submitting the correct state Caste, Income, or Domicile certificate online.',
+    },
+    lastVerifiedDate: '2026-12-14',
+    indexingApproved: false,
+  },
+  'jk-civil-certificates': {
+    clusterId: 'jk-civil-certificates',
+    whatDocumentIsFor:
+      'Civil identity, domicile, and vital-event certificates establish legal residency, age, family dependency, marital status, and good conduct for citizens of Jammu & Kashmir. They are essential for JKSSB/JKPSC jobs, school and university admissions, passport applications, compassionate appointments, bank KYC, and senior citizen welfare concessions.',
+    howServicesDiffer:
+      'Each civil certificate is issued by a specific statutory authority and serves a separate legal purpose. Domicile, Character, Dependent, Unemployment, and Senior Citizen certificates are verified through Revenue/Tehsil channels on J&K e-UNNAT, whereas Birth and Death certificates are maintained by Municipal Committees/Corporations or Rural Health Registrars under CRS (Civil Registration System), and Marriage Registration is attested by the designated Registrar of Marriages.',
+    commonMistakes: [
+      'Applying for a delayed Birth or Death certificate (more than 1 year after the event) without obtaining a Non-Availability Certificate and Magistrate order.',
+      'Submitting an old PRC copy for Domicile without attaching linked Aadhaar or valid residence proof for all family members.',
+      'Entering different dates of birth between Matriculation certificate, Birth Certificate, and Aadhaar card.',
+      'Applying for a Tehsildar Character Certificate when the employer specifically requires a Police Clearance Certificate (PCC).',
+    ],
+    officialSources: [
+      { label: 'J&K e-UNNAT / ServicePlus Portal', url: 'https://serviceonline.gov.in/jammu/' },
+      { label: 'Civil Registration System (CRS India — Birth & Death)', url: 'https://dc.crsorgi.gov.in/' },
+      { label: 'Official Jammu & Kashmir Portal', url: 'https://jk.gov.in/' },
+    ],
+    perServiceDifferences: {
+      'jk-domicile-cert': 'Establishes J&K Domicile status required for UT-cadre recruitment, state-quota admissions, and government welfare benefits.',
+      'jk-birth-cert': 'Official legal proof of birth date and parentage (and child name addition) issued under the Registration of Births & Deaths Act.',
+      'jk-death-cert': 'Official vital record required for insurance claims, pension transfer, bank settlement, and revenue mutation of ancestral land.',
+      'jk-marriage-cert': 'Statutory proof of solemnized marriage needed for spouse passport endorsement, visa applications, and joint financial nominations.',
+      'jk-character-cert': 'General conduct attestation by the Tehsildar for admissions or civilian employment (distinct from Police Verification/PCC).',
+      'jk-dependent-cert': 'Certifies legal family dependency on a deceased or serving government employee for compassionate appointment (SRO-43/RAS) or pension.',
+      'jk-unemployment-cert': 'Verifies that an applicant is not in regular government employment, often requested for self-employment subsidy schemes.',
+      'jk-senior-citizen': 'Confirms age 60+ (Senior) or 80+ (Super Senior) for travel concessions, healthcare priority, and social welfare pensions.',
+    },
+    lastVerifiedDate: '2026-12-14',
+    indexingApproved: false,
+  },
+  'jk-revenue-land-records': {
+    clusterId: 'jk-revenue-land-records',
+    whatDocumentIsFor:
+      'Jammu & Kashmir Revenue and Land Record services provide certified extracts of land ownership, possession, inheritance, cultivation, and village maps maintained by the Patwari, Girdawar, Naib Tehsildar, and Tehsildar. Citizens need these certified documents for property registration (sale/gift deeds), bank agricultural or housing loans, court cases, mutation of inherited land, land demarcation, and financial verification.',
+    howServicesDiffer:
+      'Every J&K Revenue record answers a different legal question about land or family lineage. Jamabandi (Record of Rights) establishes permanent ownership and Khewat/Khata details, Girdawari records seasonal crop cultivation and possession, Fard Intikhab is required before registering a sale deed, Mutation (Intiqal) updates ownership after sale or death, Aks Masavi/Latha and Field Book show exact parcel boundaries and measurements, while Legal Heir, Shajra Nasab, and Income certificates establish succession and household financial status.',
+    commonMistakes: [
+      'Requesting a Jamabandi extract when a Sub-Registrar specifically requires a fresh Fard Intikhab for property sale registration.',
+      'Entering an incorrect Village (Moza), Tehsil, Khewat, or Khasra number, causing Patwari verification returns.',
+      'Applying for Inheritance Mutation without first obtaining a certified Death Certificate and Shajra Nasab (family pedigree table).',
+      'Uploading illegible scans of old Urdu revenue documents without specifying the exact Mauza and Khewat reference.',
+    ],
+    officialSources: [
+      { label: 'J&K Land Records Portal (Aapki Zameen Aapki Nigrani)', url: 'https://landrecords.jk.gov.in/' },
+      { label: 'J&K Revenue Services on ServicePlus (e-UNNAT)', url: 'https://serviceonline.gov.in/jammu/' },
+      { label: 'Department of Revenue, Govt. of J&K', url: 'https://jkrevenue.nic.in/' },
+    ],
+    perServiceDifferences: {
+      'rev-attestation-mutation': 'Officially records transfer of land title in revenue registers following sale, inheritance, gift, or court decree.',
+      'rev-clu': 'Grants statutory permission to convert agricultural land for permitted non-agricultural residential or commercial use.',
+      'rev-copy-mutation': 'Provides a certified copy of an already attested Intiqal (Mutation) order from Tehsil archives.',
+      'rev-encumbrance-cert': 'Confirms whether a property is free from registered mortgages, charges, or legal liabilities for bank loans.',
+      'rev-aks-masavi': 'Certified village map extract (Latha/Masavi) displaying exact plot geometry and neighbouring Khasra numbers.',
+      'rev-chulah-chowkidara': 'Historical village household (Chulah) and Chowkidara register extract used for old residency and family verification.',
+      'rev-girdawari': 'Seasonal harvest inspection register extract proving actual cultivating possession over agricultural Khasra plots.',
+      'rev-jamabandi': 'Primary Record of Rights (Misal Haqiyat / Jamabandi) showing Khewat, Khata, owners, shares, and land classification.',
+      'rev-fard': 'Certified Fard Intikhab extract specifically issued for executing sale, gift, or mortgage deeds before the Sub-Registrar.',
+      'rev-field-book': 'Technical dimension register giving linear side measurements (Karams/Gathas) of individual Khasra plots.',
+      'rev-court-files': 'Certified copies of orders, plaints, or proceedings from Revenue Courts (Tehsildar/ACR/DC/Divisional Commissioner).',
+      'rev-income-cert': 'Annual household income certification by Tehsildar for scholarships, EWS, fee waivers, and welfare schemes.',
+      'rev-income-dependency': 'Combines household income assessment with family dependency verification for specialized recruitment or welfare claims.',
+      'rev-land-passbook': 'Consolidated official Land Passbook (Kisan Passbook) summarizing a landowner’s total holdings for KCC/bank credit.',
+      'rev-legal-heir': 'Identifies surviving lawful heirs of a deceased person for property succession, bank balances, and service benefits.',
+      'rev-demarcation': 'Formal on-spot field boundary measurement (Nishandehi) conducted by Revenue officials to resolve plot borders.',
+      'rev-prc-files': 'Certified archival copies of old Permanent Resident Certificate (PRC) files for historical family lineage or domicile reference.',
+      'rev-property-cert': 'Certifies immovable property valuation and ownership status required for solvency, sureties, or institutional guarantees.',
+      'rev-shajra-nasab': 'Official ancestral family pedigree chart (Kursi Nama) linking generations recorded in village revenue records.',
+    },
+    lastVerifiedDate: '2026-12-14',
+    indexingApproved: false,
+  },
+  'instant-pvc-smart-cards': {
+    clusterId: 'instant-pvc-smart-cards',
+    whatDocumentIsFor:
+      'Durable PVC smart card formats help citizens carry verified government identity, health, transport, and ration records safely in daily use without tearing or water damage. Wherever an issuing authority offers an official PVC order service (such as UIDAI Aadhaar PVC or Parivahan/State Transport smart cards), CSC DOST guides applicants through the official portal first and also offers verified digital download and counter print assistance for officially issued PDFs.',
+    howServicesDiffer:
+      'Each card belongs to a completely different government portal and verification workflow. Aadhaar PVC cards are officially ordered via UIDAI myAadhaar with holographic security features, Ayushman PM-JAY cards are downloaded from NHA Beneficiary Portal after e-KYC, Driving Licence and Vehicle RC copies come from Parivahan/mParivahan, Voter EPIC e-cards come from ECI Voters Service Portal, and Ration/Rice cards come from the respective State Food & Civil Supplies portal.',
+    commonMistakes: [
+      'Treating a local laminated print as a replacement for an official UIDAI security-featured Aadhaar PVC card when high-security verification is needed.',
+      'Attempting to download e-EPIC or e-Aadhaar without having an active mobile number linked to the official portal record.',
+      'Sharing sensitive OTPs with unofficial websites instead of verifying via official .gov.in / .nic.in portals.',
+      'Requesting a card print before correcting misspelled names, dates of birth, or vehicle details in the primary government database.',
+    ],
+    officialSources: [
+      { label: 'UIDAI myAadhaar Official Portal', url: 'https://myaadhaar.uidai.gov.in/' },
+      { label: 'National Health Authority (Ayushman PM-JAY)', url: 'https://beneficiary.nha.gov.in/' },
+      { label: 'Parivahan Sewa (MoRTH — DL & RC)', url: 'https://parivahan.gov.in/' },
+      { label: 'Election Commission of India (Voters Service Portal)', url: 'https://voters.eci.gov.in/' },
+    ],
+    perServiceDifferences: {
+      'ca-ayushman-pvc': 'Download and durable card print assistance for verified Ayushman Bharat PM-JAY Golden Cards after NHA e-KYC.',
+      'ca-dl-pvc': 'Official Driving Licence digital retrieval via Parivahan/DigiLocker and durable card printing assistance.',
+      'ca-vehicle-rc-pvc': 'Vehicle Registration Certificate (RC) official extract retrieval via Vahan/Parivahan and durable pocket print.',
+      'ca-aadhaar-pvc': 'Official UIDAI Aadhaar PVC Card online order assistance (₹50 UIDAI fee) or verified e-Aadhaar print guidance.',
+      'ca-voter-pvc': 'Official e-EPIC download assistance via voters.eci.gov.in and EPIC card printing support.',
+      'ca-ration-rice-pvc': 'State Food & Civil Supplies Ration / Rice Card digital verification and pocket card printing assistance.',
+    },
+    lastVerifiedDate: '2026-12-14',
+    indexingApproved: false,
+  },
+};
+

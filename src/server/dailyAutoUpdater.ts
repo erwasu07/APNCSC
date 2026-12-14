@@ -62,6 +62,7 @@ import {
   dispatchOwnerWhatsAppAlert,
   STAFF_REVIEW_URL,
 } from './whatsappAlerts';
+import { validateAutomatedArticleQuality } from '../utils/contentQualityValidator';
 import {
   fetchWithTrustedTls,
   attemptVerifiedAiaIntermediateResolution,
@@ -3358,21 +3359,60 @@ async function finalizeAutoSyncRun(params: {
     }
 
     // New post OR genuinely new examination stage (Rule 5)
+    // Run strict Automated Article Quality Gate before deciding Draft vs Publish
+    const draftPreviewPost = buildSarkariItemFromCandidate({
+      slug: evalRes.proposedSlug,
+      candidate,
+      publicationStatus: 'draft',
+      relatedParentPostId: evalRes.relatedParentPostId,
+      now,
+    });
+    const qualityGate = validateAutomatedArticleQuality({
+      title: draftPreviewPost.title,
+      shortInfo: draftPreviewPost.shortInfo,
+      summary: draftPreviewPost.summary,
+      eligibility: draftPreviewPost.eligibility,
+      postDate: draftPreviewPost.postDate,
+      startDate: draftPreviewPost.startDate,
+      lastDate: draftPreviewPost.lastDate,
+      officialLink: draftPreviewPost.officialLink,
+      officialNotificationUrl: draftPreviewPost.officialNotificationUrl,
+      howToApply: draftPreviewPost.howToApply,
+      documentsRequired: draftPreviewPost.documentsRequired,
+      faq: draftPreviewPost.faq,
+      sourceExcerpt: draftPreviewPost.sourceExcerpt,
+      minAllowedPostDateDdMmYyyy: '11/12/2026',
+    });
+    const qualityFlags = [...qualityGate.errors, ...qualityGate.warnings];
+    const combinedUncertainReasons = Array.from(
+      new Set([...candidate.uncertainReasons, ...qualityFlags])
+    );
+
     const isHighConfidence =
       candidate.confidence >= settings.minAutoPublishConfidence &&
-      candidate.uncertainReasons.length === 0 &&
+      combinedUncertainReasons.length === 0 &&
+      !qualityGate.blockAutoPublish &&
       Boolean(candidate.postDate);
 
     const willAutoPublish = settings.autoPublishEnabled && isHighConfidence;
     const publicationStatus: 'published' | 'draft' = willAutoPublish ? 'published' : 'draft';
 
-    const newPost = buildSarkariItemFromCandidate({
-      slug: evalRes.proposedSlug,
-      candidate,
-      publicationStatus,
-      relatedParentPostId: evalRes.relatedParentPostId,
-      now,
-    });
+    const newPost =
+      publicationStatus === 'draft'
+        ? {
+            ...draftPreviewPost,
+            editorialNotes:
+              combinedUncertainReasons.length > 0
+                ? `Auto-Sync Draft-Only Quality Gate: ${combinedUncertainReasons.join('; ')}`
+                : draftPreviewPost.editorialNotes,
+          }
+        : buildSarkariItemFromCandidate({
+            slug: evalRes.proposedSlug,
+            candidate,
+            publicationStatus,
+            relatedParentPostId: evalRes.relatedParentPostId,
+            now,
+          });
 
     if (!dryRun) {
       ensurePreMutationBackup();
@@ -3418,8 +3458,8 @@ async function finalizeAutoSyncRun(params: {
           officialNotificationUrl: candidate.officialNotificationUrl,
           confidence: candidate.confidence,
           validationFlags:
-            candidate.uncertainReasons.length > 0
-              ? candidate.uncertainReasons
+            combinedUncertainReasons.length > 0
+              ? combinedUncertainReasons
               : ['Auto-publish disabled — ready for manual publish approval'],
           shortInfo: newPost.shortInfo,
           eligibility: newPost.eligibility,
