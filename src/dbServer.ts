@@ -2647,11 +2647,46 @@ export interface AutoSyncSettings {
   minAutoPublishConfidence: number;
 }
 
+export type AutoSyncTriggerType =
+  | 'scheduled_ist'
+  | 'external_cron'
+  | 'manual'
+  | 'retry'
+  | 'dry_run';
+
+export interface AutoSyncQueuedScan {
+  slotKey: string;
+  trigger: 'external_cron' | 'scheduled_ist';
+  triggerLabel?: string;
+  requestedAt: string;
+  reason: string;
+}
+
+export interface AutoSyncSkippedSlotLog {
+  slotKey: string;
+  trigger: AutoSyncTriggerType;
+  triggerLabel: string;
+  timestamp: string;
+  action:
+    | 'queued_after_active'
+    | 'coalesced_recent_full_scan'
+    | 'skipped_duplicate_slot'
+    | 'recovered_missed_slot';
+  reason: string;
+  overlappingJobId?: string;
+  activeJobId?: string;
+}
+
 export interface AutoSyncState {
   lastScanAt?: string;
   lastSuccessfulScanAt?: string;
+  lastSuccessfulAutoScanAt?: string;
+  lastSuccessfulAutoTrigger?: 'external_cron' | 'scheduled_ist';
+  lastCronTriggerAt?: string;
   lastDryRunAt?: string;
   lastScheduledSlotKey?: string;
+  queuedScheduledScan?: AutoSyncQueuedScan | null;
+  skippedSlotLogs?: AutoSyncSkippedSlotLog[];
   totalAutoPublished: number;
   totalAutoUpdated: number;
   totalDuplicatesSkipped: number;
@@ -2673,6 +2708,10 @@ export interface AutoSyncItemLog {
   org: string;
   stage: string;
   postDate?: string;
+  documentDate?: string;
+  officialPublicationDate?: string;
+  examinationDate?: string;
+  deadlineDate?: string;
   publishedDateSource?: string;
   sourceId: string;
   sourceName: string;
@@ -2699,6 +2738,7 @@ export type AutoSyncErrorCategory =
 
 export type AutoSyncSourceStatus =
   | 'extracted'
+  | 'central_fallback'
   | 'reachable_no_notices'
   | 'restricted'
   | 'failing'
@@ -2718,6 +2758,7 @@ export interface AutoSyncFailedSourceLog {
   underlyingCause?: string;
   usedIpv4Fallback?: boolean;
   usedVerifiedCaChain?: boolean;
+  usedCentralFallback?: boolean;
   robotsBlocked?: boolean;
   restricted?: boolean;
 }
@@ -2728,12 +2769,18 @@ export interface AutoSyncSourceHealth {
   url: string;
   group: 'core' | 'rrb_regional' | 'existing_portal';
   category: string;
+  lastRunId?: string;
   lastCheckedAt?: string;
-  /** Timestamp of the last scan where HTTP responded 200 OK (even if 0 notices extracted) */
+  /** Timestamp of the last scan where HTTP responded 200 OK directly (even if 0 notices extracted) */
   lastReachableAt?: string;
-  /** Timestamp of the last scan where at least 1 real official notice was successfully extracted */
+  /** Timestamp of the last REAL scan where this portal's OWN direct official URL extracted >= 1 notice (NEVER advanced by central fallback!) */
   lastSuccessAt?: string;
   lastSuccessfulExtractionAt?: string;
+  lastDirectSuccessAt?: string;
+  /** Timestamp when notices were last discovered via a central official fallback board */
+  lastCentralFallbackAt?: string;
+  /** Underlying reason why direct regional/portal fetch failed when central fallback was used */
+  lastDirectError?: string;
   lastStatus: AutoSyncSourceStatus;
   lastHttpStatus?: number;
   lastErrorCategory?: AutoSyncErrorCategory;
@@ -2775,21 +2822,33 @@ export interface AutoSyncRunRecord {
   startedAt: string;
   completedAt: string;
   durationMs: number;
-  trigger: 'scheduled_ist' | 'external_cron' | 'manual' | 'dry_run';
+  trigger: AutoSyncTriggerType;
+  triggerLabel?: string;
+  isPartialRetry?: boolean;
+  slotKey?: string;
   dryRun: boolean;
   status: 'ok' | 'partial' | 'failed';
   windowStartIso: string;
   windowEndIso: string;
   sourcesChecked: number;
-  /** Sources where >= 1 real official notice was extracted */
+  /** Sources where >= 1 real official notice was extracted DIRECTLY from the portal itself (excludes central fallback) */
+  sourcesDirectExtracted?: number;
+  /** Sources where direct extraction failed/empty and notices were retrieved via a permitted central official fallback board */
+  sourcesCentralFallback?: number;
+  /** Combined extracting count (sourcesDirectExtracted + sourcesCentralFallback) */
+  sourcesTotalExtracting?: number;
+  /** Strictly equals sourcesDirectExtracted (never inflates direct portal success with central fallbacks) */
   sourcesExtracted?: number;
-  /** Sources that returned HTTP 200 OK but yielded 0 valid notices (e.g. JS SPA shell or empty page) */
+  /** Sources that returned HTTP 200 OK directly but yielded 0 valid notices (e.g. JS SPA shell or empty page) */
   sourcesReachableNoNotices?: number;
   /** Sources returning HTTP 401/403/451 or disallowed by robots.txt */
   sourcesRestricted?: number;
-  /** Backwards-compatible count of sources that returned verified extracted notices */
+  /** Backwards-compatible count of directly extracting sources */
   sourcesSucceeded: number;
+  /** Strictly non-restricted failures (DNS/TLS/Timeout/HTTP 404/5xx without fallback) */
   sourcesFailed: number;
+  /** Total notice links discovered across portals during THIS exact run */
+  rawLinksDiscovered?: number;
   candidatesExtracted: number;
   publishedCount: number;
   updatedCount: number;
@@ -2805,6 +2864,7 @@ export interface AutoSyncRunRecord {
   failedSources: AutoSyncFailedSourceLog[];
   restrictedSources?: AutoSyncFailedSourceLog[];
   reachableEmptySources?: AutoSyncFailedSourceLog[];
+  centralFallbackSources?: AutoSyncFailedSourceLog[];
   brokenLinks?: AutoSyncBrokenLinkLog[];
   backupPath?: string;
   storageMode?: 'db.json';
@@ -2826,6 +2886,8 @@ export const DEFAULT_AUTO_SYNC_STATE: AutoSyncState = {
   totalDuplicatesSkipped: 0,
   totalDraftsQueued: 0,
   lastScheduledSlotKey: '',
+  queuedScheduledScan: null,
+  skippedSlotLogs: [],
 };
 
 const AUTO_SYNC_LOCK_PATH = path.join(path.dirname(DB_PATH), '.auto-sync.lock');
@@ -3154,7 +3216,10 @@ export type AutoSyncJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 
 export interface AutoSyncJobRecord {
   jobId: string;
   status: AutoSyncJobStatus;
-  trigger: 'scheduled_ist' | 'external_cron' | 'manual' | 'dry_run';
+  trigger: AutoSyncTriggerType;
+  triggerLabel?: string;
+  isPartialRetry?: boolean;
+  slotKey?: string;
   dryRun: boolean;
   requestedSourceIds?: string[];
   targetSourceIds: string[];
@@ -3163,6 +3228,11 @@ export interface AutoSyncJobRecord {
   currentPortalName: string;
   totalPortals: number;
   scannedPortals: number;
+  /** Direct successful extractions only */
+  directExtractedCount?: number;
+  /** Central fallback extractions only */
+  centralFallbackCount?: number;
+  /** Backwards-compatible count (equals directExtractedCount) */
   extractedCount: number;
   reachableEmptyCount: number;
   restrictedCount: number;
@@ -3183,6 +3253,7 @@ export interface AutoSyncJobRecord {
   partialFailedSources?: AutoSyncFailedSourceLog[];
   partialRestrictedSources?: AutoSyncFailedSourceLog[];
   partialReachableEmptySources?: AutoSyncFailedSourceLog[];
+  partialCentralFallbackSources?: AutoSyncFailedSourceLog[];
   partialBrokenLinks?: AutoSyncBrokenLinkLog[];
   partialCandidates?: any[];
 }

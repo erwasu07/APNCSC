@@ -10,6 +10,10 @@ export type PortalParserType =
   | 'html_table'
   | 'ssc_api'
   | 'rss_or_html'
+  | 'wp_json_or_html'
+  | 'nta_s3waas'
+  | 'nsp_scholarships'
+  | 'naps_api'
   | 'cusrinagar_partial'
   | 'coeju_onclick';
 
@@ -57,6 +61,7 @@ const RRB_CENTRAL_FALLBACK_URLS = [
 ];
 
 const NTA_CENTRAL_FALLBACK_URLS = [
+  'https://exams.nta.nic.in/',
   'https://www.nta.ac.in/NoticeBoardArchive',
   'https://www.nta.ac.in/',
   'https://exams.nta.ac.in/',
@@ -127,21 +132,30 @@ export const CORE_OFFICIAL_SOURCES: OfficialPortalSource[] = [
       'https://upsconline.gov.in/',
     ],
     parserType: 'rss_or_html',
-    extractionMethodLabel: 'Official UPSC RSS Feed + HTML Noticeboard',
+    extractionMethodLabel: 'Official UPSC RSS Feed + What’s New HTML Adapter',
     defaultCategory: 'jobs',
     group: 'core',
     enabled: true,
   },
-  // 4. IBPS
+  // 4. IBPS (Dedicated WordPress REST API + RSS + official CRP recruitment subpages)
   {
     id: 'ibps-main',
     name: 'IBPS Official Portal',
     org: 'IBPS',
-    url: 'https://www.ibps.in/',
-    additionalUrls: ['https://www.ibps.in/index.php/feed/'],
-    fallbackUrls: ['https://www.ibps.in/feed/', 'https://www.ibps.in/index.php/crp-po-mt/', 'https://www.ibps.in/index.php/crp-clerical-cadre/'],
-    parserType: 'rss_or_html',
-    extractionMethodLabel: 'WordPress RSS Feed + HTML Adapter',
+    url: 'https://www.ibps.in/index.php/wp-json/wp/v2/posts?per_page=20',
+    publicPortalUrl: 'https://www.ibps.in/',
+    additionalUrls: ['https://www.ibps.in/', 'https://www.ibps.in/index.php/feed/'],
+    fallbackUrls: [
+      'https://www.ibps.in/wp-json/wp/v2/posts?per_page=20',
+      'https://www.ibps.in/feed/',
+      'https://www.ibps.in/index.php/crp-po-mt/',
+      'https://www.ibps.in/index.php/crp-clerical-cadre/',
+      'https://www.ibps.in/index.php/crp-rrb/',
+      'https://www.ibps.in/index.php/crp-specialist-officers/',
+      'https://www.ibps.in/index.php/management-trainees-xvi/',
+    ],
+    parserType: 'wp_json_or_html',
+    extractionMethodLabel: 'IBPS WP REST API + RSS + Official CRP Notice Adapter',
     defaultCategory: 'banking_jobs',
     group: 'core',
     enabled: true,
@@ -615,13 +629,35 @@ export interface NarrowPathAllowRule {
 export const NARROW_VERIFIED_EXTERNAL_PATH_ALLOWLIST: NarrowPathAllowRule[] = [
   {
     hostname: 'cdn.digialm.com',
-    // Strictly narrow TCS iON Join Indian Army CEE admit card & candidate login paths only
+    // Strictly narrow TCS iON Join Indian Army CEE admit card & candidate login paths only (Org ID 2349)
     allowedPathPrefixes: [
-      '/EForms/configuredHtml/2349/', // Join Indian Army CEE TCS iON Org ID 2349
-      '/EForms/loginAction.do?subAction=ViewLoginPage&formId=',
+      '/eforms/configuredhtml/2349/',
+      '/eforms/loginaction.do?subaction=viewloginpage&orgid=2349',
+      '/eforms/loginaction.do?subaction=viewloginpage&formid=',
       '/per/g27/pub/2349/',
+      '/per/g28/pub/2349/',
     ],
     authorityName: 'Indian Army (Join Indian Army CEE Admit Card via TCS iON)',
+    verifiedViaPortal: 'https://joinindianarmy.nic.in/',
+  },
+  {
+    hostname: 'cdn3.digialm.com',
+    allowedPathPrefixes: [
+      '/eforms/configuredhtml/2349/',
+      '/eforms/loginaction.do?subaction=viewloginpage&orgid=2349',
+      '/per/g27/pub/2349/',
+    ],
+    authorityName: 'Indian Army (Join Indian Army CEE Admit Card via TCS iON CDN3)',
+    verifiedViaPortal: 'https://joinindianarmy.nic.in/',
+  },
+  {
+    hostname: 'g27.digialm.com',
+    allowedPathPrefixes: [
+      '/eforms/configuredhtml/2349/',
+      '/eforms/loginaction.do?subaction=viewloginpage&orgid=2349',
+      '/per/g27/pub/2349/',
+    ],
+    authorityName: 'Indian Army (Join Indian Army CEE Portal via TCS iON G27)',
     verifiedViaPortal: 'https://joinindianarmy.nic.in/',
   },
 ];
@@ -633,11 +669,11 @@ export const NARROW_VERIFIED_EXTERNAL_PATH_ALLOWLIST: NarrowPathAllowRule[] = [
 export function isVerifiedNarrowExternalDestination(parsed: URL): { allowed: boolean; rule?: NarrowPathAllowRule } {
   if (parsed.protocol !== 'https:') return { allowed: false };
   const host = parsed.hostname.toLowerCase();
-  const pathAndQuery = `${parsed.pathname}${parsed.search}`;
+  const pathAndQueryLower = `${parsed.pathname}${parsed.search}`.toLowerCase();
 
   for (const rule of NARROW_VERIFIED_EXTERNAL_PATH_ALLOWLIST) {
     if (host !== rule.hostname.toLowerCase()) continue;
-    if (rule.allowedPathPrefixes.some((prefix) => pathAndQuery.startsWith(prefix))) {
+    if (rule.allowedPathPrefixes.some((prefix) => pathAndQueryLower.startsWith(prefix.toLowerCase()))) {
       return { allowed: true, rule };
     }
   }
@@ -735,7 +771,9 @@ export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
     const meta = inferPortalMetaFromHost(host, info.samplePost);
     let primaryUrl = info.url;
     let publicPortalUrl: string | undefined;
+    let additionalUrls: string[] | undefined;
     let fallbackUrls: string[] | undefined;
+    let fallbackParserType: PortalParserType | undefined;
     let parserType: PortalParserType = 'html_links';
     let centralFallbackFilterPattern: string | undefined;
     let extractionMethodLabel = 'HTML Noticeboard Adapter';
@@ -750,41 +788,72 @@ export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
     } else if (host === 'nta.ac.in') {
       primaryUrl = 'https://www.nta.ac.in/NoticeBoardArchive';
       publicPortalUrl = 'https://www.nta.ac.in/';
-      fallbackUrls = ['https://www.nta.ac.in/', 'https://exams.nta.ac.in/'];
+      additionalUrls = ['https://exams.nta.nic.in/'];
+      fallbackUrls = ['https://exams.nta.nic.in/', 'https://www.nta.ac.in/', 'https://exams.nta.ac.in/'];
+      fallbackParserType = 'nta_s3waas';
       parserType = 'html_table';
-      extractionMethodLabel = 'NTA Central Noticeboard Archive Adapter';
+      extractionMethodLabel = 'NTA NoticeBoardArchive + Official Exams NIC S3WaaS Adapter';
     } else if (host === 'neet.nta.nic.in') {
-      // Respect HTTP 403 on restricted microsite; discover NEET notices from permitted NTA Central Board
-      primaryUrl = 'https://neet.nta.nic.in/';
+      primaryUrl = 'https://neet.nta.nic.in/public-notices/';
+      publicPortalUrl = 'https://neet.nta.nic.in/';
+      additionalUrls = ['https://neet.nta.nic.in/'];
       fallbackUrls = NTA_CENTRAL_FALLBACK_URLS;
+      fallbackParserType = 'html_table';
       centralFallbackFilterPattern = '\\bneet\\b|national\\s+eligibility\\s+cum\\s+entrance';
-      parserType = 'html_table';
-      extractionMethodLabel: 'Microsite + Permitted NTA Central Board Fallback (NEET)';
+      parserType = 'nta_s3waas';
+      extractionMethodLabel = 'NEET S3WaaS Public Notices + NTA Central Fallback';
     } else if (host === 'jeemain.nta.nic.in') {
-      // Respect HTTP 403 on restricted microsite; discover JEE Main notices from permitted NTA Central Board
-      primaryUrl = 'https://jeemain.nta.nic.in/';
+      primaryUrl = 'https://jeemain.nta.nic.in/public-notices/';
+      publicPortalUrl = 'https://jeemain.nta.nic.in/';
+      additionalUrls = ['https://jeemain.nta.nic.in/'];
       fallbackUrls = NTA_CENTRAL_FALLBACK_URLS;
+      fallbackParserType = 'html_table';
       centralFallbackFilterPattern = '\\bjee\\s*(?:\\(?main\\)?)?\\b|joint\\s+entrance\\s+examination';
-      parserType = 'html_table';
-      extractionMethodLabel = 'Microsite + Permitted NTA Central Board Fallback (JEE Main)';
+      parserType = 'nta_s3waas';
+      extractionMethodLabel = 'JEE Main S3WaaS Public Notices + NTA Central Fallback';
     } else if (host === 'csirnet.nta.nic.in') {
-      // Respect HTTP 403 on restricted microsite; discover CSIR NET notices from permitted NTA Central Board
       primaryUrl = 'https://csirnet.nta.nic.in/';
+      publicPortalUrl = 'https://csirnet.nta.nic.in/';
+      additionalUrls = ['https://csirnet.nta.nic.in/public-notices/'];
       fallbackUrls = NTA_CENTRAL_FALLBACK_URLS;
+      fallbackParserType = 'html_table';
       centralFallbackFilterPattern = '\\bcsir\\b|joint\\s+csir';
-      parserType = 'html_table';
-      extractionMethodLabel = 'Microsite + Permitted NTA Central Board Fallback (CSIR NET)';
+      parserType = 'nta_s3waas';
+      extractionMethodLabel = 'CSIR NET S3WaaS Public Notices + NTA Central Fallback';
     } else if (host === 'ugcnet.nta.ac.in') {
-      primaryUrl = 'https://ugcnet.nta.ac.in/';
-      fallbackUrls = NTA_CENTRAL_FALLBACK_URLS;
+      // Active Dec 2026 UGC NET portal migrated to ugcnet.nta.nic.in (ugcnet.nta.ac.in holds archived June 2025 links)
+      // Preserve source ID `portal-ugcnet-nta-ac-in` for scan history continuity while scanning active official ugcnet.nta.nic.in first!
+      primaryUrl = 'https://ugcnet.nta.nic.in/';
+      publicPortalUrl = 'https://ugcnet.nta.nic.in/';
+      additionalUrls = ['https://ugcnet.nta.nic.in/public-notices/'];
+      fallbackUrls = ['https://ugcnet.nta.ac.in/', ...NTA_CENTRAL_FALLBACK_URLS];
+      fallbackParserType = 'html_table';
       centralFallbackFilterPattern = '\\bugc\\s*-?\\s*net\\b';
-      parserType = 'html_table';
-      extractionMethodLabel = 'UGC-NET Official HTML + NTA Central Fallback';
+      parserType = 'nta_s3waas';
+      extractionMethodLabel = 'UGC-NET Official S3WaaS (ugcnet.nta.nic.in) + NTA Central Fallback';
     } else if (host === 'scholarships.gov.in') {
-      primaryUrl = 'https://scholarships.gov.in/';
-      fallbackUrls = ['https://scholarships.gov.in/All-Scholarships'];
-      parserType = 'html_table';
-      extractionMethodLabel = 'NSP Scholarships Portal & Announcements Adapter';
+      // Verified live: ViewMoreAnnouncement, student-announcements & All-Scholarships serve AY 2026-27 announcements & deadlines
+      primaryUrl = 'https://scholarships.gov.in/ViewMoreAnnouncement';
+      publicPortalUrl = 'https://scholarships.gov.in/';
+      additionalUrls = [
+        'https://scholarships.gov.in/student-announcements',
+        'https://scholarships.gov.in/All-Scholarships',
+      ];
+      fallbackUrls = ['https://scholarships.gov.in/'];
+      parserType = 'nsp_scholarships';
+      extractionMethodLabel = 'NSP Dedicated Announcements & Active Schemes Adapter';
+    } else if (host === 'apprenticeshipindia.gov.in') {
+      // Official NAPS portal + permitted public opportunities API + MSDE official notices fallback
+      primaryUrl = 'https://www.apprenticeshipindia.gov.in/';
+      publicPortalUrl = 'https://www.apprenticeshipindia.gov.in/';
+      fallbackUrls = [
+        'https://api.apprenticeshipindia.gov.in/opportunities?page=1&page_size=15',
+        'https://www.msde.gov.in/',
+      ];
+      fallbackParserType = 'naps_api';
+      centralFallbackFilterPattern = '\\bapprentice|naps\\b|skill\\s+india|dgt\\b|iti\\b|craftsmen';
+      parserType = 'naps_api';
+      extractionMethodLabel = 'NAPS Official Portal + Public Opportunities API & MSDE Fallback';
     } else if (host === 'exam.ignou.ac.in' || host === 'onlinerr.ignou.ac.in' || host === 'ignou.samarth.edu.in' || host === 'ignouadmission.samarth.edu.in') {
       fallbackUrls = ['https://www.ignou.ac.in/announcements/0?nav=6'];
       centralFallbackFilterPattern =
@@ -796,8 +865,13 @@ export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
       parserType = 'html_table';
       extractionMethodLabel = 'IGNOU Portal + Central Announcements Fallback';
     } else if (host === 'ibpsreg.ibps.in') {
-      fallbackUrls = ['https://www.ibps.in/index.php/feed/', 'https://www.ibps.in/'];
-      parserType = 'rss_or_html';
+      fallbackUrls = [
+        'https://www.ibps.in/index.php/wp-json/wp/v2/posts?per_page=20',
+        'https://www.ibps.in/index.php/feed/',
+        'https://www.ibps.in/',
+      ];
+      fallbackParserType = 'wp_json_or_html';
+      parserType = 'wp_json_or_html';
       extractionMethodLabel = 'IBPS Registration Portal + Official IBPS Feed Fallback';
     } else if (host === 'fcsca.jk.gov.in' || host === 'jk.smartpds.nic.in') {
       parserType = 'html_table';
@@ -815,7 +889,9 @@ export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
       org: meta.org,
       url: primaryUrl,
       publicPortalUrl,
+      additionalUrls,
       fallbackUrls,
+      fallbackParserType,
       centralFallbackFilterPattern,
       extractionMethodLabel,
       parserType,
@@ -872,6 +948,7 @@ export async function validateOutboundOfficialUrl(
   ok: boolean;
   url?: URL;
   ipv4Addresses?: string[];
+  hasIpv6?: boolean;
   narrowExternalRule?: NarrowPathAllowRule;
   errorCategory?: 'dns' | 'allowlist';
   errorCode?: string;
@@ -915,6 +992,7 @@ export async function validateOutboundOfficialUrl(
   }
 
   const ipv4Addresses: string[] = [];
+  let hasIpv6 = false;
   try {
     const records = await dns.lookup(host, { all: true, verbatim: true });
     if (!records || records.length === 0) {
@@ -926,6 +1004,8 @@ export async function validateOutboundOfficialUrl(
       }
       if (rec.family === 4 && net.isIPv4(rec.address)) {
         ipv4Addresses.push(rec.address);
+      } else if (rec.family === 6) {
+        hasIpv6 = true;
       }
     }
   } catch (err: any) {
@@ -942,6 +1022,7 @@ export async function validateOutboundOfficialUrl(
     ok: true,
     url: parsed,
     ipv4Addresses,
+    hasIpv6,
     narrowExternalRule: narrowCheck.rule,
   };
 }

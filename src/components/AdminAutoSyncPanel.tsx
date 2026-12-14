@@ -24,6 +24,8 @@ import {
   ShieldAlert,
   EyeOff,
   StopCircle,
+  Layers,
+  CalendarClock,
 } from 'lucide-react';
 
 function getStaffAuthHeaders(includeJson = false): Record<string, string> {
@@ -212,11 +214,47 @@ function formatErrorCategoryLabel(cat?: string): string {
   }
 }
 
+function formatDurationMs(ms?: number | null): string {
+  if (!ms || ms < 0) return '—';
+  const totalSec = Math.round(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+}
+
+function getTriggerBadgeStyle(label?: string): string {
+  const norm = (label || '').toLowerCase();
+  if (norm.includes('hostinger cron')) return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+  if (norm.includes('internal scheduler')) return 'bg-blue-50 text-blue-800 border-blue-200';
+  if (norm.includes('retry')) return 'bg-amber-50 text-amber-900 border-amber-200';
+  if (norm.includes('dry run')) return 'bg-slate-800 text-white border-slate-800';
+  return 'bg-slate-100 text-slate-800 border-slate-200';
+}
+
+function formatSkippedSlotReason(reason?: string): string {
+  switch (reason) {
+    case 'coalesced_recent_full_scan':
+      return 'Coalesced with recent/active full live scan (no duplicate scan)';
+    case 'queued_after_active':
+      return 'Queued behind active non-full scan (auto-runs on completion)';
+    case 'already_executed_slot':
+      return 'Slot already completed';
+    case 'recovered_missed_slot':
+      return 'Recovered missed automatic slot';
+    case 'active_scan_in_progress':
+      return 'Skipped while active scan running';
+    default:
+      return reason || 'Scheduled slot event';
+  }
+}
+
 type DetailTab =
   | 'published'
   | 'updated'
   | 'drafts'
   | 'duplicates'
+  | 'central_fallback'
   | 'failed'
   | 'reachable_empty'
   | 'broken'
@@ -226,6 +264,7 @@ type DetailTab =
 type SourceFilter =
   | 'all'
   | 'extracted'
+  | 'central_fallback'
   | 'reachable_no_notices'
   | 'restricted'
   | 'failing'
@@ -317,7 +356,8 @@ export default function AdminAutoSyncPanel() {
 
       if (job.status === 'completed') {
         setRetryingSourceId(null);
-        const extracted = run?.sourcesExtracted ?? job.extractedCount ?? 0;
+        const directExtracted = run?.sourcesDirectExtracted ?? job.directExtractedCount ?? run?.sourcesExtracted ?? job.extractedCount ?? 0;
+        const centralFallback = run?.sourcesCentralFallback ?? job.centralFallbackCount ?? 0;
         const empty = run?.sourcesReachableNoNotices ?? job.reachableEmptyCount ?? 0;
         const restricted = run?.sourcesRestricted ?? job.restrictedCount ?? 0;
         const failed = run?.sourcesFailed ?? job.failedCount ?? 0;
@@ -327,7 +367,7 @@ export default function AdminAutoSyncPanel() {
           : `${run?.actualDraftsSavedCount ?? run?.draftsCount ?? job.draftsCount ?? 0} drafts saved`;
         setBanner({
           type: failed > 0 || restricted > 0 ? 'warning' : 'success',
-          text: `${job.dryRun ? 'Dry Run' : 'Scan'} completed (${extracted} extracted, ${empty} reachable/empty, ${restricted} restricted, ${failed} failed of ${checked} checked): ${run?.publishedCount ?? job.publishedCount ?? 0} published, ${run?.updatedCount ?? job.updatedCount ?? 0} updated, ${draftSummaryLabel}, ${run?.duplicatesSkippedCount ?? job.duplicatesSkippedCount ?? 0} duplicates skipped.`,
+          text: `${job.triggerLabel || (job.dryRun ? 'Dry Run' : 'Scan')} completed (${directExtracted} direct, ${centralFallback} central fallback, ${empty} reachable/empty, ${restricted} restricted, ${failed} failed of ${checked} checked): ${run?.publishedCount ?? job.publishedCount ?? 0} published, ${run?.updatedCount ?? job.updatedCount ?? 0} updated, ${draftSummaryLabel}, ${run?.duplicatesSkippedCount ?? job.duplicatesSkippedCount ?? 0} duplicates skipped.`,
         });
         await loadStatus(true);
         return;
@@ -503,6 +543,10 @@ export default function AdminAutoSyncPanel() {
   };
 
   const latestRun = statusData?.runs?.[0] || null;
+  const latestRunSummary = statusData?.latestCompletedRunSummary || null;
+  const historicalHealth = statusData?.historicalSourceHealthSummary || null;
+  const reportConsistency = statusData?.reportConsistency || null;
+  const schedule = statusData?.schedule || null;
   const settings = statusData?.settings;
   const state = statusData?.state;
   const sources: any[] = statusData?.sources || [];
@@ -510,12 +554,35 @@ export default function AdminAutoSyncPanel() {
   const unreadNotifications = notifications.filter((n) => !n.read);
   const brokenLinks: any[] = latestRun?.brokenLinks || [];
   const reachableEmptyList: any[] = latestRun?.reachableEmptySources || [];
+  const centralFallbackList: any[] = latestRun?.centralFallbackSources || [];
+  const failedAndRestrictedList: any[] = (() => {
+    const out: any[] = [];
+    const seen = new Set<string>();
+    for (const item of latestRun?.failedSources || []) {
+      const k = `${item.sourceId}|${item.restricted ? 'r' : 'f'}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(item);
+      }
+    }
+    for (const item of latestRun?.restrictedSources || []) {
+      const k = `${item.sourceId}|r`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push({ ...item, restricted: true });
+      }
+    }
+    return out;
+  })();
   const dbInfo = statusData?.databaseConsistency;
   const summary = statusData?.sourcesSummary || {
     total: 0,
     core: 0,
     rrbRegional: 0,
     existingPortals: 0,
+    directExtracted: 0,
+    centralFallback: 0,
+    workingIncludingFallbacks: 0,
     workingExtracted: 0,
     reachableNoNotices: 0,
     restricted: 0,
@@ -524,6 +591,8 @@ export default function AdminAutoSyncPanel() {
     totalRawLinksLastRun: 0,
     totalValidNoticesLastRun: 0,
   };
+  const directExtractedCount = summary.directExtracted ?? summary.workingExtracted ?? 0;
+  const centralFallbackCount = summary.centralFallback ?? 0;
 
   const failedSourceIds = sources
     .filter((s) => s.lastStatus === 'failing')
@@ -532,6 +601,7 @@ export default function AdminAutoSyncPanel() {
   const filteredSources = sources.filter((s) => {
     if (sourceGroupFilter === 'all') return true;
     if (sourceGroupFilter === 'extracted') return s.lastStatus === 'extracted';
+    if (sourceGroupFilter === 'central_fallback') return s.lastStatus === 'central_fallback';
     if (sourceGroupFilter === 'reachable_no_notices') return s.lastStatus === 'reachable_no_notices';
     if (sourceGroupFilter === 'restricted') return s.lastStatus === 'restricted';
     if (sourceGroupFilter === 'failing') return s.lastStatus === 'failing';
@@ -670,6 +740,15 @@ export default function AdminAutoSyncPanel() {
                   <span>
                     {activeJob.dryRun ? 'Dry Run Test' : 'Background Portal Scan'} In Progress
                   </span>
+                  {activeJob.triggerLabel && (
+                    <span
+                      className={`px-2 py-0.5 rounded border text-[10px] font-bold ${getTriggerBadgeStyle(
+                        activeJob.triggerLabel
+                      )}`}
+                    >
+                      {activeJob.triggerLabel}
+                    </span>
+                  )}
                   <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-mono text-[10px] font-bold">
                     {activeJob.scannedPortals} / {activeJob.totalPortals} portals ({activeJob.percentComplete ?? 0}%)
                   </span>
@@ -710,7 +789,7 @@ export default function AdminAutoSyncPanel() {
           </div>
 
           {/* Live Telemetry Counters */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px]">
             <div className="bg-white/90 border border-blue-100 rounded-xl px-2.5 py-1.5">
               <div className="text-[10px] text-slate-500 font-semibold">Scanned</div>
               <div className="font-extrabold text-[#102A43]">
@@ -718,8 +797,14 @@ export default function AdminAutoSyncPanel() {
               </div>
             </div>
             <div className="bg-white/90 border border-emerald-100 rounded-xl px-2.5 py-1.5">
-              <div className="text-[10px] text-emerald-700 font-semibold">Extracted</div>
-              <div className="font-extrabold text-emerald-900">{activeJob.extractedCount ?? 0}</div>
+              <div className="text-[10px] text-emerald-700 font-semibold">Direct Extracted</div>
+              <div className="font-extrabold text-emerald-900">
+                {activeJob.directExtractedCount ?? activeJob.extractedCount ?? 0}
+              </div>
+            </div>
+            <div className="bg-white/90 border border-indigo-100 rounded-xl px-2.5 py-1.5">
+              <div className="text-[10px] text-indigo-700 font-semibold">Central Fallback</div>
+              <div className="font-extrabold text-indigo-900">{activeJob.centralFallbackCount ?? 0}</div>
             </div>
             <div className="bg-white/90 border border-rose-100 rounded-xl px-2.5 py-1.5">
               <div className="text-[10px] text-rose-700 font-semibold">Failed / Restricted</div>
@@ -859,14 +944,160 @@ export default function AdminAutoSyncPanel() {
           </div>
         </div>
 
-        {/* Diagnostic Source Health Strip (Reachable vs Extracted vs Restricted vs Failed) */}
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pt-2 border-t border-slate-100">
+        {/* Automatic Schedule & Overlap Status Strip */}
+        {schedule && (
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-[11px] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700">
+                <span className="font-bold text-[#102A43] flex items-center gap-1.5">
+                  <CalendarClock className="w-3.5 h-3.5 text-blue-700" />
+                  Next Scheduled Scan: <span className="text-blue-800">{schedule.nextSlotIstLabel || '—'}</span>
+                </span>
+                <span>
+                  Last Successful Auto Scan:{' '}
+                  <strong className="text-[#102A43]">
+                    {schedule.lastSuccessfulAutoScanAt ? formatIst(schedule.lastSuccessfulAutoScanAt) : 'Awaiting first scheduled slot'}
+                  </strong>
+                  {schedule.lastSuccessfulAutoTriggerLabel && (
+                    <span
+                      className={`ml-1.5 px-1.5 py-0.5 rounded border text-[9.5px] font-bold ${getTriggerBadgeStyle(
+                        schedule.lastSuccessfulAutoTriggerLabel
+                      )}`}
+                    >
+                      {schedule.lastSuccessfulAutoTriggerLabel}
+                    </span>
+                  )}
+                </span>
+              </div>
+              {schedule.queuedScheduledScan && (
+                <span className="px-2 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-800 font-bold text-[10px]">
+                  Scheduled Scan Queued ({schedule.queuedScheduledScan.triggerLabel} &bull; {schedule.queuedScheduledScan.slotKey})
+                </span>
+              )}
+            </div>
+            {Array.isArray(schedule.recentSkippedSlots) && schedule.recentSkippedSlots.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-200/70 text-[10.5px] text-slate-600">
+                <span className="font-semibold text-slate-700">Recent Slot Events:</span>
+                {schedule.recentSkippedSlots.slice(0, 3).map((ev: any, i: number) => (
+                  <span
+                    key={`${ev.slotKey}-${ev.timestamp || i}`}
+                    className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700"
+                    title={ev.reason || ev.action}
+                  >
+                    <strong>{ev.slotKey}</strong> ({ev.triggerLabel || ev.trigger}): {formatSkippedSlotReason(ev.action || ev.reason)}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Latest Completed Scan vs Historical Source Health Reconciliation Bar */}
+        {(latestRunSummary || historicalHealth) && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 pt-1">
+            <div className="p-3 rounded-xl bg-white border border-slate-200 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-[#102A43] flex items-center gap-1.5">
+                  <Activity className="w-3.5 h-3.5 text-blue-600" />
+                  Latest Completed Scan
+                  {latestRunSummary?.triggerLabel && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded border text-[9.5px] font-bold normal-case ${getTriggerBadgeStyle(
+                        latestRunSummary.triggerLabel
+                      )}`}
+                    >
+                      {latestRunSummary.triggerLabel}
+                    </span>
+                  )}
+                  {latestRunSummary?.isPartialRetry && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 text-[9.5px] font-bold normal-case">
+                      Partial Retry
+                    </span>
+                  )}
+                </div>
+                {latestRunSummary?.runId && (
+                  <span className="text-[10px] font-mono text-slate-500">
+                    {latestRunSummary.runId} &bull; {formatDurationMs(latestRunSummary.durationMs)}
+                  </span>
+                )}
+              </div>
+              {latestRunSummary ? (
+                <>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                      Direct: {latestRunSummary.directExtracted}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
+                      Central Fallback: {latestRunSummary.centralFallback}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold">
+                      Empty: {latestRunSummary.reachableNoNotices}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200 font-semibold">
+                      Restricted: {latestRunSummary.restricted}
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 font-semibold">
+                      Failed: {latestRunSummary.failed}
+                    </span>
+                    <span className="text-slate-500 font-mono text-[10.5px]">
+                      / {latestRunSummary.sourcesChecked} checked
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    Completed: <strong className="font-mono text-slate-700">{formatIst(latestRunSummary.completedAt)}</strong>
+                  </div>
+                </>
+              ) : (
+                <div className="text-[11px] text-slate-500">No completed scan recorded yet.</div>
+              )}
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50/70 border border-slate-200 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-[#102A43] flex items-center gap-1.5">
+                  <Layers className="w-3.5 h-3.5 text-indigo-600" />
+                  Historical Source Health (All {summary.total} Portals)
+                </div>
+                {reportConsistency && (
+                  <span className="text-[10px] font-mono text-slate-500">
+                    {reportConsistency.sourcesStampedWithLatestRunId}/{summary.total} from latest run
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">
+                  Direct: {directExtractedCount}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
+                  Central Fallback: {centralFallbackCount}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold">
+                  Empty: {summary.reachableNoNotices}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200 font-semibold">
+                  Restricted: {summary.restricted}
+                </span>
+                <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200 font-semibold">
+                  Failed: {summary.failing}
+                </span>
+              </div>
+              {reportConsistency?.reconciliationNote && (
+                <div className="text-[10px] text-slate-600 leading-snug">
+                  {reportConsistency.reconciliationNote}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Diagnostic Source Health Strip (Direct vs Central Fallback vs Empty vs Restricted vs Failed) */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 pt-2 border-t border-slate-100">
           <div className="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200">
-            <div className="text-[10.5px] font-bold uppercase tracking-wide text-emerald-800 flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Working (Extracted)
+            <div className="text-[10px] font-bold uppercase tracking-wide text-emerald-800 flex items-center gap-1">
+              <CheckCircle2 className="w-3.5 h-3.5" /> Direct Extracted
             </div>
             <div className="text-xl font-extrabold text-emerald-950 mt-0.5">
-              {summary.workingExtracted}
+              {directExtractedCount}
               <span className="text-xs font-semibold text-emerald-700"> / {summary.total}</span>
             </div>
             <div className="text-[10px] text-emerald-800">
@@ -874,8 +1105,20 @@ export default function AdminAutoSyncPanel() {
             </div>
           </div>
 
+          <div className="p-3 rounded-xl bg-indigo-50/80 border border-indigo-200">
+            <div className="text-[10px] font-bold uppercase tracking-wide text-indigo-900 flex items-center gap-1">
+              <Layers className="w-3.5 h-3.5" /> Central Fallback
+            </div>
+            <div className="text-xl font-extrabold text-indigo-950 mt-0.5">
+              {centralFallbackCount}
+            </div>
+            <div className="text-[10px] text-indigo-800">
+              Official mirror only (not direct)
+            </div>
+          </div>
+
           <div className="p-3 rounded-xl bg-sky-50/80 border border-sky-200">
-            <div className="text-[10.5px] font-bold uppercase tracking-wide text-sky-800 flex items-center gap-1">
+            <div className="text-[10px] font-bold uppercase tracking-wide text-sky-800 flex items-center gap-1">
               <EyeOff className="w-3.5 h-3.5" /> Reachable (0 Notices)
             </div>
             <div className="text-xl font-extrabold text-sky-950 mt-0.5">
@@ -887,7 +1130,7 @@ export default function AdminAutoSyncPanel() {
           </div>
 
           <div className="p-3 rounded-xl bg-amber-50/80 border border-amber-200">
-            <div className="text-[10.5px] font-bold uppercase tracking-wide text-amber-900 flex items-center gap-1">
+            <div className="text-[10px] font-bold uppercase tracking-wide text-amber-900 flex items-center gap-1">
               <ShieldAlert className="w-3.5 h-3.5" /> Restricted (403/Robots)
             </div>
             <div className="text-xl font-extrabold text-amber-950 mt-0.5">
@@ -899,7 +1142,7 @@ export default function AdminAutoSyncPanel() {
           </div>
 
           <div className="p-3 rounded-xl bg-rose-50/80 border border-rose-200">
-            <div className="text-[10.5px] font-bold uppercase tracking-wide text-rose-800 flex items-center gap-1">
+            <div className="text-[10px] font-bold uppercase tracking-wide text-rose-800 flex items-center gap-1">
               <AlertTriangle className="w-3.5 h-3.5" /> Failed Sources
             </div>
             <div className="text-xl font-extrabold text-rose-950 mt-0.5">
@@ -922,7 +1165,7 @@ export default function AdminAutoSyncPanel() {
           </div>
 
           <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-            <div className="text-[10.5px] font-bold uppercase tracking-wide text-slate-600 flex items-center gap-1">
+            <div className="text-[10px] font-bold uppercase tracking-wide text-slate-600 flex items-center gap-1">
               <Clock className="w-3.5 h-3.5" /> Notices In Window
             </div>
             <div className="text-xl font-extrabold text-[#102A43] mt-0.5">
@@ -990,7 +1233,8 @@ export default function AdminAutoSyncPanel() {
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
           {[
             { id: 'sources', label: `All Portals Diagnostics (${summary.total})` },
-            { id: 'failed', label: `Failed / Restricted (${latestRun?.failedSources?.length ?? 0})` },
+            { id: 'central_fallback', label: `Central Fallback (${centralFallbackList.length})` },
+            { id: 'failed', label: `Failed / Restricted (${failedAndRestrictedList.length})` },
             { id: 'reachable_empty', label: `Reachable Empty (${reachableEmptyList.length})` },
             { id: 'published', label: `Published (${latestRun?.publishedCount ?? 0})` },
             { id: 'updated', label: `Updated (${latestRun?.updatedCount ?? 0})` },
@@ -1055,14 +1299,69 @@ export default function AdminAutoSyncPanel() {
             />
           )}
 
+          {activeTab === 'central_fallback' && (
+            <div className="space-y-2 max-h-96 overflow-y-auto">
+              {centralFallbackList.length === 0 ? (
+                <p className="text-xs text-slate-400 py-4 text-center">
+                  No portals relied on central official fallback in the latest scan.
+                </p>
+              ) : (
+                centralFallbackList.map((f: any, idx: number) => (
+                  <div
+                    key={`${f.sourceId}-${idx}`}
+                    className="p-3 rounded-xl border border-indigo-200 bg-indigo-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-indigo-950">{f.sourceName}</span>
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase bg-indigo-100 text-indigo-900">
+                          Central Official Fallback
+                        </span>
+                        <span className="text-[10px] font-semibold text-indigo-800">
+                          Direct regional timestamp preserved
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-600 truncate">
+                        Regional URL: {f.url}
+                      </div>
+                      {f.fallbackUrl && (
+                        <div className="text-[11px] font-mono text-indigo-800 truncate">
+                          Fallback mirror: {f.fallbackUrl} ({f.rawLinksDiscovered ?? 0} central links)
+                        </div>
+                      )}
+                      {f.directError && (
+                        <div className="text-[11px] text-rose-700 font-medium">
+                          Direct regional failure: {f.directError}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => triggerScan(false, [f.sourceId])}
+                      disabled={isBusy}
+                      className="px-3 py-1.5 rounded-lg bg-white border border-indigo-300 text-indigo-900 hover:bg-indigo-50 font-bold text-xs shrink-0 cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      {retryingSourceId === f.sourceId ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>Retry Direct</span>
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
           {activeTab === 'failed' && (
             <div className="space-y-2 max-h-96 overflow-y-auto">
-              {!latestRun?.failedSources?.length ? (
+              {failedAndRestrictedList.length === 0 ? (
                 <p className="text-xs text-slate-400 py-4 text-center">
                   No failed or restricted sources recorded in the latest scan.
                 </p>
               ) : (
-                latestRun.failedSources.map((f: any, idx: number) => (
+                failedAndRestrictedList.map((f: any, idx: number) => (
                   <div
                     key={`${f.sourceId}-${idx}`}
                     className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
@@ -1083,7 +1382,7 @@ export default function AdminAutoSyncPanel() {
                               : 'bg-rose-100 text-rose-800'
                           }`}
                         >
-                          {formatErrorCategoryLabel(f.errorCategory)}
+                          {f.restricted ? 'RESTRICTED' : formatErrorCategoryLabel(f.errorCategory)}
                         </span>
                         {f.statusCode && (
                           <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
@@ -1189,7 +1488,8 @@ export default function AdminAutoSyncPanel() {
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 {[
                   { id: 'all', label: `All (${summary.total})` },
-                  { id: 'extracted', label: `Working / Extracted (${summary.workingExtracted})` },
+                  { id: 'extracted', label: `Direct Extracted (${directExtractedCount})` },
+                  { id: 'central_fallback', label: `Central Fallback (${centralFallbackCount})` },
                   { id: 'reachable_no_notices', label: `Reachable Empty (${summary.reachableNoNotices})` },
                   { id: 'restricted', label: `Restricted (${summary.restricted})` },
                   { id: 'failing', label: `Failed (${summary.failing})` },
@@ -1235,13 +1535,13 @@ export default function AdminAutoSyncPanel() {
                               Verified CA Chain
                             </span>
                           )}
-                          {src.usedCentralFallback && (
-                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">
+                          {(src.lastStatus === 'central_fallback' || src.usedCentralFallback) && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
                               Central Official Fallback
                             </span>
                           )}
                           {src.usedIpv4Fallback && (
-                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
                               IPv4 Fallback
                             </span>
                           )}
@@ -1249,8 +1549,17 @@ export default function AdminAutoSyncPanel() {
                         <div className="text-[11px] font-mono text-slate-500 truncate">{src.url}</div>
                         <div className="text-[10px] text-slate-500 flex flex-wrap gap-x-3 gap-y-0.5">
                           <span>
-                            Last extracted: <strong className="font-mono text-slate-700">{formatIst(src.lastSuccessfulExtractionAt)}</strong>
+                            Last direct success:{' '}
+                            <strong className="font-mono text-slate-700">
+                              {formatIst(src.lastDirectSuccessAt || src.lastSuccessfulExtractionAt)}
+                            </strong>
                           </span>
+                          {src.lastCentralFallbackAt && (
+                            <span>
+                              Last central fallback:{' '}
+                              <span className="font-mono text-indigo-700">{formatIst(src.lastCentralFallbackAt)}</span>
+                            </span>
+                          )}
                           {src.lastReachableAt && (
                             <span>
                               Last reachable: <span className="font-mono">{formatIst(src.lastReachableAt)}</span>
@@ -1264,12 +1573,22 @@ export default function AdminAutoSyncPanel() {
                               Adapter: <strong className="text-slate-700">{src.extractionMethodUsed}</strong>
                             </span>
                           )}
+                          {src.lastRunId && (
+                            <span className="font-mono text-slate-400">Run: {src.lastRunId}</span>
+                          )}
                         </div>
+                        {src.lastDirectError && src.lastStatus === 'central_fallback' && (
+                          <div className="text-[10.5px] text-rose-700 break-words">
+                            Direct regional error: {src.lastDirectError}
+                          </div>
+                        )}
                         {(src.lastError || src.lastDiagnosticDetail) && (
                           <div
                             className={`text-[10.5px] break-words ${
                               src.lastStatus === 'extracted'
                                 ? 'text-emerald-700'
+                                : src.lastStatus === 'central_fallback'
+                                ? 'text-indigo-800'
                                 : src.lastStatus === 'reachable_no_notices'
                                 ? 'text-sky-800'
                                 : src.lastStatus === 'restricted'
@@ -1285,7 +1604,11 @@ export default function AdminAutoSyncPanel() {
                       <div className="shrink-0 flex items-center gap-2">
                         {src.lastStatus === 'extracted' ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            Extracted ({src.rawLinksDiscoveredLastRun || 0})
+                            Direct ({src.rawLinksDiscoveredLastRun || 0})
+                          </span>
+                        ) : src.lastStatus === 'central_fallback' ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
+                            Central Fallback ({src.rawLinksDiscoveredLastRun || 0})
                           </span>
                         ) : src.lastStatus === 'reachable_no_notices' ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200">
@@ -1332,39 +1655,59 @@ export default function AdminAutoSyncPanel() {
               {!statusData?.runs?.length ? (
                 <p className="text-xs text-slate-400 py-4 text-center">No automated sync runs logged yet.</p>
               ) : (
-                statusData.runs.map((run: any) => (
-                  <div key={run.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                    <div>
-                      <div className="font-bold text-[#102A43] flex items-center gap-1.5">
-                        <Activity className="w-3.5 h-3.5 text-blue-600" />
-                        <span>{run.dryRun ? 'Dry Run' : run.trigger}</span>
-                        <span
-                          className={`px-1.5 py-0.5 rounded text-[10px] uppercase font-bold ${
-                            run.status === 'ok'
-                              ? 'bg-emerald-50 text-emerald-700'
-                              : run.status === 'partial'
-                              ? 'bg-amber-50 text-amber-800'
-                              : 'bg-rose-50 text-rose-700'
-                          }`}
-                        >
-                          {run.status}
-                        </span>
+                statusData.runs.map((run: any) => {
+                  const direct = run.sourcesDirectExtracted ?? run.sourcesExtracted ?? run.sourcesSucceeded ?? 0;
+                  const fallback = run.sourcesCentralFallback ?? 0;
+                  const triggerLabel = run.triggerLabel || (run.dryRun ? 'Dry Run' : run.trigger);
+                  return (
+                    <div key={run.id} className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                      <div>
+                        <div className="font-bold text-[#102A43] flex flex-wrap items-center gap-1.5">
+                          <Activity className="w-3.5 h-3.5 text-blue-600" />
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[10px] font-bold ${getTriggerBadgeStyle(
+                              triggerLabel
+                            )}`}
+                          >
+                            {triggerLabel}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-500">{run.id}</span>
+                          {run.isPartialRetry && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-900 text-[9.5px] font-bold">
+                              Partial Retry
+                            </span>
+                          )}
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] uppercase font-bold ${
+                              run.status === 'ok'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : run.status === 'partial'
+                                ? 'bg-amber-50 text-amber-800'
+                                : 'bg-rose-50 text-rose-700'
+                            }`}
+                          >
+                            {run.status}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-500">
+                            {formatDurationMs(run.durationMs)}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-slate-600 mt-0.5">
+                          Direct: <strong>{direct}</strong> &bull; Fallback: <strong>{fallback}</strong> &bull; Empty:{' '}
+                          {run.sourcesReachableNoNotices ?? 0} &bull; Restricted: {run.sourcesRestricted ?? 0} &bull; Failed:{' '}
+                          {run.sourcesFailed} (of {run.sourcesChecked}) &bull; Pub: {run.publishedCount} &bull;{' '}
+                          {run.dryRun
+                            ? `Simulated Drafts: ${run.simulatedDraftCandidatesCount ?? run.draftsCount} (not saved)`
+                            : `Saved Drafts: ${run.actualDraftsSavedCount ?? run.draftsCount}`}{' '}
+                          &bull; Dup: {run.duplicatesSkippedCount}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-slate-600 mt-0.5">
-                        Extracted: {run.sourcesExtracted ?? run.sourcesSucceeded}/{run.sourcesChecked} &bull; Empty:{' '}
-                        {run.sourcesReachableNoNotices ?? 0} &bull; Restricted: {run.sourcesRestricted ?? 0} &bull; Failed:{' '}
-                        {run.sourcesFailed} &bull; Pub: {run.publishedCount} &bull;{' '}
-                        {run.dryRun
-                          ? `Simulated Drafts: ${run.simulatedDraftCandidatesCount ?? run.draftsCount} (not saved)`
-                          : `Saved Drafts: ${run.actualDraftsSavedCount ?? run.draftsCount}`}{' '}
-                        &bull; Dup: {run.duplicatesSkippedCount}
-                      </div>
+                      <span className="font-mono text-[10.5px] text-slate-500 shrink-0">
+                        {formatIst(run.completedAt)}
+                      </span>
                     </div>
-                    <span className="font-mono text-[10.5px] text-slate-500 shrink-0">
-                      {formatIst(run.completedAt)}
-                    </span>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           )}
@@ -1403,9 +1746,24 @@ function ItemLogList({
                 {item.noticeCategoryLabel || item.stage}
               </span>
               <span className="text-[10.5px] font-mono text-slate-500">{item.category}</span>
-              {item.postDate && (
+              {(item.officialPublicationDate || item.postDate) && (
                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
-                  Dated: {item.postDate}
+                  Published: {item.officialPublicationDate || item.postDate}
+                </span>
+              )}
+              {item.documentDate && item.documentDate !== (item.officialPublicationDate || item.postDate) && (
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700">
+                  Doc Date: {item.documentDate}
+                </span>
+              )}
+              {item.examinationDate && (
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800">
+                  Exam: {item.examinationDate}
+                </span>
+              )}
+              {item.deadlineDate && (
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-800">
+                  Last Date: {item.deadlineDate}
                 </span>
               )}
               {item.dryRunSimulated && (

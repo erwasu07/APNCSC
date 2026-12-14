@@ -14,6 +14,7 @@ export type PublishedDateSourceKind =
 
 export type OfficialNoticeCategoryLabel =
   | 'Recruitment'
+  | 'Recruitment Examination Schedule'
   | 'Examination Schedule'
   | 'Examination Forms'
   | 'Admit Cards'
@@ -55,12 +56,17 @@ export interface ExtractedNoticeCandidate {
   category: SarkariItem['category'];
   stage: NoticeStage;
   noticeType: NoticeType;
-  /** Explicit 10-way official classification label */
+  /** Explicit official classification label separating Recruitment Exam Schedules from Exam Forms */
   noticeCategoryLabel: OfficialNoticeCategoryLabel;
   isAmendmentOrExtension: boolean;
   advertisementNo?: string;
   examYear?: string;
-  postDate?: string; // DD/MM/YYYY
+  /** Effective verified notice publication date (DD/MM/YYYY) — NEVER artificially shifted forward to satisfy cutoff */
+  postDate?: string;
+  /** Printed date explicitly inside the official document/PDF (e.g., "Dated: 10-12-2026") */
+  documentDate?: string;
+  /** Official portal/feed/listing publication date (e.g., RSS pubDate, API createdAt, or table Posting Date) */
+  officialPublicationDate?: string;
   publishedDateSource: PublishedDateSourceKind;
   publishedDateMs?: number; // UTC ms derived from IST date
   startDate?: string;
@@ -130,8 +136,9 @@ export function getTodayIstDdMmYyyy(now: Date = new Date()): string {
 
 /**
  * Parses a human-written date from Indian government notices into DD/MM/YYYY.
+ * Optionally accepts 2-digit years (e.g. "10-12-26") when explicitly labeled ("Dated: 10-12-26").
  */
-export function parseIndianDateString(input?: string): string | undefined {
+export function parseIndianDateString(input?: string, allowTwoDigitYear = false): string | undefined {
   if (!input) return undefined;
   const clean = input.replace(/\s+/g, ' ').trim();
 
@@ -165,10 +172,38 @@ export function parseIndianDateString(input?: string): string | undefined {
     if (mon) return formatDdMmYyyy(parseInt(monDY[2], 10), mon, parseInt(monDY[3], 10));
   }
 
+  // Compact YYYYMMDD inside NIC S3WaaS PDF filenames (e.g. /uploads/2026/12/20261211530609952.pdf)
+  const compactYmd = clean.match(/(?:^|[^0-9])(202[4-9])(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?:\d{4,12}\.pdf|[^0-9]|$)/i);
+  if (compactYmd) {
+    return formatDdMmYyyy(
+      parseInt(compactYmd[3], 10),
+      parseInt(compactYmd[2], 10),
+      parseInt(compactYmd[1], 10)
+    );
+  }
+
   // Compact DDMMYYYY inside official PDF filenames (e.g. Notice_14122026.pdf)
-  const compact = clean.match(/(?:^|[^0-9])(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(202[5-9])(?:[^0-9]|$)/);
+  const compact = clean.match(/(?:^|[^0-9])(0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(202[4-9])(?:[^0-9]|$)/);
   if (compact) {
     return formatDdMmYyyy(parseInt(compact[1], 10), parseInt(compact[2], 10), parseInt(compact[3], 10));
+  }
+
+  // Compact DDMMYY inside UPSC/government PDF filenames (e.g. AdvtNo-15-2026-Engl-111226.pdf)
+  const compactDmy2 = clean.match(/[-_](0[1-9]|[12]\d|3[01])(0[1-9]|1[0-2])(2[4-9])\.pdf(?:$|\?)/i);
+  if (compactDmy2) {
+    return formatDdMmYyyy(
+      parseInt(compactDmy2[1], 10),
+      parseInt(compactDmy2[2], 10),
+      2000 + parseInt(compactDmy2[3], 10)
+    );
+  }
+
+  // Explicit 2-digit year (e.g. "Dated: 10-12-26" or "10.12.26") — enabled ONLY for explicitly labeled dates
+  if (allowTwoDigitYear) {
+    const dmy2 = clean.match(/\b(0?[1-9]|[12]\d|3[01])[-\/.](0?[1-9]|1[0-2])[-\/.](2[4-9])\b/);
+    if (dmy2) {
+      return formatDdMmYyyy(parseInt(dmy2[1], 10), parseInt(dmy2[2], 10), 2000 + parseInt(dmy2[3], 10));
+    }
   }
 
   return undefined;
@@ -178,41 +213,41 @@ export function parseIndianDateString(input?: string): string | undefined {
  * Strips phrases introducing examination dates, application deadlines, or event schedules
  * so they are NEVER misread as the official notice's publication date.
  */
-function stripNonPublicationDatePhrases(text: string): string {
+export function stripNonPublicationDatePhrases(text: string): string {
   if (!text) return '';
   return text.replace(
-    /\b(?:last\s+date(?:\s+(?:for|of)\s+[^.;:\n]{0,40})?|closing\s+date|opening\s+date|start(?:ing)?\s+date|commencing\s+(?:from|on)|commencement\s+(?:from|on|of\s+[^.;:\n]{0,30})|exam(?:ination)?\s+(?:date|scheduled\s+(?:on|for|from)|to\s+be\s+held\s+(?:on|from))|scheduled\s+(?:on|for|from|to\s+be\s+held)|to\s+be\s+held\s+(?:on|from)|held\s+(?:on|from)|w\.?\s*e\.?\s*f\.?|extended\s+(?:up\s*to|till|until)|submit(?:ted)?\s+(?:on\s+or\s+)?(?:before|by|up\s*to)|valid\s+(?:till|up\s*to|until)|fee\s+(?:payment\s+)?deadline|correction\s+window|interview\s+(?:on|from|date)|document\s+verification\s+(?:on|from|date))[\s:–-]{0,20}(?:\d{1,2}(?:st|nd|rd|th)?[\s./-]+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|\d{1,2})[\s,./-]+\d{4}|\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s,.-]+\d{1,2}(?:st|nd|rd|th)?[\s,.-]+\d{4})/gi,
+    /\b(?:last\s+date(?:\s+(?:for|of)\s+[^.;:\n]{0,45})?|closing\s+date|opening\s+date|start(?:ing)?\s+date|open\s+till|scheme\s+open\s+from|commencing\s+(?:from|on)|commencement\s+(?:from|on|of\s+[^.;:\n]{0,35})|exam(?:ination)?\s+(?:date|scheduled\s+(?:on|for|from)|to\s+be\s+held\s+(?:on|from))|scheduled\s+(?:on|for|from|to\s+be\s+held)|to\s+be\s+held\s+(?:on|from)|held\s+(?:on|from)|w\.?\s*e\.?\s*f\.?|extended\s+(?:up\s*to|till|until)|submit(?:ted)?\s+(?:on\s+or\s+)?(?:before|by|up\s*to)|valid\s+(?:till|up\s*to|until)|fee\s+(?:payment\s+)?deadline|correction\s+window|interview\s+(?:on|from|date)|document\s+verification\s+(?:on|from|date))[\s:–-]{0,22}(?:\d{1,2}(?:st|nd|rd|th)?[\s./-]+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|\d{1,2})[\s,./-]+\d{2,4}|\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s,.-]+\d{1,2}(?:st|nd|rd|th)?[\s,.-]+\d{4})/gi,
     ' '
   );
 }
 
 /**
- * Extracts an explicit labeled publication date (e.g., "Dated: 10-12-2026", "Published on 11 Dec 2026",
- * "Date of Issue: 12/12/2026", "Posted on: 14-December-2026") while strictly ignoring exam/deadline dates.
+ * Extracts an explicit labeled document/publication date (e.g., "Dated: 10-12-2026", "Dated 10.12.26",
+ * "Date: 10/12/2026", "Published on 11 Dec 2026", "Date of Issue: 12/12/2026") while strictly ignoring
+ * labeled exam/closing/opening dates ("Last Date:", "Closing Date:", "Exam Date:", "Start Date:").
  */
 export function extractExplicitLabeledPublicationDate(text: string): string | undefined {
   if (!text) return undefined;
+  const sanitized = stripNonPublicationDatePhrases(text);
   const pubLabelRegex =
-    /(?:^|[\s,;(\[])(?:dated|date\s+of\s+(?:issue|publication|notification|notice|posting|upload)|published\s+(?:on|date)|issued\s+on|posted\s+on|posting\s+date|notice\s+date|notification\s+date|uploaded\s+on)\s*[:\-–.]?\s*([^\n.;]{6,38})/gi;
+    /(?:^|[\s,;(\[])(?:dated|date\s+of\s+(?:issue|publication|notification|notice|posting|upload)|published\s+(?:on|date)|issued\s+on|posted\s+on|posting\s+date|notice\s+date|notification\s+date|uploaded\s+on|(?<!(?:last|closing|opening|start(?:ing)?|exam(?:ination)?|due|end|test|interview|dv|submission|birth)\s+)date\s*:)\s*[:\-–.]?\s*([^\n.;]{6,38})/gi;
 
   let m: RegExpExecArray | null;
-  while ((m = pubLabelRegex.exec(text)) !== null) {
-    const candidate = parseIndianDateString(m[1]);
+  while ((m = pubLabelRegex.exec(sanitized)) !== null) {
+    const candidate = parseIndianDateString(m[1], true);
     if (candidate) return candidate;
   }
   return undefined;
 }
 
 /**
- * Strict publication-date extraction hierarchy (Requirement 7):
- * 1. Explicit labeled publication date inside official notice title/body ("Dated: 10-12-2026", "Issued on ...")
- * 2. Authoritative structured date from official JSON API, RSS <pubDate>, or portal table "Posting Date" column
- * 3. Date stamp embedded in the official notice PDF/page URL filename (e.g. Notice_10122026.pdf)
- * 4. Unlabeled date in title/header ONLY after stripping exam dates & closing deadlines
- * 5. HTTP Last-Modified header ONLY as a last resort when no earlier publication date exists anywhere
- *
- * Guarantees that a notice published on 10 Dec 2026 (even if its exam date is 18 Dec 2026 or its
- * server HTTP Last-Modified is 12 Dec 2026) is ALWAYS resolved to its true 10/12/2026 publication date!
+ * Strict publication-date extraction hierarchy (Phase 3):
+ * Explicitly distinguishes:
+ * - `documentDate`: Printed `Dated:` / `Date:` inside official notice header OR footer/signature block
+ * - `officialPublicationDate`: Authoritative API / RSS `<pubDate>` / dedicated table date column / URL date
+ * - `postDate`: True verified notice date — NEVER artificially shifted forward to satisfy the cutoff!
+ *   When a document is explicitly printed `Dated: 10/12/2026` (even if uploaded/modified on 11/12/2026),
+ *   `documentDate` is `10/12/2026` and `postDate` remains `10/12/2026` (never shifted to `11/12/2026`!).
  */
 export function extractStrictPublicationDate(params: {
   title: string;
@@ -222,7 +257,12 @@ export function extractStrictPublicationDate(params: {
   publishedDateHintSource?: RawDiscoveredNotice['publishedDateHintSource'];
   httpLastModified?: string;
   now?: Date;
-}): { postDate?: string; source: PublishedDateSourceKind } {
+}): {
+  postDate?: string;
+  documentDate?: string;
+  officialPublicationDate?: string;
+  source: PublishedDateSourceKind;
+} {
   const { title, bodyText, noticeUrl, publishedDateHint, publishedDateHintSource, httpLastModified } = params;
   const maxAllowedPubMs = (params.now ? params.now.getTime() : Date.now()) + 48 * 3600 * 1000;
   const isPlausiblePubDate = (ddMmYyyy?: string): ddMmYyyy is string => {
@@ -230,64 +270,129 @@ export function extractStrictPublicationDate(params: {
     const ms = ddMmYyyyToIstMidnightMs(ddMmYyyy);
     return ms !== undefined && ms <= maxAllowedPubMs;
   };
-  const headerSlice = `${title}\n${bodyText.slice(0, 2200)}`;
 
-  // 1. Explicit labeled publication date ("Dated:", "Date of Issue:", "Published on:", etc.)
-  const explicitLabelDate = extractExplicitLabeledPublicationDate(headerSlice);
-  if (isPlausiblePubDate(explicitLabelDate)) {
-    return { postDate: explicitLabelDate, source: 'explicit_label' };
-  }
+  // Scan BOTH header (first 2,600 chars) AND signature/footer tail (last 1,800 chars, where Kashmir University
+  // & JKSSB PDFs frequently print "No. F(...) Dated: 10-12-2026" below the schedule table!)
+  const headerSlice = `${title}\n${bodyText.slice(0, 2600)}`;
+  const footerSlice = bodyText.length > 2600 ? bodyText.slice(-1800) : '';
+  const explicitDocDateRaw =
+    extractExplicitLabeledPublicationDate(headerSlice) ||
+    (footerSlice ? extractExplicitLabeledPublicationDate(footerSlice) : undefined);
+  const documentDate = isPlausiblePubDate(explicitDocDateRaw) ? explicitDocDateRaw : undefined;
 
-  // 2. Authoritative API / RSS / Table date column
+  // Authoritative portal/API/RSS/table-column publication date
+  let officialPublicationDate: string | undefined;
+  let officialPubSource: PublishedDateSourceKind = 'none';
   if (
     publishedDateHint &&
     (publishedDateHintSource === 'api_or_feed' || publishedDateHintSource === 'table_column')
   ) {
     const structuredDate = parseIndianDateString(publishedDateHint);
     if (isPlausiblePubDate(structuredDate)) {
-      return {
-        postDate: structuredDate,
-        source: publishedDateHintSource === 'api_or_feed' ? 'api_or_feed' : 'table_column',
-      };
+      officialPublicationDate = structuredDate;
+      officialPubSource = publishedDateHintSource === 'api_or_feed' ? 'api_or_feed' : 'table_column';
     }
   }
 
-  // 3. Date embedded in official notice filename / URL path (e.g. Notice_10122026.pdf or /2026/12/10/)
-  const urlDate = parseIndianDateString(noticeUrl);
-  if (isPlausiblePubDate(urlDate)) {
-    return { postDate: urlDate, source: 'url_date' };
+  // Date embedded in official notice PDF filename / URL path (e.g. 20261211...pdf or Advt-111226.pdf)
+  const urlDateRaw = parseIndianDateString(noticeUrl);
+  const urlDate = isPlausiblePubDate(urlDateRaw) ? urlDateRaw : undefined;
+
+  // 1. Printed explicit document date ("Dated: 10-12-2026") ALWAYS takes precedence — NEVER shifted forward!
+  if (documentDate) {
+    return {
+      postDate: documentDate,
+      documentDate,
+      officialPublicationDate: officialPublicationDate || urlDate,
+      source: 'explicit_label',
+    };
+  }
+
+  // 2. Authoritative API / RSS / Dedicated Table Date Column (if URL date is strictly earlier, preserve earliest true date!)
+  if (officialPublicationDate) {
+    const pubMs = ddMmYyyyToIstMidnightMs(officialPublicationDate);
+    const urlMs = ddMmYyyyToIstMidnightMs(urlDate);
+    if (urlDate && pubMs !== undefined && urlMs !== undefined && urlMs < pubMs && pubMs - urlMs <= 7 * 86400_000) {
+      return {
+        postDate: urlDate,
+        documentDate: urlDate,
+        officialPublicationDate,
+        source: 'url_date',
+      };
+    }
+    return {
+      postDate: officialPublicationDate,
+      documentDate: undefined,
+      officialPublicationDate,
+      source: officialPubSource,
+    };
+  }
+
+  // 3. Date embedded in official notice filename / URL path
+  if (urlDate) {
+    return {
+      postDate: urlDate,
+      documentDate: urlDate,
+      officialPublicationDate: urlDate,
+      source: 'url_date',
+    };
   }
 
   // 4. Clean title / surrounding listing hint / top of body AFTER stripping exam & deadline dates
   const sanitizedTitle = stripNonPublicationDatePhrases(title);
   const titleDate = parseIndianDateString(sanitizedTitle);
   if (isPlausiblePubDate(titleDate)) {
-    return { postDate: titleDate, source: 'unlabeled_header' };
+    return {
+      postDate: titleDate,
+      documentDate: titleDate,
+      officialPublicationDate: undefined,
+      source: 'unlabeled_header',
+    };
   }
 
   if (publishedDateHint) {
     const sanitizedHint = stripNonPublicationDatePhrases(publishedDateHint);
     const hintDate = parseIndianDateString(sanitizedHint);
     if (isPlausiblePubDate(hintDate)) {
-      return { postDate: hintDate, source: 'unlabeled_header' };
+      return {
+        postDate: hintDate,
+        documentDate: undefined,
+        officialPublicationDate: hintDate,
+        source: 'unlabeled_header',
+      };
     }
   }
 
-  const sanitizedBodyTop = stripNonPublicationDatePhrases(bodyText.slice(0, 500));
+  const sanitizedBodyTop = stripNonPublicationDatePhrases(bodyText.slice(0, 600));
   const bodyTopDate = parseIndianDateString(sanitizedBodyTop);
   if (isPlausiblePubDate(bodyTopDate)) {
-    return { postDate: bodyTopDate, source: 'unlabeled_header' };
+    return {
+      postDate: bodyTopDate,
+      documentDate: bodyTopDate,
+      officialPublicationDate: undefined,
+      source: 'unlabeled_header',
+    };
   }
 
-  // 5. HTTP Last-Modified fallback ONLY when no printed/table/URL publication date was found
+  // 5. HTTP Last-Modified fallback ONLY when no printed/table/URL publication date exists anywhere
   if (httpLastModified && !Number.isNaN(Date.parse(httpLastModified))) {
     const modDate = getTodayIstDdMmYyyy(new Date(httpLastModified));
     if (isPlausiblePubDate(modDate)) {
-      return { postDate: modDate, source: 'http_last_modified' };
+      return {
+        postDate: modDate,
+        documentDate: undefined,
+        officialPublicationDate: modDate,
+        source: 'http_last_modified',
+      };
     }
   }
 
-  return { postDate: undefined, source: 'none' };
+  return {
+    postDate: undefined,
+    documentDate: undefined,
+    officialPublicationDate: undefined,
+    source: 'none',
+  };
 }
 
 /**
@@ -639,24 +744,36 @@ export function classifyNoticeStageAndType(
     };
   }
 
-  // 6. Examination Schedule / Date Sheet -> Admit Cards & Schedules tab (NEVER Examination Forms!)
-  if (
-    /\b(date\s*sheets?|datesheets?|exam(?:ination)?\s*schedules?|schedule\s+of\s+(?:cbt|written|skill|type|physical|practical|computer\s+based)?\s*exam(?:ination)?s?|time\s*tables?|timetables?|exam(?:ination)?\s*calendar|cbt\s*schedule|conduct\s+of\s+(?:written|cbt|omr)\s+exam)\b/i.test(
+  // 6. Examination Schedule / Recruitment Examination Schedule / Date Sheet -> Admit Cards & Schedules tab (NEVER Examination Forms!)
+  const isScheduleOrDateSheet =
+    /\b(date\s*sheets?|datesheets?|exam(?:ination)?\s*schedules?|schedule\s+of\s+(?:cbt|written|skill|type|typing|shorthand|physical|practical|computer\s+based|pst|pet|interview|viva[\s-]?voce|recruitment|test|exam(?:ination)?s?)|written\s+(?:test|exam(?:ination)?)\s*(?:schedule|dates?)|skill\s+test\s*(?:schedule|dates?)|typing\s+test\s*(?:schedule|dates?)|(?:pst|pet|physical\s+(?:standard|efficiency)\s+test)\s*(?:schedule|dates?)|interview\s+schedule|viva[\s-]?voce\s+schedule|time\s*tables?|timetables?|exam(?:ination)?\s*calendar|tentative\s+(?:exam(?:ination)?\s*)?calendar|cbt\s*schedule|test\s+schedule|exam(?:ination)?\s+dates?|conduct\s+of\s+(?:written|cbt|omr|skill|typing|physical)\s*(?:test|exam(?:ination)?))\b/i.test(
       titleLower
-    )
-  ) {
+    );
+
+  if (isScheduleOrDateSheet) {
+    const recruitmentCategories: SarkariItem['category'][] = ['jkssb', 'ssc_jobs', 'rrb_jobs', 'army_jobs', 'banking_jobs', 'jobs'];
+    const isRecruitmentSchedule =
+      recruitmentCategories.includes(source.defaultCategory) ||
+      /\b(recruitment|post\s+of|advt\.?\s*no|cen\s*\d|jkssb|ssc|upsc|ibps|rrb|indian\s+army|constable|sub[\s-]?inspector|junior\s+assistant|cbt|written\s+test|skill\s+test|typing\s+test|pst|pet|interview\s+schedule)\b/i.test(
+        titleLower
+      );
     return {
       stage: 'date_sheet',
       noticeType: 'date_sheet',
-      // Approved Phase 2 decision: NEVER route Examination Schedules to 'exam_forms'
+      // Approved Phase 2/3 rule: NEVER route Examination Schedules or Recruitment Examination Schedules to 'exam_forms'
       category: 'admit_cards',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Examination Schedule',
+      noticeCategoryLabel: isExplicitCorrigendumTitle
+        ? 'Corrigendum'
+        : isRecruitmentSchedule
+        ? 'Recruitment Examination Schedule'
+        : 'Examination Schedule',
       isAmendmentOrExtension,
     };
   }
 
-  // 7. Examination Forms -> Exam Forms tab (strictly form fill-up / registration / re-evaluation forms)
+  // 7. Examination Forms -> Exam Forms tab (strictly form fill-up / registration / re-evaluation forms, NEVER schedules)
   if (
+    !isScheduleOrDateSheet &&
     /\b(exam(?:ination)?\s*forms?|submission\s+of\s+(?:online\s+)?exam(?:ination)?\s*forms?|re-?evaluation\s*forms?|rechecking|backlog\s*forms?|supplementary\s*forms?|r\/r\s*portal|re-?registration)\b/i.test(
       titleLower
     )
@@ -973,6 +1090,8 @@ export function buildExtractedNoticeCandidate(params: {
     advertisementNo,
     examYear,
     postDate,
+    documentDate: pubDateInfo.documentDate,
+    officialPublicationDate: pubDateInfo.officialPublicationDate,
     publishedDateSource: pubDateInfo.source,
     publishedDateMs,
     startDate: fields.startDate,

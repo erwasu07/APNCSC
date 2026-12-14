@@ -261,7 +261,9 @@ import {
   startBackgroundAutoSyncJob,
   cancelAutoSyncJob,
   getAutoSyncJobStatus,
-  getActiveOrLatestAutoSyncJobs
+  getActiveOrLatestAutoSyncJobs,
+  formatAutoSyncTriggerLabel,
+  handleScheduledTriggerWithOverlap
 } from './src/server/dailyAutoUpdater';
 import { getAllVerifiedPortalSources } from './src/server/portalSources';
 import { getTrustedTlsDiagnosticsSummary } from './src/server/tlsTrust';
@@ -4281,10 +4283,60 @@ function verifyCronSecret(req: Request): { ok: boolean; status: number; error?: 
   return { ok: true, status: 200 };
 }
 
+function normalizeRunRecordForDiagnostics(run: any) {
+  if (!run) return null;
+  const direct =
+    typeof run.sourcesDirectExtracted === 'number'
+      ? run.sourcesDirectExtracted
+      : typeof run.sourcesExtracted === 'number'
+      ? run.sourcesExtracted
+      : run.sourcesSucceeded || 0;
+  const centralFallback =
+    typeof run.sourcesCentralFallback === 'number'
+      ? run.sourcesCentralFallback
+      : Array.isArray(run.centralFallbackSources)
+      ? run.centralFallbackSources.length
+      : 0;
+  const totalExtracting =
+    typeof run.sourcesTotalExtracting === 'number'
+      ? run.sourcesTotalExtracting
+      : direct + centralFallback;
+  const restrictedList = Array.isArray(run.restrictedSources) ? run.restrictedSources : [];
+  const restricted =
+    typeof run.sourcesRestricted === 'number' ? run.sourcesRestricted : restrictedList.length;
+  const nonRestrictedFailedList = Array.isArray(run.failedSources)
+    ? run.failedSources.filter((f: any) => !f?.restricted)
+    : [];
+  const failed =
+    typeof run.sourcesFailed === 'number' ? run.sourcesFailed : nonRestrictedFailedList.length;
+  const emptyList = Array.isArray(run.reachableEmptySources) ? run.reachableEmptySources : [];
+  const reachableNoNotices =
+    typeof run.sourcesReachableNoNotices === 'number'
+      ? run.sourcesReachableNoNotices
+      : emptyList.length;
+
+  return {
+    ...run,
+    triggerLabel: run.triggerLabel || formatAutoSyncTriggerLabel(run.trigger),
+    isPartialRetry: Boolean(run.isPartialRetry || (run.sourcesChecked > 0 && run.sourcesChecked < 20)),
+    sourcesDirectExtracted: direct,
+    sourcesCentralFallback: centralFallback,
+    sourcesTotalExtracting: totalExtracting,
+    sourcesExtracted: direct,
+    sourcesReachableNoNotices: reachableNoNotices,
+    sourcesRestricted: restricted,
+    sourcesFailed: failed,
+    failedSources: nonRestrictedFailedList,
+    restrictedSources: restrictedList,
+    reachableEmptySources: emptyList,
+    centralFallbackSources: Array.isArray(run.centralFallbackSources) ? run.centralFallbackSources : [],
+  };
+}
+
 function buildAutoSyncDiagnosticPayload() {
   const settings = getAutoSyncSettings();
   const state = getAutoSyncState();
-  const runs = getAutoSyncRuns(25);
+  const runs = getAutoSyncRuns(25).map(normalizeRunRecordForDiagnostics);
   const healthMap = getAutoSyncSourceHealth();
   const allSources = getAllVerifiedPortalSources();
   const customPosts = getCustomSarkariPosts();
@@ -4293,12 +4345,23 @@ function buildAutoSyncDiagnosticPayload() {
 
   const mergedSources = allSources.map((src) => {
     const h = healthMap[src.id];
+    const usedFallback = Boolean(h?.usedCentralFallback);
+    // Normalize legacy pre-Phase-3 records so central fallback extractions are NEVER counted as direct portal extractions
     const normalizedStatus =
-      h?.lastStatus === 'ok'
+      h?.lastStatus === 'central_fallback'
+        ? 'central_fallback'
+        : (h?.lastStatus === 'extracted' || h?.lastStatus === 'ok') && usedFallback
+        ? 'central_fallback'
+        : h?.lastStatus === 'ok'
         ? 'extracted'
         : h?.lastStatus === 'robots_restricted'
         ? 'restricted'
         : h?.lastStatus || 'pending';
+
+    const directSuccessAt = usedFallback
+      ? h?.lastDirectSuccessAt
+      : h?.lastDirectSuccessAt || h?.lastSuccessfulExtractionAt || h?.lastSuccessAt;
+
     return {
       sourceId: src.id,
       name: src.name,
@@ -4310,17 +4373,21 @@ function buildAutoSyncDiagnosticPayload() {
       group: src.group,
       category: src.defaultCategory,
       enabled: src.enabled,
+      lastRunId: h?.lastRunId,
       lastCheckedAt: h?.lastCheckedAt,
       lastReachableAt: h?.lastReachableAt,
-      lastSuccessAt: h?.lastSuccessfulExtractionAt || h?.lastSuccessAt,
-      lastSuccessfulExtractionAt: h?.lastSuccessfulExtractionAt || h?.lastSuccessAt,
+      lastSuccessAt: directSuccessAt,
+      lastSuccessfulExtractionAt: directSuccessAt,
+      lastDirectSuccessAt: directSuccessAt,
+      lastCentralFallbackAt: h?.lastCentralFallbackAt || (usedFallback ? h?.lastCheckedAt : undefined),
       lastStatus: normalizedStatus,
       lastHttpStatus: h?.lastHttpStatus,
       lastErrorCategory: h?.lastErrorCategory,
       lastDiagnosticDetail: h?.lastDiagnosticDetail,
+      lastDirectError: h?.lastDirectError,
       usedIpv4Fallback: Boolean(h?.usedIpv4Fallback),
       usedVerifiedCaChain: Boolean(h?.usedVerifiedCaChain),
-      usedCentralFallback: Boolean(h?.usedCentralFallback),
+      usedCentralFallback: usedFallback,
       extractionMethodUsed: h?.extractionMethodUsed || src.extractionMethodLabel || src.parserType,
       consecutiveFailures: h?.consecutiveFailures || 0,
       lastError: h?.lastError,
@@ -4332,11 +4399,113 @@ function buildAutoSyncDiagnosticPayload() {
   const notifications = getAutoSyncNotifications(30);
   const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
 
-  const workingExtracted = mergedSources.filter((s) => s.lastStatus === 'extracted').length;
+  const directExtracted = mergedSources.filter((s) => s.lastStatus === 'extracted').length;
+  const centralFallback = mergedSources.filter((s) => s.lastStatus === 'central_fallback').length;
+  const workingIncludingFallbacks = directExtracted + centralFallback;
   const reachableNoNotices = mergedSources.filter((s) => s.lastStatus === 'reachable_no_notices').length;
   const restricted = mergedSources.filter((s) => s.lastStatus === 'restricted').length;
   const failing = mergedSources.filter((s) => s.lastStatus === 'failing').length;
   const pending = mergedSources.filter((s) => s.lastStatus === 'pending').length;
+
+  const latestRun = runs[0] || null;
+  const latestFullRun = runs.find((r) => !r.isPartialRetry && r.sourcesChecked >= 20) || latestRun;
+  const sourcesUpdatedInLatestRunCount = latestRun
+    ? mergedSources.filter((s) => s.lastRunId === latestRun.id).length
+    : 0;
+
+  const latestCompletedRunSummary = latestRun
+    ? {
+        runId: latestRun.id,
+        trigger: latestRun.trigger,
+        triggerLabel: latestRun.triggerLabel,
+        dryRun: latestRun.dryRun,
+        isPartialRetry: latestRun.isPartialRetry,
+        status: latestRun.status,
+        startedAt: latestRun.startedAt,
+        completedAt: latestRun.completedAt,
+        durationMs: latestRun.durationMs,
+        sourcesChecked: latestRun.sourcesChecked,
+        directExtracted: latestRun.sourcesDirectExtracted,
+        centralFallback: latestRun.sourcesCentralFallback,
+        totalExtractingIncludingFallback: latestRun.sourcesTotalExtracting,
+        reachableNoNotices: latestRun.sourcesReachableNoNotices,
+        restricted: latestRun.sourcesRestricted,
+        failed: latestRun.sourcesFailed,
+        rawLinksDiscovered: latestRun.rawLinksDiscovered ?? 0,
+        publishedCount: latestRun.publishedCount,
+        updatedCount: latestRun.updatedCount,
+        draftsCount: latestRun.draftsCount,
+        actualDraftsSavedCount: latestRun.actualDraftsSavedCount ?? (latestRun.dryRun ? 0 : latestRun.draftsCount),
+        simulatedDraftCandidatesCount: latestRun.simulatedDraftCandidatesCount ?? (latestRun.dryRun ? latestRun.draftsCount : 0),
+        duplicatesSkippedCount: latestRun.duplicatesSkippedCount,
+        brokenLinksCount: Array.isArray(latestRun.brokenLinks) ? latestRun.brokenLinks.length : 0,
+      }
+    : null;
+
+  const latestFullRunSummary = latestFullRun
+    ? {
+        runId: latestFullRun.id,
+        trigger: latestFullRun.trigger,
+        triggerLabel: latestFullRun.triggerLabel,
+        dryRun: latestFullRun.dryRun,
+        status: latestFullRun.status,
+        startedAt: latestFullRun.startedAt,
+        completedAt: latestFullRun.completedAt,
+        durationMs: latestFullRun.durationMs,
+        sourcesChecked: latestFullRun.sourcesChecked,
+        directExtracted: latestFullRun.sourcesDirectExtracted,
+        centralFallback: latestFullRun.sourcesCentralFallback,
+        totalExtractingIncludingFallback: latestFullRun.sourcesTotalExtracting,
+        reachableNoNotices: latestFullRun.sourcesReachableNoNotices,
+        restricted: latestFullRun.sourcesRestricted,
+        failed: latestFullRun.sourcesFailed,
+      }
+    : null;
+
+  const historicalSourceHealthSummary = {
+    scope: 'cumulative_all_registered_portals',
+    total: mergedSources.length,
+    directExtracted,
+    centralFallback,
+    workingIncludingFallbacks,
+    reachableNoNotices,
+    restricted,
+    failing,
+    pending,
+    totalRawLinksLastRun: mergedSources.reduce((acc, s) => acc + (s.rawLinksDiscoveredLastRun || 0), 0),
+    totalValidNoticesLastRun: mergedSources.reduce((acc, s) => acc + (s.itemsFoundLastRun || 0), 0),
+    note:
+      'Historical source health reflects the most recent diagnostic status recorded for each of the 49 registered portals across full scans and partial retries. Direct extractions and central fallbacks are counted separately.',
+  };
+
+  const reportConsistency = {
+    latestCompletedRunId: latestRun?.id || null,
+    latestCompletedRunAt: latestRun?.completedAt || null,
+    latestFullRunId: latestFullRun?.id || null,
+    latestFullRunAt: latestFullRun?.completedAt || null,
+    sourcesStampedWithLatestRunId: sourcesUpdatedInLatestRunCount,
+    latestRunIsPartialRetry: Boolean(latestRun?.isPartialRetry),
+    reconciliationNote:
+      latestRun && latestRun.isPartialRetry
+        ? `Latest run (${latestRun.id}) was a targeted retry of ${latestRun.sourcesChecked} portal(s); historical source health retains all ${mergedSources.length} portals from prior scans.`
+        : latestRun
+        ? `Latest completed run (${latestRun.id}) checked ${latestRun.sourcesChecked} portal(s): ${latestRun.sourcesDirectExtracted} direct + ${latestRun.sourcesCentralFallback} central fallback + ${latestRun.sourcesReachableNoNotices} empty + ${latestRun.sourcesRestricted} restricted + ${latestRun.sourcesFailed} failed.`
+        : 'No completed scan runs recorded yet.',
+  };
+
+  const nextSchedule = getNextScheduledIstSlotInfo();
+  const schedule = {
+    ...nextSchedule,
+    lastSuccessfulAutoScanAt: state.lastSuccessfulAutoScanAt || null,
+    lastSuccessfulAutoTrigger: state.lastSuccessfulAutoTrigger || null,
+    lastSuccessfulAutoTriggerLabel: state.lastSuccessfulAutoTrigger
+      ? formatAutoSyncTriggerLabel(state.lastSuccessfulAutoTrigger)
+      : null,
+    lastCronTriggerAt: state.lastCronTriggerAt || null,
+    lastScheduledSlotKey: state.lastScheduledSlotKey || null,
+    queuedScheduledScan: state.queuedScheduledScan || null,
+    recentSkippedSlots: (state.skippedSlotLogs || []).slice(0, 12),
+  };
 
   const storageDiagnostics = getStorageDiagnostics();
   const { activeJob, recentJobs } = getActiveOrLatestAutoSyncJobs();
@@ -4351,7 +4520,7 @@ function buildAutoSyncDiagnosticPayload() {
     runtimeConfig: getAutoSyncRuntimeConfig(),
     tlsDiagnostics: getTrustedTlsDiagnosticsSummary(),
     window: computeScanWindowStartIso(),
-    schedule: getNextScheduledIstSlotInfo(),
+    schedule,
     cronSecretConfigured: Boolean((process.env.AUTO_SYNC_CRON_SECRET || '').trim()),
     storage: {
       persistentDataConfigured: storageDiagnostics.explicitEnvConfigured,
@@ -4386,19 +4555,27 @@ function buildAutoSyncDiagnosticPayload() {
     },
     notifications,
     unreadNotificationsCount,
+    latestCompletedRunSummary,
+    latestFullRunSummary,
+    historicalSourceHealthSummary,
+    reportConsistency,
     sourcesSummary: {
       total: mergedSources.length,
       core: mergedSources.filter((s) => s.group === 'core').length,
       rrbRegional: mergedSources.filter((s) => s.group === 'rrb_regional').length,
       existingPortals: mergedSources.filter((s) => s.group === 'existing_portal').length,
-      workingExtracted,
+      directExtracted,
+      centralFallback,
+      workingIncludingFallbacks,
+      // Keep workingExtracted strictly equal to directExtracted (NEVER inflate direct count with central fallback!)
+      workingExtracted: directExtracted,
       reachableNoNotices,
       restricted,
       failing,
       pending,
       robotsRestricted: restricted,
-      totalRawLinksLastRun: mergedSources.reduce((acc, s) => acc + (s.rawLinksDiscoveredLastRun || 0), 0),
-      totalValidNoticesLastRun: mergedSources.reduce((acc, s) => acc + (s.itemsFoundLastRun || 0), 0),
+      totalRawLinksLastRun: historicalSourceHealthSummary.totalRawLinksLastRun,
+      totalValidNoticesLastRun: historicalSourceHealthSummary.totalValidNoticesLastRun,
     },
     sources: mergedSources,
     runs,
@@ -4455,9 +4632,12 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
         'usedCentralFallback',
         'usedIpv4Fallback',
         'consecutiveFailures',
-        'lastSuccessfulExtractionAt',
+        'lastRunId',
+        'lastDirectSuccessAt',
+        'lastCentralFallbackAt',
         'lastReachableAt',
         'lastCheckedAt',
+        'lastDirectError',
         'diagnosticDetail',
       ];
       const lines = [
@@ -4480,9 +4660,12 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
             s.usedCentralFallback ? 'yes' : 'no',
             s.usedIpv4Fallback ? 'yes' : 'no',
             s.consecutiveFailures ?? 0,
-            s.lastSuccessfulExtractionAt ?? '',
+            s.lastRunId ?? '',
+            s.lastDirectSuccessAt ?? '',
+            s.lastCentralFallbackAt ?? '',
             s.lastReachableAt ?? '',
             s.lastCheckedAt ?? '',
+            s.lastDirectError ?? '',
             s.lastError || s.lastDiagnosticDetail || '',
           ]
             .map(escapeSafeCsvCell)
@@ -4495,14 +4678,19 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
     }
 
     const sanitizedReport = {
-      reportVersion: '2.2',
+      reportVersion: '3.0',
       generatedAt: payload.generatedAt,
       autoPublishEnabled: payload.settings.autoPublishEnabled,
       initialCutoffDateIst: payload.settings.initialCutoffDateIst,
       overlapHours: payload.settings.overlapHours,
       runtimeConfig: payload.runtimeConfig,
       tlsDiagnostics: payload.tlsDiagnostics,
+      schedule: payload.schedule,
       databaseConsistency: payload.databaseConsistency,
+      reportConsistency: payload.reportConsistency,
+      latestCompletedRunSummary: payload.latestCompletedRunSummary,
+      latestFullRunSummary: payload.latestFullRunSummary,
+      historicalSourceHealthSummary: payload.historicalSourceHealthSummary,
       sourcesSummary: payload.sourcesSummary,
       latestRun: payload.runs[0] || null,
       sources: payload.sources,
@@ -4564,8 +4752,9 @@ app.post('/api/staff/auto-sync/scan', authenticateAdmin, (req: Request, res: Res
       ? body.sourceIds.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, 80)
       : undefined;
 
+    const triggerType = dryRun ? 'dry_run' : sourceIds && sourceIds.length > 0 ? 'retry' : 'manual';
     const result = startBackgroundAutoSyncJob({
-      trigger: dryRun ? 'dry_run' : 'manual',
+      trigger: triggerType,
       dryRun,
       sourceIds,
       onCompleted: (run) => {
@@ -4576,7 +4765,7 @@ app.post('/api/staff/auto-sync/scan', authenticateAdmin, (req: Request, res: Res
     });
 
     console.log(
-      `[AutoSync API] POST /api/staff/auto-sync/scan -> jobId=${result.job.jobId}, started=${result.started}, alreadyRunning=${result.alreadyRunning}, dryRun=${result.job.dryRun}`
+      `[AutoSync API] POST /api/staff/auto-sync/scan -> jobId=${result.job.jobId}, trigger=${result.job.triggerLabel}, started=${result.started}, alreadyRunning=${result.alreadyRunning}, dryRun=${result.job.dryRun}`
     );
 
     return res.status(202).json({
@@ -4682,25 +4871,45 @@ app.post('/api/cron/daily-content-sync', (req: Request, res: Response) => {
   }
   try {
     const dryRun = Boolean(req.body?.dryRun);
-    const result = startBackgroundAutoSyncJob({
-      trigger: dryRun ? 'dry_run' : 'external_cron',
-      dryRun,
+    if (dryRun) {
+      const result = startBackgroundAutoSyncJob({
+        trigger: 'dry_run',
+        dryRun: true,
+      });
+      console.log(
+        `[AutoSync Cron API] POST /api/cron/daily-content-sync (dryRun) -> jobId=${result.job.jobId}, started=${result.started}`
+      );
+      return res.status(202).json({
+        success: true,
+        accepted: true,
+        started: result.started,
+        queued: false,
+        coalesced: false,
+        alreadyRunning: result.alreadyRunning,
+        trigger: 'dry_run',
+        triggerLabel: 'Dry Run',
+        reason: 'Dry Run triggered via cron webhook',
+        jobId: result.job.jobId,
+        job: result.job,
+      });
+    }
+
+    const decision = handleScheduledTriggerWithOverlap({
+      trigger: 'external_cron',
       onCompleted: (run) => {
         if (!run.dryRun && (run.publishedCount > 0 || run.updatedCount > 0)) {
           invalidatePublicCaches(`cron-auto-sync:${run.id}`);
         }
       },
     });
+
     console.log(
-      `[AutoSync Cron API] POST /api/cron/daily-content-sync -> jobId=${result.job.jobId}, started=${result.started}, alreadyRunning=${result.alreadyRunning}`
+      `[AutoSync Cron API] POST /api/cron/daily-content-sync -> slot=${decision.slotKey}, started=${decision.started}, queued=${decision.queued}, coalesced=${decision.coalesced}, reason="${decision.reason}"`
     );
+
     return res.status(202).json({
       success: true,
-      accepted: true,
-      started: result.started,
-      alreadyRunning: result.alreadyRunning,
-      jobId: result.job.jobId,
-      job: result.job,
+      ...decision,
     });
   } catch (err: any) {
     console.error('[AutoSync Cron API] Failed to queue cron job:', err?.message || 'Unknown error');
