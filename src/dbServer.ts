@@ -2669,8 +2669,11 @@ export interface AutoSyncItemLog {
   postId?: string;
   title: string;
   category: string;
+  noticeCategoryLabel?: string;
   org: string;
   stage: string;
+  postDate?: string;
+  publishedDateSource?: string;
   sourceId: string;
   sourceName: string;
   officialUrl: string;
@@ -2678,6 +2681,7 @@ export interface AutoSyncItemLog {
   confidence: number;
   reason?: string;
   changes?: string[];
+  dryRunSimulated?: boolean;
   action: 'published' | 'updated' | 'draft' | 'duplicate_skipped';
 }
 
@@ -2713,6 +2717,7 @@ export interface AutoSyncFailedSourceLog {
   errorCategory?: AutoSyncErrorCategory;
   underlyingCause?: string;
   usedIpv4Fallback?: boolean;
+  usedVerifiedCaChain?: boolean;
   robotsBlocked?: boolean;
   restricted?: boolean;
 }
@@ -2733,6 +2738,9 @@ export interface AutoSyncSourceHealth {
   lastHttpStatus?: number;
   lastErrorCategory?: AutoSyncErrorCategory;
   lastDiagnosticDetail?: string;
+  extractionMethodUsed?: string;
+  usedVerifiedCaChain?: boolean;
+  usedCentralFallback?: boolean;
   usedIpv4Fallback?: boolean;
   consecutiveFailures: number;
   lastError?: string;
@@ -2786,6 +2794,9 @@ export interface AutoSyncRunRecord {
   publishedCount: number;
   updatedCount: number;
   draftsCount: number;
+  /** Explicitly separates simulated dry-run draft candidates from actual saved drafts */
+  simulatedDraftCandidatesCount?: number;
+  actualDraftsSavedCount?: number;
   duplicatesSkippedCount: number;
   publishedItems: AutoSyncItemLog[];
   updatedItems: AutoSyncItemLog[];

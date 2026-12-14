@@ -322,9 +322,12 @@ export default function AdminAutoSyncPanel() {
         const restricted = run?.sourcesRestricted ?? job.restrictedCount ?? 0;
         const failed = run?.sourcesFailed ?? job.failedCount ?? 0;
         const checked = run?.sourcesChecked ?? job.totalPortals ?? 0;
+        const draftSummaryLabel = job.dryRun
+          ? `${run?.simulatedDraftCandidatesCount ?? run?.draftsCount ?? job.draftsCount ?? 0} simulated draft candidates (not saved)`
+          : `${run?.actualDraftsSavedCount ?? run?.draftsCount ?? job.draftsCount ?? 0} drafts saved`;
         setBanner({
           type: failed > 0 || restricted > 0 ? 'warning' : 'success',
-          text: `${job.dryRun ? 'Dry Run' : 'Scan'} completed (${extracted} extracted, ${empty} reachable/empty, ${restricted} restricted, ${failed} failed of ${checked} checked): ${run?.publishedCount ?? job.publishedCount ?? 0} published, ${run?.updatedCount ?? job.updatedCount ?? 0} updated, ${run?.draftsCount ?? job.draftsCount ?? 0} drafts, ${run?.duplicatesSkippedCount ?? job.duplicatesSkippedCount ?? 0} duplicates skipped.`,
+          text: `${job.dryRun ? 'Dry Run' : 'Scan'} completed (${extracted} extracted, ${empty} reachable/empty, ${restricted} restricted, ${failed} failed of ${checked} checked): ${run?.publishedCount ?? job.publishedCount ?? 0} published, ${run?.updatedCount ?? job.updatedCount ?? 0} updated, ${draftSummaryLabel}, ${run?.duplicatesSkippedCount ?? job.duplicatesSkippedCount ?? 0} duplicates skipped.`,
         });
         await loadStatus(true);
         return;
@@ -648,6 +651,9 @@ export default function AdminAutoSyncPanel() {
             <div className="text-[10.5px] font-mono text-slate-500 shrink-0">
               Timeout: {Math.round(statusData.runtimeConfig.timeoutMs / 1000)}s &bull; Batch/Concurrency:{' '}
               {statusData.runtimeConfig.concurrency} &bull; Retries: {statusData.runtimeConfig.maxRetries}
+              {statusData?.tlsDiagnostics?.verifiedTotalCaCount
+                ? ` • TLS CAs: ${statusData.tlsDiagnostics.verifiedTotalCaCount} verified`
+                : ''}
             </div>
           )}
         </div>
@@ -946,14 +952,28 @@ export default function AdminAutoSyncPanel() {
             </div>
             <div className="text-[10px] text-blue-700">Total: {state?.totalAutoUpdated ?? 0}</div>
           </div>
-          <div className="p-2.5 rounded-xl bg-amber-50/50 border border-amber-100 flex items-center justify-between">
+          <div className="p-2.5 rounded-xl bg-amber-50/50 border border-amber-100 flex items-center justify-between gap-2">
             <div>
               <div className="text-[10px] font-semibold uppercase text-amber-800 flex items-center gap-1">
-                <FileText className="w-3 h-3" /> Drafts Saved
+                <FileText className="w-3 h-3" />{' '}
+                {latestRun?.dryRun ? 'Simulated Drafts (Not Saved)' : 'Actual Drafts Saved'}
               </div>
-              <div className="text-base font-extrabold text-amber-950">{latestRun?.draftsCount ?? 0}</div>
+              <div className="text-base font-extrabold text-amber-950">
+                {latestRun?.dryRun
+                  ? (latestRun?.simulatedDraftCandidatesCount ?? latestRun?.draftsCount ?? 0)
+                  : (latestRun?.actualDraftsSavedCount ?? latestRun?.draftsCount ?? 0)}
+              </div>
             </div>
-            <div className="text-[10px] text-amber-800">Total: {state?.totalDraftsQueued ?? 0}</div>
+            <div className="text-[10px] text-amber-800 text-right">
+              {latestRun?.dryRun ? (
+                <>
+                  <div className="font-bold">Dry Run Preview</div>
+                  <div>Saved total: {state?.totalDraftsQueued ?? 0}</div>
+                </>
+              ) : (
+                <>Saved total: {state?.totalDraftsQueued ?? 0}</>
+              )}
+            </div>
           </div>
           <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
             <div>
@@ -974,7 +994,12 @@ export default function AdminAutoSyncPanel() {
             { id: 'reachable_empty', label: `Reachable Empty (${reachableEmptyList.length})` },
             { id: 'published', label: `Published (${latestRun?.publishedCount ?? 0})` },
             { id: 'updated', label: `Updated (${latestRun?.updatedCount ?? 0})` },
-            { id: 'drafts', label: `Drafts (${latestRun?.draftsCount ?? 0})` },
+            {
+              id: 'drafts',
+              label: latestRun?.dryRun
+                ? `Simulated Drafts (${latestRun?.simulatedDraftCandidatesCount ?? latestRun?.draftsCount ?? 0})`
+                : `Saved Drafts (${latestRun?.actualDraftsSavedCount ?? latestRun?.draftsCount ?? 0})`,
+            },
             { id: 'duplicates', label: `Duplicates (${latestRun?.duplicatesSkippedCount ?? 0})` },
             { id: 'broken', label: `Broken Links (${brokenLinks.length})` },
             { id: 'history', label: `Run History (${statusData?.runs?.length ?? 0})` },
@@ -1205,6 +1230,16 @@ export default function AdminAutoSyncPanel() {
                               {formatErrorCategoryLabel(src.lastErrorCategory)}
                             </span>
                           )}
+                          {src.usedVerifiedCaChain && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              Verified CA Chain
+                            </span>
+                          )}
+                          {src.usedCentralFallback && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200">
+                              Central Official Fallback
+                            </span>
+                          )}
                           {src.usedIpv4Fallback && (
                             <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
                               IPv4 Fallback
@@ -1224,6 +1259,11 @@ export default function AdminAutoSyncPanel() {
                           <span>
                             Links found: <strong>{src.rawLinksDiscoveredLastRun ?? 0}</strong> ({src.itemsFoundLastRun ?? 0} in window)
                           </span>
+                          {src.extractionMethodUsed && (
+                            <span>
+                              Adapter: <strong className="text-slate-700">{src.extractionMethodUsed}</strong>
+                            </span>
+                          )}
                         </div>
                         {(src.lastError || src.lastDiagnosticDetail) && (
                           <div
@@ -1313,8 +1353,11 @@ export default function AdminAutoSyncPanel() {
                       <div className="text-[11px] text-slate-600 mt-0.5">
                         Extracted: {run.sourcesExtracted ?? run.sourcesSucceeded}/{run.sourcesChecked} &bull; Empty:{' '}
                         {run.sourcesReachableNoNotices ?? 0} &bull; Restricted: {run.sourcesRestricted ?? 0} &bull; Failed:{' '}
-                        {run.sourcesFailed} &bull; Pub: {run.publishedCount} &bull; Drafts: {run.draftsCount} &bull; Dup:{' '}
-                        {run.duplicatesSkippedCount}
+                        {run.sourcesFailed} &bull; Pub: {run.publishedCount} &bull;{' '}
+                        {run.dryRun
+                          ? `Simulated Drafts: ${run.simulatedDraftCandidatesCount ?? run.draftsCount} (not saved)`
+                          : `Saved Drafts: ${run.actualDraftsSavedCount ?? run.draftsCount}`}{' '}
+                        &bull; Dup: {run.duplicatesSkippedCount}
                       </div>
                     </div>
                     <span className="font-mono text-[10.5px] text-slate-500 shrink-0">
@@ -1357,9 +1400,19 @@ function ItemLogList({
           <div className="min-w-0 space-y-0.5">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${badgeClass}`}>
-                {item.stage}
+                {item.noticeCategoryLabel || item.stage}
               </span>
               <span className="text-[10.5px] font-mono text-slate-500">{item.category}</span>
+              {item.postDate && (
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-700">
+                  Dated: {item.postDate}
+                </span>
+              )}
+              {item.dryRunSimulated && (
+                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-200">
+                  Dry Run Preview (Not Saved)
+                </span>
+              )}
               <span className="text-[10.5px] font-semibold text-slate-600">
                 Confidence: {item.confidence}%
               </span>
@@ -1376,7 +1429,7 @@ function ItemLogList({
             )}
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            {item.postId && item.action !== 'duplicate_skipped' && (
+            {item.postId && item.action !== 'duplicate_skipped' && !item.dryRunSimulated && (
               <a
                 href={`/post/${encodeURIComponent(item.postId)}`}
                 target="_blank"

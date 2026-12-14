@@ -127,16 +127,33 @@ export function buildCompositeKeys(params: {
   advtNo?: string;
   year?: string;
   stage?: string;
+  rrbRegionTag?: string;
+  title?: string;
 }): { exactStageKey?: string; baseRecruitmentKey?: string } {
-  const orgKey = normalizeOrgKey(params.org);
+  const baseOrgKey = normalizeOrgKey(params.org);
   const advtKey = normalizeAdvtNo(params.advtNo);
   const yearKey = String(params.year || '').replace(/[^0-9]/g, '').slice(0, 4);
   const stageKey = normalizeStageGroup(params.stage);
-  if (!orgKey || !advtKey || advtKey.length < 3) {
+  if (!baseOrgKey || !advtKey || advtKey.length < 3) {
     return {};
   }
-  const baseRecruitmentKey = `${orgKey}|${advtKey}|${yearKey || 'any'}`;
-  const exactStageKey = `${baseRecruitmentKey}|${stageKey}`;
+  // For Regional RRBs: consolidate common national CEN recruitment/schedule notices under shared 'rrb',
+  // while preserving region-specific results, provisional panels, DV lists, cut-offs, and RRB Jammu-Srinagar
+  // regional notices independently!
+  const isRegionSpecificStage =
+    stageKey === 'result' ||
+    stageKey === 'dv' ||
+    (stageKey === 'admit_card' && Boolean(params.rrbRegionTag)) ||
+    /\b(panel|cut[\s-]?off|provisional\s*part\s*panel|document\s*verification|dv\s*list|jammu|srinagar)\b/i.test(
+      params.title || ''
+    );
+  const orgKey =
+    baseOrgKey === 'rrb' && params.rrbRegionTag && isRegionSpecificStage
+      ? `rrb_${params.rrbRegionTag.toLowerCase()}`
+      : baseOrgKey;
+
+  const baseRecruitmentKey = `${baseOrgKey}|${advtKey}|${yearKey || 'any'}`;
+  const exactStageKey = `${orgKey}|${advtKey}|${yearKey || 'any'}|${stageKey}`;
   return { exactStageKey, baseRecruitmentKey };
 }
 
@@ -275,6 +292,8 @@ export function evaluateCandidateAgainstDatabase(
     advtNo: candidate.advertisementNo,
     year: candidate.examYear,
     stage: candidate.stage,
+    rrbRegionTag: candidate.rrbRegionTag,
+    title: candidate.title,
   });
   const compositeKeys = candidateKeys.exactStageKey ? [candidateKeys.exactStageKey] : [];
 
@@ -395,6 +414,8 @@ export function evaluateCandidateAgainstDatabase(
       advtNo: post.advertisementNo || post.verification?.advertisementNo,
       year: postYear,
       stage: postStage,
+      rrbRegionTag: (post as any).rrbRegionTag,
+      title: post.title,
     });
 
     // 4. Composite key comparison: same org + advtNo + year
@@ -403,6 +424,9 @@ export function evaluateCandidateAgainstDatabase(
       postKeys.baseRecruitmentKey &&
       candidateKeys.baseRecruitmentKey === postKeys.baseRecruitmentKey
     ) {
+      const sameExactStageKey =
+        Boolean(candidateKeys.exactStageKey) &&
+        candidateKeys.exactStageKey === postKeys.exactStageKey;
       if (candidate.isAmendmentOrExtension && (postStage === candStage || postStage === 'recruitment')) {
         bestAmendmentTarget = {
           post,
@@ -411,7 +435,7 @@ export function evaluateCandidateAgainstDatabase(
         };
         break;
       }
-      if (postStage === candStage) {
+      if (postStage === candStage && sameExactStageKey) {
         return {
           decision: 'duplicate_skip',
           reason: `Same org + Advt No (${candidate.advertisementNo}) + year (${candidate.examYear || 'any'}) + stage (${candStage}) matches "${post.id}"`,
@@ -421,7 +445,7 @@ export function evaluateCandidateAgainstDatabase(
           urlHashes,
           compositeKeys,
         };
-      } else {
+      } else if (postStage !== candStage) {
         // Rule 5: Genuinely new examination stage for an existing recruitment (e.g. Admit Card / Result / Answer Key / DV)
         relatedParentPost = post;
       }

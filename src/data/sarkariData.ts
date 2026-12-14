@@ -9485,8 +9485,9 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     postType: 'Result',
     status: 'Result',
     postDate: '25/10/2026',
-    shortInfo: 'Jammu and Kashmir Board of School Education (JKBOSE) has declared the Secondary School (Class 10th) and Higher Secondary Part-II (Class 12th) Annual Regular 2026 Examination Results online by Roll Number and Name at jkbose.nic.in.',
-    officialLink: 'https://jkbose.nic.in',
+    shortInfo: 'Jammu and Kashmir Board of School Education (JKBOSE) has declared the Secondary School (Class 10th) and Higher Secondary Part-II (Class 12th) Annual Regular 2026 Examination Results online by Roll Number and Name at jkbose.jk.gov.in and jkresults.nic.in.',
+    officialLink: 'https://jkbose.jk.gov.in/',
+    officialNotificationUrl: 'https://jkresults.nic.in/',
     isNew: true
   },
   {

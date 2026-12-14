@@ -264,6 +264,7 @@ import {
   getActiveOrLatestAutoSyncJobs
 } from './src/server/dailyAutoUpdater';
 import { getAllVerifiedPortalSources } from './src/server/portalSources';
+import { getTrustedTlsDiagnosticsSummary } from './src/server/tlsTrust';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -4318,6 +4319,9 @@ function buildAutoSyncDiagnosticPayload() {
       lastErrorCategory: h?.lastErrorCategory,
       lastDiagnosticDetail: h?.lastDiagnosticDetail,
       usedIpv4Fallback: Boolean(h?.usedIpv4Fallback),
+      usedVerifiedCaChain: Boolean(h?.usedVerifiedCaChain),
+      usedCentralFallback: Boolean(h?.usedCentralFallback),
+      extractionMethodUsed: h?.extractionMethodUsed || src.extractionMethodLabel || src.parserType,
       consecutiveFailures: h?.consecutiveFailures || 0,
       lastError: h?.lastError,
       rawLinksDiscoveredLastRun: h?.rawLinksDiscoveredLastRun ?? 0,
@@ -4345,6 +4349,7 @@ function buildAutoSyncDiagnosticPayload() {
     settings,
     state,
     runtimeConfig: getAutoSyncRuntimeConfig(),
+    tlsDiagnostics: getTrustedTlsDiagnosticsSummary(),
     window: computeScanWindowStartIso(),
     schedule: getNextScheduledIstSlotInfo(),
     cronSecretConfigured: Boolean((process.env.AUTO_SYNC_CRON_SECRET || '').trim()),
@@ -4443,8 +4448,11 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
         'status',
         'httpStatus',
         'errorCategory',
+        'extractionMethodUsed',
         'rawLinksDiscoveredLastRun',
         'noticesInWindowLastRun',
+        'usedVerifiedCaChain',
+        'usedCentralFallback',
         'usedIpv4Fallback',
         'consecutiveFailures',
         'lastSuccessfulExtractionAt',
@@ -4465,8 +4473,11 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
             s.lastStatus,
             s.lastHttpStatus ?? '',
             s.lastErrorCategory ?? '',
+            s.extractionMethodUsed ?? '',
             s.rawLinksDiscoveredLastRun ?? 0,
             s.itemsFoundLastRun ?? 0,
+            s.usedVerifiedCaChain ? 'yes' : 'no',
+            s.usedCentralFallback ? 'yes' : 'no',
             s.usedIpv4Fallback ? 'yes' : 'no',
             s.consecutiveFailures ?? 0,
             s.lastSuccessfulExtractionAt ?? '',
@@ -4484,12 +4495,13 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
     }
 
     const sanitizedReport = {
-      reportVersion: '2.1',
+      reportVersion: '2.2',
       generatedAt: payload.generatedAt,
       autoPublishEnabled: payload.settings.autoPublishEnabled,
       initialCutoffDateIst: payload.settings.initialCutoffDateIst,
       overlapHours: payload.settings.overlapHours,
       runtimeConfig: payload.runtimeConfig,
+      tlsDiagnostics: payload.tlsDiagnostics,
       databaseConsistency: payload.databaseConsistency,
       sourcesSummary: payload.sourcesSummary,
       latestRun: payload.runs[0] || null,

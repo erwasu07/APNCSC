@@ -1,5 +1,3 @@
-import http from 'http';
-import https from 'https';
 import {
   getAutoSyncSettings,
   getAutoSyncState,
@@ -33,6 +31,7 @@ import {
   validateOutboundOfficialUrl,
   isPrivateOrReservedIp,
   type OfficialPortalSource,
+  type PortalParserType,
 } from './portalSources';
 import {
   buildExtractedNoticeCandidate,
@@ -57,9 +56,13 @@ import {
   dispatchOwnerWhatsAppAlert,
   STAFF_REVIEW_URL,
 } from './whatsappAlerts';
+import {
+  fetchWithTrustedTls,
+  attemptVerifiedAiaIntermediateResolution,
+} from './tlsTrust';
 
-const USER_AGENT = 'CSCDost-OfficialUpdater/2.1 (+https://www.cscdost.com/contact)';
-const MAX_HTML_BYTES = 2_500_000; // 2.5 MB cap (supports SSC noticeboard JSON + large noticeboards)
+const USER_AGENT = 'CSCDost-OfficialUpdater/2.2 (+https://www.cscdost.com/contact)';
+const MAX_HTML_BYTES = 5_000_000; // 5 MB cap (supports IGNOU /announcements/0?nav=6 & large official notice tables)
 const MAX_PDF_BYTES = 8_000_000;  // 8 MB cap
 const ROBOTS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 
@@ -68,11 +71,11 @@ export function getAutoSyncRuntimeConfig(): {
   concurrency: number;
   maxRetries: number;
 } {
-  const rawTimeout = Number(process.env.AUTO_SYNC_TIMEOUT_MS || '12000');
+  const rawTimeout = Number(process.env.AUTO_SYNC_TIMEOUT_MS || '25000');
   const rawConcurrency = Number(process.env.AUTO_SYNC_CONCURRENCY || '4');
   const rawRetries = Number(process.env.AUTO_SYNC_MAX_RETRIES || '3');
   return {
-    timeoutMs: Number.isFinite(rawTimeout) ? Math.max(4000, Math.min(30000, Math.round(rawTimeout))) : 12000,
+    timeoutMs: Number.isFinite(rawTimeout) ? Math.max(5000, Math.min(45000, Math.round(rawTimeout))) : 25000,
     concurrency: Number.isFinite(rawConcurrency) ? Math.max(1, Math.min(8, Math.round(rawConcurrency))) : 4,
     maxRetries: Number.isFinite(rawRetries) ? Math.max(1, Math.min(5, Math.round(rawRetries))) : 3,
   };
@@ -406,129 +409,31 @@ interface SafeFetchResult {
   robotsBlocked?: boolean;
   restricted?: boolean;
   usedIpv4Fallback?: boolean;
+  usedVerifiedCaChain?: boolean;
   errorCategory?: AutoSyncErrorCategory;
   underlyingCause?: string;
   error?: string;
 }
 
 /**
- * Controlled IPv4 fallback using Node's native http/https module with:
- * - Strictly verified public IPv4 address (never private/loopback/metadata IPs)
- * - Strict SSL/TLS certificate validation ALWAYS enabled (`rejectUnauthorized: true`)
- * - Proper SNI (`servername: targetUrl.hostname`)
- * - Hard response byte cap & request timeout
- */
-async function fetchViaVerifiedIpv4(params: {
-  targetUrl: URL;
-  verifiedIpv4: string;
-  maxBytes: number;
-  expectBinary?: boolean;
-  timeoutMs: number;
-}): Promise<{
-  status: number;
-  headers: Record<string, string | undefined>;
-  buffer: Buffer;
-}> {
-  if (isPrivateOrReservedIp(params.verifiedIpv4)) {
-    throw new Error('Blocked private IPv4 address during IPv4 fallback');
-  }
-
-  return new Promise((resolve, reject) => {
-    const isHttps = params.targetUrl.protocol === 'https:';
-    const mod = isHttps ? https : http;
-    let settled = false;
-    const finish = (err: any, value?: any) => {
-      if (settled) return;
-      settled = true;
-      if (err) reject(err);
-      else resolve(value);
-    };
-
-    const req = mod.request(
-      {
-        protocol: params.targetUrl.protocol,
-        hostname: params.targetUrl.hostname,
-        port: params.targetUrl.port || (isHttps ? 443 : 80),
-        path: `${params.targetUrl.pathname || '/'}${params.targetUrl.search || ''}`,
-        method: 'GET',
-        family: 4,
-        lookup: ((_host: string, _opts: any, cb: any) => {
-          cb(null, params.verifiedIpv4, 4);
-        }) as any,
-        ...(isHttps
-          ? {
-              servername: params.targetUrl.hostname,
-              rejectUnauthorized: true,
-            }
-          : {}),
-        headers: {
-          Host: params.targetUrl.host,
-          'User-Agent': USER_AGENT,
-          Accept: params.expectBinary
-            ? 'application/pdf,application/octet-stream,*/*;q=0.8'
-            : 'text/html,application/xhtml+xml,application/json,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-IN,en;q=0.9',
-          Connection: 'close',
-        },
-      },
-      (res) => {
-        const status = res.statusCode || 0;
-        const headers: Record<string, string | undefined> = {
-          location: typeof res.headers.location === 'string' ? res.headers.location : undefined,
-          'content-type': typeof res.headers['content-type'] === 'string' ? res.headers['content-type'] : undefined,
-          'content-length': typeof res.headers['content-length'] === 'string' ? res.headers['content-length'] : undefined,
-          'last-modified': typeof res.headers['last-modified'] === 'string' ? res.headers['last-modified'] : undefined,
-        };
-
-        const cl = Number(headers['content-length'] || '0');
-        if (cl > params.maxBytes) {
-          res.destroy();
-          finish(new Error(`Payload exceeds safety cap (${Math.round(cl / 1024)} KB)`));
-          return;
-        }
-
-        const chunks: Buffer[] = [];
-        let total = 0;
-        res.on('data', (chunk: Buffer) => {
-          total += chunk.length;
-          if (total > params.maxBytes) {
-            res.destroy();
-            finish(new Error(`Downloaded payload exceeded ${Math.round(params.maxBytes / 1024)} KB safety cap`));
-            return;
-          }
-          chunks.push(chunk);
-        });
-        res.on('end', () => {
-          finish(null, { status, headers, buffer: Buffer.concat(chunks) });
-        });
-        res.on('error', (e) => finish(e));
-      }
-    );
-
-    req.setTimeout(params.timeoutMs, () => {
-      const timeoutErr: any = new Error(`IPv4 connection timed out after ${params.timeoutMs}ms`);
-      timeoutErr.code = 'ETIMEDOUT';
-      req.destroy(timeoutErr);
-      finish(timeoutErr);
-    });
-    req.on('error', (e) => finish(e));
-    req.end();
-  });
-}
-
-/**
  * Fetches an official portal URL or PDF safely with:
  * - SSRF / DNS private-IP validation on initial URL AND every redirect hop
- * - robots.txt enforcement
- * - Response byte cap & configurable per-attempt timeout
+ * - robots.txt enforcement (never bypassed)
+ * - Response byte cap & configurable per-attempt timeout (default 25s)
+ * - Strict SSL/TLS certificate validation ALWAYS enabled (`rejectUnauthorized: true`)
+ *   with verified CA bundle (Node roots + OS CA store + cryptographically verified ISRG Root YR/YE
+ *   + RFC 5280 AIA public intermediate resolution chaining to trusted roots)
  * - Exponential backoff retry on transient network / 5xx failures (respecting 401/403/404/451)
  * - Controlled IPv4 fallback (strict SSL verification ALWAYS on) when dual-stack/IPv6 fails
- * - Detailed DNS/TLS/Timeout/Socket error diagnostics (never bare "fetch failed")
+ * - Support for permitted official public AJAX POST endpoints (e.g. CUSrinagar partial tables)
  */
 async function safeFetchOfficialResource(params: {
   url: string;
   allowedHosts: Set<string>;
   maxBytes: number;
+  method?: 'GET' | 'POST';
+  body?: string;
+  extraHeaders?: Record<string, string>;
   expectBinary?: boolean;
   maxAttempts?: number;
   timeoutMs?: number;
@@ -539,6 +444,7 @@ async function safeFetchOfficialResource(params: {
   const fetchImpl = params.fetchImpl || globalThis.fetch;
   const maxAttempts = params.maxAttempts ?? runtimeCfg.maxRetries;
   const timeoutMs = params.timeoutMs ?? runtimeCfg.timeoutMs;
+  const reqMethod = params.method || 'GET';
 
   let lastError = 'Unknown network failure';
   let lastErrorCategory: AutoSyncErrorCategory = 'network';
@@ -546,6 +452,7 @@ async function safeFetchOfficialResource(params: {
   let lastStatus: number | undefined;
   let lastFinalUrl = params.url;
   let usedIpv4Fallback = false;
+  let usedVerifiedCaChain = false;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let currentUrl = params.url;
@@ -586,19 +493,24 @@ async function safeFetchOfficialResource(params: {
         let resLastModified: string | undefined;
         let resBuffer: Buffer | undefined;
 
+        const hasProxy = Boolean(process.env.HTTP_PROXY || process.env.HTTPS_PROXY);
+        const requestHeaders: Record<string, string> = {
+          'User-Agent': USER_AGENT,
+          Accept: params.expectBinary
+            ? 'application/pdf,application/octet-stream,*/*;q=0.8'
+            : 'text/html,application/xhtml+xml,application/json,application/xml;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-IN,en;q=0.9',
+          ...(params.extraHeaders || {}),
+        };
+
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), timeoutMs);
         try {
           const res = await fetchImpl(currentUrl, {
-            method: 'GET',
+            method: reqMethod,
             redirect: 'manual',
-            headers: {
-              'User-Agent': USER_AGENT,
-              Accept: params.expectBinary
-                ? 'application/pdf,application/octet-stream,*/*;q=0.8'
-                : 'text/html,application/xhtml+xml,application/json,application/xml;q=0.9,*/*;q=0.8',
-              'Accept-Language': 'en-IN,en;q=0.9',
-            },
+            headers: requestHeaders,
+            ...(reqMethod === 'POST' && params.body !== undefined ? { body: params.body } : {}),
             signal: controller.signal,
           });
           clearTimeout(timer);
@@ -636,16 +548,98 @@ async function safeFetchOfficialResource(params: {
           clearTimeout(timer);
           const diag = formatDetailedFetchError(fetchErr, currentUrl, timeoutMs);
 
-          // Try secure IPv4 fallback once on transient network/timeout failure when a verified public IPv4 exists
-          const hasIpv4 = !isCustomFetch && Array.isArray(check.ipv4Addresses) && check.ipv4Addresses.length > 0;
-          if (diag.ipv4Candidate && hasIpv4 && !process.env.HTTP_PROXY && !process.env.HTTPS_PROXY) {
+          const isIncompleteChainTls =
+            !isCustomFetch &&
+            check.url.protocol === 'https:' &&
+            diag.category === 'tls' &&
+            /UNABLE_TO_GET_ISSUER_CERT_LOCALLY|UNABLE_TO_VERIFY_LEAF_SIGNATURE|unable to get local issuer/i.test(
+              `${diag.summary} ${diag.underlyingCause}`
+            );
+
+          const verifiedIpv4 =
+            !isCustomFetch &&
+            Array.isArray(check.ipv4Addresses) &&
+            check.ipv4Addresses.length > 0 &&
+            !isPrivateOrReservedIp(check.ipv4Addresses[0])
+              ? check.ipv4Addresses[0]
+              : undefined;
+
+          if (isIncompleteChainTls) {
+            // Strict TLS retry #1: use verified CA trust bundle (Node roots + OS CA store + verified ISRG Root YR/YE)
             try {
-              const ipv4Res = await fetchViaVerifiedIpv4({
+              const tlsRes = await fetchWithTrustedTls({
                 targetUrl: check.url,
-                verifiedIpv4: check.ipv4Addresses![0],
+                method: reqMethod,
+                headers: params.extraHeaders,
+                body: reqMethod === 'POST' ? params.body : undefined,
                 maxBytes: params.maxBytes,
                 expectBinary: params.expectBinary,
                 timeoutMs,
+                userAgent: USER_AGENT,
+              });
+              usedVerifiedCaChain = true;
+              resStatus = tlsRes.status;
+              resLocation = tlsRes.headers.location || null;
+              resContentType = tlsRes.headers['content-type'] || '';
+              resContentLength = Number(tlsRes.headers['content-length'] || '0');
+              resLastModified = tlsRes.headers['last-modified'];
+              resBuffer = tlsRes.buffer;
+            } catch (tlsRetryErr: any) {
+              // Strict TLS retry #2: inspect peer AIA CA Issuer URL (read-only) and verify missing public intermediate
+              const aiaResult = await attemptVerifiedAiaIntermediateResolution(
+                check.url.hostname,
+                Number(check.url.port || 443),
+                verifiedIpv4
+              );
+              if (aiaResult.resolved) {
+                try {
+                  const aiaTlsRes = await fetchWithTrustedTls({
+                    targetUrl: check.url,
+                    method: reqMethod,
+                    headers: params.extraHeaders,
+                    body: reqMethod === 'POST' ? params.body : undefined,
+                    maxBytes: params.maxBytes,
+                    expectBinary: params.expectBinary,
+                    timeoutMs,
+                    userAgent: USER_AGENT,
+                  });
+                  usedVerifiedCaChain = true;
+                  resStatus = aiaTlsRes.status;
+                  resLocation = aiaTlsRes.headers.location || null;
+                  resContentType = aiaTlsRes.headers['content-type'] || '';
+                  resContentLength = Number(aiaTlsRes.headers['content-length'] || '0');
+                  resLastModified = aiaTlsRes.headers['last-modified'];
+                  resBuffer = aiaTlsRes.buffer;
+                } catch (postAiaErr: any) {
+                  const postAiaDiag = formatDetailedFetchError(postAiaErr, currentUrl, timeoutMs);
+                  lastError = `${postAiaDiag.summary} (${aiaResult.note})`;
+                  lastErrorCategory = postAiaDiag.category;
+                  lastUnderlyingCause = `${postAiaDiag.underlyingCause} | AIA: ${aiaResult.note}`;
+                  attemptRetryable = false;
+                  break;
+                }
+              } else {
+                const retryDiag = formatDetailedFetchError(tlsRetryErr, currentUrl, timeoutMs);
+                lastError = `${retryDiag.summary} (${aiaResult.note})`;
+                lastErrorCategory = retryDiag.category;
+                lastUnderlyingCause = `${retryDiag.underlyingCause} | AIA: ${aiaResult.note}`;
+                attemptRetryable = false;
+                break;
+              }
+            }
+          } else if (diag.ipv4Candidate && verifiedIpv4 && !hasProxy) {
+            // Controlled IPv4 fallback with verified trusted CA bundle & strict SSL verification ALWAYS ON
+            try {
+              const ipv4Res = await fetchWithTrustedTls({
+                targetUrl: check.url,
+                method: reqMethod,
+                headers: params.extraHeaders,
+                body: reqMethod === 'POST' ? params.body : undefined,
+                verifiedIpv4,
+                maxBytes: params.maxBytes,
+                expectBinary: params.expectBinary,
+                timeoutMs,
+                userAgent: USER_AGENT,
               });
               usedIpv4Fallback = true;
               resStatus = ipv4Res.status;
@@ -682,6 +676,7 @@ async function safeFetchOfficialResource(params: {
               finalUrl: currentUrl,
               attempts: attempt,
               usedIpv4Fallback,
+              usedVerifiedCaChain,
               errorCategory: 'http_error',
               error: `HTTP ${resStatus} redirect without Location header`,
             };
@@ -698,6 +693,7 @@ async function safeFetchOfficialResource(params: {
             finalUrl: currentUrl,
             attempts: attempt,
             usedIpv4Fallback,
+            usedVerifiedCaChain,
             restricted: true,
             errorCategory: 'http_restricted',
             error: `HTTP ${resStatus} Restricted (portal firewall/access policy blocked automated access — respected)`,
@@ -711,6 +707,7 @@ async function safeFetchOfficialResource(params: {
             finalUrl: currentUrl,
             attempts: attempt,
             usedIpv4Fallback,
+            usedVerifiedCaChain,
             errorCategory: 'http_error',
             error: `HTTP ${resStatus} Not Found (official URL path moved or unavailable)`,
           };
@@ -730,6 +727,7 @@ async function safeFetchOfficialResource(params: {
             finalUrl: currentUrl,
             attempts: attempt,
             usedIpv4Fallback,
+            usedVerifiedCaChain,
             errorCategory: 'http_error',
             error: `HTTP ${resStatus}`,
           };
@@ -745,6 +743,7 @@ async function safeFetchOfficialResource(params: {
           text: params.expectBinary ? undefined : resBuffer.toString('utf8'),
           attempts: attempt,
           usedIpv4Fallback,
+          usedVerifiedCaChain,
         };
       }
     } catch (err: any) {
@@ -769,6 +768,7 @@ async function safeFetchOfficialResource(params: {
     finalUrl: lastFinalUrl,
     attempts: maxAttempts,
     usedIpv4Fallback,
+    usedVerifiedCaChain,
     errorCategory: lastErrorCategory,
     underlyingCause: lastUnderlyingCause,
     error: lastError,
@@ -783,7 +783,7 @@ const NOISE_ANCHOR_REGEX =
 
 // Static administrative / policy / directory / evergreen utility pages & PDFs that are NEVER live notice articles
 const BOILERPLATE_LINK_REGEX =
-  /\b(admission\s*policy|admissions?\s*policy|general\s*guidelines|policy\s*document|ordinances?\b|statutes?\b|academic\s*calendar|holiday\s*list|list\s*of\s*holidays|fee\s*structure|anti[\s-]?ragging|naac\b|iqac\b|nirf\b|handbook|brochure|information\s*brochure|common\s*prospectus|prospectus\b|proforma|specimen\s*form|blank\s*format|chairman'?s?\s*message|vice[\s-]?chancellor'?s?\s*message|dy\.?\s*rd'?s?\s*desk|regional\s*director'?s?\s*desk|telephone\s*directory|contact\s*directory|study\s*material\s*catalogue|grievance\s*redressal|abc\s*registration\s*guidelines|how\s*to\s*fill\s*(?:the\s*)?(?:online\s*)?registration\s*form|archive\s*notice|archived\s*notices?|old\s*notices?|pay\s*online\s*fee|directorates?\s*of\s*admission|user\s*manual|citizen\s*charter|right\s*to\s*information|annual\s*report|list\s*of\s*study\s*centres?|regional\s*centres?\s*list|tender\s*notice|e-?nit\b|quotation|niq\b|frequently\s*asked\s*questions|helpdesk\s*contact|vision\s*&?\s*mission|org(?:anization|anisation)\s*chart|photo\s*gallery|vigilance\s*awareness|school\s*of\s+[a-z\s]+studies|disclaimer|privacy\s*policy|terms\s*(?:&|and)\s*conditions|accessibility\s*statement|web\s*information\s*manager|copyright\s*policy)\b/i;
+  /\b(admission\s*policy|admissions?\s*policy|general\s*guidelines|scheme\s*guidelines?|schemeguidelines|specifications?\b|policy\s*document|ordinances?\b|statutes?\b|academic\s*calendar|holiday\s*list|list\s*of\s*holidays|fee\s*structure|anti[\s-]?ragging|naac\b|iqac\b|nirf\b|handbook|brochure|information\s*brochure|common\s*prospectus|prospectus\b|proforma|specimen\s*form|blank\s*format|chairman'?s?\s*message|vice[\s-]?chancellor'?s?\s*message|dy\.?\s*rd'?s?\s*desk|regional\s*director'?s?\s*desk|telephone\s*directory|contact\s*directory|study\s*material\s*catalogue|grievance\s*redressal|abc\s*registration\s*guidelines|how\s*to\s*fill\s*(?:the\s*)?(?:online\s*)?registration\s*form|archive\s*notice|archived\s*notices?|old\s*notices?|pay\s*online\s*fee|directorates?\s*of\s*admission|user\s*manual|citizen\s*charter|right\s*to\s*information|annual\s*report|list\s*of\s*study\s*centres?|regional\s*centres?\s*list|tender\s*notice|e-?nit\b|quotation|niq\b|frequently\s*asked\s*questions|helpdesk\s*contact|vision\s*&?\s*mission|org(?:anization|anisation)\s*chart|photo\s*gallery|vigilance\s*awareness|school\s*of\s+[a-z\s]+studies|disclaimer|privacy\s*policy|terms\s*(?:&|and)\s*conditions|accessibility\s*statement|web\s*information\s*manager|copyright\s*policy)\b/i;
 
 /**
  * Detects whether an HTTP 200 HTML response is actually an empty client-side JS SPA shell
@@ -874,14 +874,33 @@ export function extractLinksFromPortalHtml(
     while ((m = itemRegex.exec(html)) !== null && discovered.length < 30) {
       const block = m[1];
       const titleM = block.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const descM = block.match(/<(?:description|summary)[^>]*>([\s\S]*?)<\/(?:description|summary)>/i);
+      const guidM = block.match(/<guid[^>]*>([\s\S]*?)<\/guid>/i);
       const linkM = block.match(/<link[^>]*href=["']([^"']+)["']/i) || block.match(/<link[^>]*>([\s\S]*?)<\/link>/i);
       const dateM = block.match(/<(?:pubDate|updated|published)[^>]*>([\s\S]*?)<\/(?:pubDate|updated|published)>/i);
-      const title = sanitizeExtractedNoticeTitle(
+      const baseTitle = sanitizeExtractedNoticeTitle(
         stripHtmlToCleanText((titleM?.[1] || '').replace(/<!\[CDATA\[|\]\]>/g, ''))
       );
+      const descText = sanitizeExtractedNoticeTitle(
+        stripHtmlToCleanText((descM?.[1] || guidM?.[1] || '').replace(/<!\[CDATA\[|\]\]>/g, ''))
+      );
+      // Combine generic org title (e.g. UPSC RSS "<title>Union Public Service Commission</title>") with specific notice description
+      const isGenericOrgTitle =
+        !baseTitle ||
+        baseTitle.length < 36 &&
+        descText.length >= 10 &&
+        !baseTitle.toLowerCase().includes(descText.toLowerCase().slice(0, 16)) &&
+        /^(?:union\s+public\s+service\s+commission|upsc|ssc|ibps|jkssb|nta|ignou)/i.test(baseTitle);
+      const title = isGenericOrgTitle ? `${baseTitle} — ${descText}` : baseTitle;
       const rawHref = decodeHtmlEntities((linkM?.[1] || '').replace(/<!\[CDATA\[|\]\]>/g, '')).trim();
       if (!title || title.length < 14 || !rawHref) continue;
       if (NOISE_ANCHOR_REGEX.test(title) || BOILERPLATE_LINK_REGEX.test(title) || BOILERPLATE_LINK_REGEX.test(rawHref)) continue;
+      const rawPubDate = dateM?.[1]?.trim();
+      const parsedPubDate =
+        parseIndianDateString(rawPubDate) ||
+        (rawPubDate && !Number.isNaN(Date.parse(rawPubDate)) && Date.parse(rawPubDate) > Date.UTC(2000, 0, 1)
+          ? getTodayIstDdMmYyyy(new Date(rawPubDate))
+          : undefined);
       try {
         const absUrl = new URL(rawHref, baseUrl).toString();
         if (!/^https?:\/\//i.test(absUrl) || seenUrls.has(absUrl)) continue;
@@ -892,10 +911,12 @@ export function extractLinksFromPortalHtml(
           org: source.org,
           defaultCategory: source.defaultCategory,
           jkDomicile: source.jkDomicile,
+          rrbRegionTag: source.rrbRegionTag,
           title: title.slice(0, 240),
           noticeUrl: absUrl,
           portalUrl: displayPortalUrl,
-          publishedDateHint: dateM?.[1]?.trim(),
+          publishedDateHint: parsedPubDate || rawPubDate,
+          publishedDateHintSource: 'api_or_feed',
           isPdfUrl: /\.pdf(?:$|\?)/i.test(absUrl),
         });
       } catch {}
@@ -931,10 +952,12 @@ export function extractLinksFromPortalHtml(
           org: source.org,
           defaultCategory: source.defaultCategory,
           jkDomicile: source.jkDomicile,
+          rrbRegionTag: source.rrbRegionTag,
           title: title.slice(0, 240),
           noticeUrl: absUrl,
           portalUrl: displayPortalUrl,
           publishedDateHint: modM?.[1]?.trim(),
+          publishedDateHintSource: 'api_or_feed',
           isPdfUrl: /\.pdf(?:$|\?)/i.test(absUrl),
         });
       } catch {}
@@ -987,12 +1010,208 @@ export function extractLinksFromPortalHtml(
       org: source.org,
       defaultCategory: source.defaultCategory,
       jkDomicile: source.jkDomicile,
+      rrbRegionTag: source.rrbRegionTag,
       title: anchorText,
       noticeUrl: absUrl,
       portalUrl: displayPortalUrl,
       publishedDateHint: dateHint,
+      publishedDateHintSource: dateHint ? 'surrounding_text' : undefined,
       snippet: surroundingText.slice(0, 320),
       isPdfUrl,
+    });
+  }
+
+  return discovered;
+}
+
+const GENERIC_ACTION_LINK_REGEX =
+  /^(?:view\s*details?|view\s*more|view|download(?:\s*pdf|\s*here|\s*notice)?|click\s*here|read\s*more|open|pdf|link|more|here|file)$/i;
+
+/**
+ * Structured HTML table adapter for official government & university noticeboards
+ * (JKSSB Whatsnew/SelectionList, Cluster University Srinagar AJAX partials, IGNOU announcements table,
+ * NTA NoticeBoardArchive, J&K Bank, and Regional RRB notice tables).
+ * Extracts descriptive title from sibling `<td>` cells when anchor text is "View Detail" / "Download"
+ * and captures authoritative row date columns (`publishedDateHintSource: 'table_column'`).
+ */
+export function extractNoticesFromHtmlTable(
+  html: string,
+  baseUrl: string,
+  source: OfficialPortalSource
+): RawDiscoveredNotice[] {
+  const discovered: RawDiscoveredNotice[] = [];
+  const seenUrls = new Set<string>();
+  const displayPortalUrl = source.publicPortalUrl || source.url;
+  const isDedicatedNoticeTable =
+    source.parserType === 'cusrinagar_partial' ||
+    source.id === 'jkssb-main' ||
+    source.id === 'portal-ignou-ac-in' ||
+    source.id === 'nta-central' ||
+    Boolean(source.rrbRegionTag);
+
+  const rowRegex = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
+  let rowMatch: RegExpExecArray | null;
+  while ((rowMatch = rowRegex.exec(html)) !== null && discovered.length < 45) {
+    const rowHtml = rowMatch[1];
+    if (!/<td\b/i.test(rowHtml)) continue;
+
+    const cells: Array<{ html: string; text: string }> = [];
+    const tdRegex = /<td\b[^>]*>([\s\S]*?)<\/td>/gi;
+    let tdMatch: RegExpExecArray | null;
+    while ((tdMatch = tdRegex.exec(rowHtml)) !== null) {
+      cells.push({
+        html: tdMatch[1],
+        text: sanitizeExtractedNoticeTitle(stripHtmlToCleanText(tdMatch[1])),
+      });
+    }
+    if (cells.length === 0) continue;
+
+    // Collect candidate links inside this table row
+    const rowLinks: Array<{ href: string; text: string; isPdf: boolean }> = [];
+    const aRegex = /<a\b[^>]*href\s*=\s*["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+    let aMatch: RegExpExecArray | null;
+    while ((aMatch = aRegex.exec(rowHtml)) !== null) {
+      const rawHref = decodeHtmlEntities(aMatch[1]).trim();
+      if (!rawHref || /^(?:javascript:|mailto:|tel:|data:)/i.test(rawHref)) continue;
+      const text = sanitizeExtractedNoticeTitle(stripHtmlToCleanText(aMatch[2]));
+      const isPdf = /\.pdf(?:$|\?)|\/pdf\/|\/viewfile\/|\/foldermanager\/notification\/|\/attachment\//i.test(rawHref);
+      rowLinks.push({ href: rawHref, text, isPdf });
+    }
+    if (rowLinks.length === 0) continue;
+
+    // Prefer PDF or notice-detail link in the row
+    const chosenLink =
+      rowLinks.find((l) => l.isPdf) ||
+      rowLinks.find((l) => /notification|result|notice|detail|download|advt|view|exam/i.test(l.href)) ||
+      rowLinks[0];
+
+    let absUrl: string;
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(chosenLink.href, baseUrl);
+      absUrl = parsedUrl.toString();
+    } catch {
+      continue;
+    }
+    if (!/^https?:\/\//i.test(absUrl) || seenUrls.has(absUrl)) continue;
+    if ((parsedUrl.pathname === '/' || parsedUrl.pathname === '') && !parsedUrl.search) continue;
+
+    // Determine best title: use anchor text if descriptive, otherwise pick longest descriptive sibling <td> cell
+    let title = chosenLink.text;
+    if (!title || title.length < 14 || GENERIC_ACTION_LINK_REGEX.test(title)) {
+      const descriptiveCells = cells
+        .map((c) => c.text)
+        .filter(
+          (t) =>
+            t.length >= 14 &&
+            !GENERIC_ACTION_LINK_REGEX.test(t) &&
+            !/^\d{1,4}$/.test(t) &&
+            !/^\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}$/.test(t) &&
+            !/^\d{1,2}\s+[a-z]{3,9}[,\s]+\d{4}$/i.test(t)
+        )
+        .sort((a, b) => b.length - a.length);
+      if (descriptiveCells.length > 0) {
+        title = descriptiveCells[0];
+      }
+    }
+
+    title = sanitizeExtractedNoticeTitle(title);
+    if (!title || title.length < 14 || title.length > 260) continue;
+    if (NOISE_ANCHOR_REGEX.test(title)) continue;
+    if (BOILERPLATE_LINK_REGEX.test(title) || BOILERPLATE_LINK_REGEX.test(absUrl)) continue;
+
+    const isPdfUrl =
+      chosenLink.isPdf ||
+      /\.pdf(?:$|\?)|\/pdf\/|\/viewfile\/|\/foldermanager\/notification\/|\/attachment\//i.test(absUrl);
+    if (!isDedicatedNoticeTable && !isPdfUrl && !RELEVANT_NOTICE_REGEX.test(title)) continue;
+
+    // Look for a dedicated date column in the row (short cell containing a date)
+    let tableDateHint: string | undefined;
+    for (const cell of cells) {
+      if (cell.text.length <= 45) {
+        const parsed = parseIndianDateString(cell.text);
+        if (parsed) {
+          tableDateHint = parsed;
+          break;
+        }
+      }
+    }
+    const rowPlainText = cells.map((c) => c.text).filter(Boolean).join(' | ');
+    if (!tableDateHint) {
+      tableDateHint = parseIndianDateString(rowPlainText);
+    }
+
+    seenUrls.add(absUrl);
+    discovered.push({
+      sourceId: source.id,
+      sourceName: source.name,
+      org: source.org,
+      defaultCategory: source.defaultCategory,
+      jkDomicile: source.jkDomicile,
+      rrbRegionTag: source.rrbRegionTag,
+      title: title.slice(0, 240),
+      noticeUrl: absUrl,
+      portalUrl: displayPortalUrl,
+      publishedDateHint: tableDateHint,
+      publishedDateHintSource: tableDateHint ? 'table_column' : undefined,
+      snippet: rowPlainText.slice(0, 320),
+      isPdfUrl,
+    });
+  }
+
+  return discovered;
+}
+
+/**
+ * Extracts official examination & result popup notices from University of Jammu / COEJU (`coeju.com`),
+ * where official links are rendered as `<a href="javascript:void(0);" onclick=window.open('det.aspx?type=1&id=...')>Title</a>`.
+ */
+export function extractNoticesFromCoejuOnClick(
+  html: string,
+  baseUrl: string,
+  source: OfficialPortalSource
+): RawDiscoveredNotice[] {
+  const discovered: RawDiscoveredNotice[] = [];
+  const seenUrls = new Set<string>();
+  const displayPortalUrl = source.publicPortalUrl || source.url;
+
+  const onclickRegex =
+    /<a\b[^>]*onclick\s*=\s*["']?[^"'>]*window\.open\(\s*['"]([^'"]+)['"][^)]*\)[^>]*>([\s\S]*?)<\/a>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = onclickRegex.exec(html)) !== null && discovered.length < 40) {
+    const rawRelUrl = decodeHtmlEntities(match[1]).trim();
+    const title = sanitizeExtractedNoticeTitle(stripHtmlToCleanText(match[2]));
+    if (!rawRelUrl || !title || title.length < 14 || title.length > 260) continue;
+    if (NOISE_ANCHOR_REGEX.test(title) || BOILERPLATE_LINK_REGEX.test(title)) continue;
+
+    let absUrl: string;
+    try {
+      absUrl = new URL(rawRelUrl, baseUrl).toString();
+    } catch {
+      continue;
+    }
+    if (!/^https?:\/\//i.test(absUrl) || seenUrls.has(absUrl)) continue;
+
+    const startIdx = Math.max(0, match.index - 160);
+    const endIdx = Math.min(html.length, match.index + match[0].length + 160);
+    const surroundingText = stripHtmlToCleanText(html.slice(startIdx, endIdx));
+    const dateHint = parseIndianDateString(surroundingText);
+
+    seenUrls.add(absUrl);
+    discovered.push({
+      sourceId: source.id,
+      sourceName: source.name,
+      org: source.org,
+      defaultCategory: source.defaultCategory,
+      jkDomicile: source.jkDomicile,
+      rrbRegionTag: source.rrbRegionTag,
+      title: title.slice(0, 240),
+      noticeUrl: absUrl,
+      portalUrl: displayPortalUrl,
+      publishedDateHint: dateHint,
+      publishedDateHintSource: dateHint ? 'surrounding_text' : undefined,
+      snippet: surroundingText.slice(0, 320),
+      isPdfUrl: /\.pdf(?:$|\?)/i.test(absUrl),
     });
   }
 
@@ -1056,10 +1275,12 @@ export function extractNoticesFromSscApiJson(jsonText: string, source: OfficialP
         sourceName: source.name,
         org: source.org,
         defaultCategory: source.defaultCategory,
+        rrbRegionTag: source.rrbRegionTag,
         title: title.slice(0, 240),
         noticeUrl,
         portalUrl: displayPortalUrl,
         publishedDateHint: parsedDate || rawDate,
+        publishedDateHintSource: 'api_or_feed',
         isPdfUrl: /\.pdf(?:$|\?)|\/api\/attachment\//i.test(noticeUrl),
       });
     }
@@ -1087,7 +1308,7 @@ export function buildSarkariItemFromCandidate(params: {
   const isScholarship = candidate.category === 'scholarships';
   const postType: SarkariItem['postType'] = isScholarship
     ? 'Scholarship'
-    : candidate.stage === 'admit_card'
+    : candidate.stage === 'admit_card' || candidate.stage === 'date_sheet'
     ? 'Admit Card'
     : candidate.stage === 'result'
     ? 'Result'
@@ -1440,13 +1661,19 @@ async function scanSinglePortal(params: {
     settings,
     sourceHealthMap
   );
+  // Strict hard cutoff floor: NEVER allow any pre-11-Dec-2026 notice to leak through
+  const hardFloorMs = Math.max(getInitialCutoffMs(settings), portalWindowStartMs);
 
   const primaryUrls = [src.url, ...(src.additionalUrls || [])];
+  const postEndpoints = src.postEndpoints || [];
   const fallbackUrls = src.fallbackUrls || [];
 
   let anyHttp200 = false;
   let lastHttpStatus: number | undefined;
   let usedIpv4Fallback = false;
+  let usedVerifiedCaChain = false;
+  let usedCentralFallback = false;
+  let extractionMethodUsed = src.extractionMethodLabel || src.parserType;
   let sawJsShell = false;
   let lastFail: AutoSyncFailedSourceLog | null = null;
   const rawDiscovered: RawDiscoveredNotice[] = [];
@@ -1454,34 +1681,102 @@ async function scanSinglePortal(params: {
   const brokenLinks: AutoSyncBrokenLinkLog[] = [];
   const extractedCandidates: ExtractedNoticeCandidate[] = [];
 
-  const collectFromResponse = (bodyText: string, contentType: string, finalUrl: string) => {
+  const centralFilterRegex = src.centralFallbackFilterPattern
+    ? new RegExp(src.centralFallbackFilterPattern, 'i')
+    : null;
+
+  const collectFromResponse = (
+    bodyText: string,
+    contentType: string,
+    finalUrl: string,
+    parserOverride?: PortalParserType,
+    isCentralFallback = false
+  ) => {
     const isJson =
       contentType.includes('application/json') ||
       bodyText.trimStart().startsWith('{') ||
       bodyText.trimStart().startsWith('[');
+    const activeParser = parserOverride || src.parserType;
 
     let found: RawDiscoveredNotice[] = [];
-    if (src.parserType === 'ssc_api' && isJson) {
+    if (activeParser === 'ssc_api' && isJson) {
       found = extractNoticesFromSscApiJson(bodyText, src);
-    }
-    if (found.length === 0) {
+      if (found.length > 0) {
+        extractionMethodUsed = isCentralFallback
+          ? 'SSC Central JSON API (Permitted Fallback)'
+          : 'SSC Central JSON API';
+      }
+    } else if (activeParser === 'cusrinagar_partial') {
+      found = extractNoticesFromHtmlTable(bodyText, finalUrl, src);
+      if (found.length > 0) {
+        extractionMethodUsed = 'Official AJAX Partial Table (POST)';
+      }
+    } else if (activeParser === 'coeju_onclick') {
+      const onclickFound = extractNoticesFromCoejuOnClick(bodyText, finalUrl, src);
+      const tableFound = extractNoticesFromHtmlTable(bodyText, finalUrl, src);
+      const linkFound = extractLinksFromPortalHtml(bodyText, finalUrl, src);
+      found = [...onclickFound, ...tableFound, ...linkFound];
+      if (onclickFound.length > 0) {
+        extractionMethodUsed = 'COEJU onclick/HTML Adapter';
+      } else if (found.length > 0) {
+        extractionMethodUsed = 'HTML Table/Link Adapter';
+      }
+    } else if (activeParser === 'html_table') {
+      const tableFound = extractNoticesFromHtmlTable(bodyText, finalUrl, src);
+      found =
+        tableFound.length >= 4
+          ? tableFound
+          : [...tableFound, ...extractLinksFromPortalHtml(bodyText, finalUrl, src)];
+      if (found.length > 0) {
+        extractionMethodUsed = isCentralFallback
+          ? 'Official Central Portal (Permitted Fallback)'
+          : src.extractionMethodLabel || 'HTML Table Adapter';
+      }
+    } else {
       found = extractLinksFromPortalHtml(bodyText, finalUrl, src);
+      if (found.length === 0) {
+        found = extractNoticesFromHtmlTable(bodyText, finalUrl, src);
+      }
+      if (found.length > 0) {
+        extractionMethodUsed = isCentralFallback
+          ? 'Official Central Portal (Permitted Fallback)'
+          : src.extractionMethodLabel || 'HTML/RSS/Sitemap Adapter';
+      }
     }
+
     if (found.length === 0 && !isJson && detectJsRenderedShell(bodyText)) {
       sawJsShell = true;
     }
+
+    let addedFromFallback = 0;
     for (const item of found) {
+      if (isCentralFallback) {
+        if (centralFilterRegex && !centralFilterRegex.test(`${item.title} ${item.snippet || ''} ${item.noticeUrl}`)) {
+          continue;
+        }
+        item.discoveredViaCentralFallback = true;
+      }
       if (!seenNoticeUrls.has(item.noticeUrl)) {
         seenNoticeUrls.add(item.noticeUrl);
         rawDiscovered.push(item);
+        if (isCentralFallback) addedFromFallback++;
       }
+    }
+    if (isCentralFallback && addedFromFallback > 0) {
+      usedCentralFallback = true;
     }
   };
 
-  // 1. Fetch primary URL + any configured additional notice/result subpages
-  for (const tryUrl of primaryUrls) {
+  // 1. Permitted official public AJAX partial POST endpoints (e.g., CUSrinagar NotificationListPartial & ResultNotificationList)
+  for (const ep of postEndpoints) {
     const res = await safeFetchOfficialResource({
-      url: tryUrl,
+      url: ep.url,
+      method: 'POST',
+      body: ep.body,
+      extraHeaders: {
+        'Content-Type': ep.contentType || 'application/x-www-form-urlencoded; charset=UTF-8',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
       allowedHosts,
       maxBytes: MAX_HTML_BYTES,
       expectBinary: false,
@@ -1491,19 +1786,21 @@ async function scanSinglePortal(params: {
     });
 
     if (res.usedIpv4Fallback) usedIpv4Fallback = true;
+    if (res.usedVerifiedCaChain) usedVerifiedCaChain = true;
     if (res.status) lastHttpStatus = res.status;
 
     if (!res.ok) {
       lastFail = {
         sourceId: src.id,
         sourceName: src.name,
-        url: tryUrl,
+        url: ep.url,
         attempts: res.attempts,
         statusCode: res.status,
         error: res.error || 'Unknown network failure',
         errorCategory: res.errorCategory || 'network',
         underlyingCause: res.underlyingCause,
         usedIpv4Fallback: res.usedIpv4Fallback,
+        usedVerifiedCaChain: res.usedVerifiedCaChain,
         robotsBlocked: res.robotsBlocked,
         restricted: res.restricted,
       };
@@ -1511,11 +1808,60 @@ async function scanSinglePortal(params: {
     }
 
     anyHttp200 = true;
-    collectFromResponse(res.text || '', res.contentType || '', res.finalUrl);
+    collectFromResponse(res.text || '', res.contentType || '', res.finalUrl, 'cusrinagar_partial', false);
   }
 
-  // 2. Try verified fallback URLs only when primary yielded 0 notices
+  // 2. Fetch primary URL + any configured additional notice/result subpages
+  //    (Skip redundant empty wrapper HTML when dedicated POST partials already yielded notices)
+  const shouldFetchPrimaryUrls = postEndpoints.length === 0 || rawDiscovered.length === 0;
+  if (shouldFetchPrimaryUrls) {
+    for (const tryUrl of primaryUrls) {
+      const res = await safeFetchOfficialResource({
+        url: tryUrl,
+        allowedHosts,
+        maxBytes: MAX_HTML_BYTES,
+        expectBinary: false,
+        maxAttempts: runtimeCfg.maxRetries,
+        timeoutMs: runtimeCfg.timeoutMs,
+        fetchImpl,
+      });
+
+      if (res.usedIpv4Fallback) usedIpv4Fallback = true;
+      if (res.usedVerifiedCaChain) usedVerifiedCaChain = true;
+      if (res.status) lastHttpStatus = res.status;
+
+      if (!res.ok) {
+        lastFail = {
+          sourceId: src.id,
+          sourceName: src.name,
+          url: tryUrl,
+          attempts: res.attempts,
+          statusCode: res.status,
+          error: res.error || 'Unknown network failure',
+          errorCategory: res.errorCategory || 'network',
+          underlyingCause: res.underlyingCause,
+          usedIpv4Fallback: res.usedIpv4Fallback,
+          usedVerifiedCaChain: res.usedVerifiedCaChain,
+          robotsBlocked: res.robotsBlocked,
+          restricted: res.restricted,
+        };
+        continue;
+      }
+
+      anyHttp200 = true;
+      collectFromResponse(res.text || '', res.contentType || '', res.finalUrl, undefined, false);
+    }
+  }
+
+  // 3. Try verified fallback URLs (including permitted central SSC / NTA / RRB noticeboards) ONLY when primary yielded 0 notices
   if (rawDiscovered.length === 0 && fallbackUrls.length > 0) {
+    const isCentralFallbackConfig = Boolean(
+      src.centralFallbackFilterPattern ||
+        src.fallbackParserType ||
+        src.rrbRegionTag ||
+        fallbackUrls.some((u) => /ssc\.gov\.in|nta\.ac\.in|rrb\.indianrailways\.gov\.in|rrbapply\.gov\.in/i.test(u))
+    );
+
     for (const fbUrl of fallbackUrls) {
       const res = await safeFetchOfficialResource({
         url: fbUrl,
@@ -1528,6 +1874,7 @@ async function scanSinglePortal(params: {
       });
 
       if (res.usedIpv4Fallback) usedIpv4Fallback = true;
+      if (res.usedVerifiedCaChain) usedVerifiedCaChain = true;
       if (res.status) lastHttpStatus = res.status;
 
       if (!res.ok) {
@@ -1542,6 +1889,7 @@ async function scanSinglePortal(params: {
             errorCategory: res.errorCategory || 'network',
             underlyingCause: res.underlyingCause,
             usedIpv4Fallback: res.usedIpv4Fallback,
+            usedVerifiedCaChain: res.usedVerifiedCaChain,
             robotsBlocked: res.robotsBlocked,
             restricted: res.restricted,
           };
@@ -1550,7 +1898,13 @@ async function scanSinglePortal(params: {
       }
 
       anyHttp200 = true;
-      collectFromResponse(res.text || '', res.contentType || '', res.finalUrl);
+      collectFromResponse(
+        res.text || '',
+        res.contentType || '',
+        res.finalUrl,
+        src.fallbackParserType,
+        isCentralFallbackConfig
+      );
       if (rawDiscovered.length > 0) break;
     }
   }
@@ -1596,6 +1950,9 @@ async function scanSinglePortal(params: {
       lastErrorCategory: failRecord.errorCategory || (isRestricted ? 'http_restricted' : 'network'),
       lastDiagnosticDetail: failRecord.underlyingCause || failRecord.error,
       usedIpv4Fallback,
+      usedVerifiedCaChain,
+      usedCentralFallback,
+      extractionMethodUsed,
       consecutiveFailures: dryRun ? prevHealth.consecutiveFailures || 0 : (prevHealth.consecutiveFailures || 0) + 1,
       lastError: failRecord.error,
       rawLinksDiscoveredLastRun: 0,
@@ -1631,6 +1988,7 @@ async function scanSinglePortal(params: {
       error: emptyReason,
       errorCategory: emptyCategory,
       usedIpv4Fallback,
+      usedVerifiedCaChain,
     };
 
     const updatedHealth: AutoSyncSourceHealth = {
@@ -1644,6 +2002,9 @@ async function scanSinglePortal(params: {
       lastErrorCategory: emptyCategory,
       lastDiagnosticDetail: emptyReason,
       usedIpv4Fallback,
+      usedVerifiedCaChain,
+      usedCentralFallback,
+      extractionMethodUsed,
       consecutiveFailures: dryRun ? prevHealth.consecutiveFailures || 0 : (prevHealth.consecutiveFailures || 0) + 1,
       lastError: emptyReason,
       rawLinksDiscoveredLastRun: 0,
@@ -1662,19 +2023,22 @@ async function scanSinglePortal(params: {
   }
 
   // Case C: Portal returned HTTP 200 OK AND yielded >= 1 validated official notice link
-  const selectedRaw = rawDiscovered.slice(0, 6);
+  const selectedRaw = rawDiscovered.slice(0, 12);
   let keptFromSource = 0;
 
   for (const raw of selectedRaw) {
-    const hintDate =
-      parseIndianDateString(raw.publishedDateHint) ||
-      parseIndianDateString(raw.title) ||
-      parseIndianDateString(raw.noticeUrl);
-    const hintMs =
-      ddMmYyyyToIstMidnightMs(hintDate) ??
-      inferUpperBoundHistoricalDateMs(`${raw.publishedDateHint || ''} ${raw.title} ${raw.noticeUrl}`);
-    if (hintMs !== undefined && hintMs < portalWindowStartMs) {
-      continue;
+    // Fast pre-filter ONLY when listing has an authoritative API/RSS/table date column older than hardFloorMs
+    if (raw.publishedDateHintSource === 'api_or_feed' || raw.publishedDateHintSource === 'table_column') {
+      const hintDate = parseIndianDateString(raw.publishedDateHint);
+      const hintMs = ddMmYyyyToIstMidnightMs(hintDate);
+      if (hintMs !== undefined && hintMs < hardFloorMs) {
+        continue;
+      }
+    } else {
+      const upperHistoricalMs = inferUpperBoundHistoricalDateMs(`${raw.title} ${raw.noticeUrl}`);
+      if (upperHistoricalMs !== undefined && upperHistoricalMs < hardFloorMs) {
+        continue;
+      }
     }
 
     let fetchedText = raw.snippet || '';
@@ -1691,6 +2055,7 @@ async function scanSinglePortal(params: {
         timeoutMs: runtimeCfg.timeoutMs,
         fetchImpl,
       });
+      if (detailRes.usedVerifiedCaChain) usedVerifiedCaChain = true;
       if (detailRes.ok) {
         httpLastModified = detailRes.lastModified;
         const isPdfResponse =
@@ -1731,10 +2096,11 @@ async function scanSinglePortal(params: {
       continue;
     }
 
+    // Strict publication-date cutoff enforcement (fixes pre-11-Dec-2026 leaks such as 10 Dec 2026 Kashmir Univ notices)
     const effectiveDateMs =
       candidate.publishedDateMs ??
       inferUpperBoundHistoricalDateMs(`${candidate.title} ${fetchedText.slice(0, 400)}`);
-    if (effectiveDateMs !== undefined && effectiveDateMs < portalWindowStartMs) {
+    if (effectiveDateMs !== undefined && effectiveDateMs < hardFloorMs) {
       continue;
     }
 
@@ -1747,6 +2113,11 @@ async function scanSinglePortal(params: {
     ? prevHealth.lastSuccessfulExtractionAt || prevHealth.lastSuccessAt
     : now.toISOString();
 
+  const detailTags: string[] = [];
+  if (usedVerifiedCaChain) detailTags.push('verified CA chain');
+  if (usedCentralFallback) detailTags.push('central official fallback');
+  if (usedIpv4Fallback) detailTags.push('IPv4 fallback');
+
   const updatedHealth: AutoSyncSourceHealth = {
     ...prevHealth,
     name: src.name,
@@ -1758,8 +2129,13 @@ async function scanSinglePortal(params: {
     lastStatus: 'extracted',
     lastHttpStatus: lastHttpStatus || 200,
     lastErrorCategory: undefined,
-    lastDiagnosticDetail: `Extracted ${rawDiscovered.length} notice link(s); ${keptFromSource} in active window${usedIpv4Fallback ? ' (via IPv4 fallback)' : ''}`,
+    lastDiagnosticDetail: `Extracted ${rawDiscovered.length} notice link(s); ${keptFromSource} in active window${
+      detailTags.length ? ` (${detailTags.join(', ')})` : ''
+    }`,
     usedIpv4Fallback,
+    usedVerifiedCaChain,
+    usedCentralFallback,
+    extractionMethodUsed,
     consecutiveFailures: dryRun ? prevHealth.consecutiveFailures || 0 : 0,
     lastError: undefined,
     rawLinksDiscoveredLastRun: rawDiscovered.length,
@@ -1939,8 +2315,11 @@ async function finalizeAutoSyncRun(params: {
         postId: evalRes.matchedPostId,
         title: candidate.title,
         category: candidate.category,
+        noticeCategoryLabel: candidate.noticeCategoryLabel,
         org: candidate.org,
         stage: candidate.stage,
+        postDate: candidate.postDate,
+        publishedDateSource: candidate.publishedDateSource,
         sourceId: candidate.sourceId,
         sourceName: candidate.sourceName,
         officialUrl: candidate.officialNotificationUrl,
@@ -1948,6 +2327,7 @@ async function finalizeAutoSyncRun(params: {
         confidence: candidate.confidence,
         reason: evalRes.reason,
         action: 'duplicate_skipped',
+        dryRunSimulated: dryRun,
       });
       continue;
     }
@@ -1965,8 +2345,11 @@ async function finalizeAutoSyncRun(params: {
           postId: evalRes.matchedPost.id,
           title: candidate.title,
           category: candidate.category,
+          noticeCategoryLabel: candidate.noticeCategoryLabel,
           org: candidate.org,
           stage: candidate.stage,
+          postDate: candidate.postDate,
+          publishedDateSource: candidate.publishedDateSource,
           sourceId: candidate.sourceId,
           sourceName: candidate.sourceName,
           officialUrl: candidate.officialNotificationUrl,
@@ -1974,6 +2357,7 @@ async function finalizeAutoSyncRun(params: {
           confidence: candidate.confidence,
           reason: `Amendment already recorded on existing post "${evalRes.matchedPost.id}"`,
           action: 'duplicate_skipped',
+          dryRunSimulated: dryRun,
         });
         continue;
       }
@@ -2021,8 +2405,11 @@ async function finalizeAutoSyncRun(params: {
           postId: merged.id,
           title: candidate.title,
           category: merged.category,
+          noticeCategoryLabel: candidate.noticeCategoryLabel,
           org: candidate.org,
           stage: candidate.stage,
+          postDate: candidate.postDate,
+          publishedDateSource: candidate.publishedDateSource,
           sourceId: candidate.sourceId,
           sourceName: candidate.sourceName,
           officialUrl: candidate.officialNotificationUrl,
@@ -2031,6 +2418,29 @@ async function finalizeAutoSyncRun(params: {
           reason: `Queued update for manual review (${changes.join('; ')})`,
           changes,
           action: 'draft',
+          dryRunSimulated: false,
+        });
+        continue;
+      } else if (!settings.autoPublishEnabled) {
+        // Dry Run with Auto-Publish OFF: report as simulated draft update proposal (not saved)
+        draftItems.push({
+          postId: merged.id,
+          title: candidate.title,
+          category: merged.category,
+          noticeCategoryLabel: candidate.noticeCategoryLabel,
+          org: candidate.org,
+          stage: candidate.stage,
+          postDate: candidate.postDate,
+          publishedDateSource: candidate.publishedDateSource,
+          sourceId: candidate.sourceId,
+          sourceName: candidate.sourceName,
+          officialUrl: candidate.officialNotificationUrl,
+          pdfSha256: candidate.pdfSha256,
+          confidence: candidate.confidence,
+          reason: `Simulated update proposal (Dry Run — not saved; ${changes.join('; ')})`,
+          changes,
+          action: 'draft',
+          dryRunSimulated: true,
         });
         continue;
       }
@@ -2039,16 +2449,20 @@ async function finalizeAutoSyncRun(params: {
         postId: merged.id,
         title: candidate.title,
         category: merged.category,
+        noticeCategoryLabel: candidate.noticeCategoryLabel,
         org: candidate.org,
         stage: candidate.stage,
+        postDate: candidate.postDate,
+        publishedDateSource: candidate.publishedDateSource,
         sourceId: candidate.sourceId,
         sourceName: candidate.sourceName,
         officialUrl: candidate.officialNotificationUrl,
         pdfSha256: candidate.pdfSha256,
         confidence: candidate.confidence,
-        reason: evalRes.reason,
+        reason: dryRun ? `Simulated update (Dry Run — not saved; ${evalRes.reason})` : evalRes.reason,
         changes,
         action: 'updated',
+        dryRunSimulated: dryRun,
       });
       continue;
     }
@@ -2085,8 +2499,11 @@ async function finalizeAutoSyncRun(params: {
           postId: commitRes.conflictPostId,
           title: candidate.title,
           category: candidate.category,
+          noticeCategoryLabel: candidate.noticeCategoryLabel,
           org: candidate.org,
           stage: candidate.stage,
+          postDate: candidate.postDate,
+          publishedDateSource: candidate.publishedDateSource,
           sourceId: candidate.sourceId,
           sourceName: candidate.sourceName,
           officialUrl: candidate.officialNotificationUrl,
@@ -2094,6 +2511,7 @@ async function finalizeAutoSyncRun(params: {
           confidence: candidate.confidence,
           reason: commitRes.conflictReason || 'Database uniqueness conflict',
           action: 'duplicate_skipped',
+          dryRunSimulated: false,
         });
         continue;
       }
@@ -2136,20 +2554,29 @@ async function finalizeAutoSyncRun(params: {
       postId: newPost.id,
       title: newPost.title,
       category: newPost.category,
+      noticeCategoryLabel: candidate.noticeCategoryLabel,
       org: candidate.org,
       stage: candidate.stage,
+      postDate: candidate.postDate,
+      publishedDateSource: candidate.publishedDateSource,
       sourceId: candidate.sourceId,
       sourceName: candidate.sourceName,
       officialUrl: candidate.officialNotificationUrl,
       pdfSha256: candidate.pdfSha256,
       confidence: candidate.confidence,
-      reason:
-        publicationStatus === 'draft'
+      reason: dryRun
+        ? publicationStatus === 'draft'
           ? candidate.uncertainReasons.length > 0
-            ? `Saved as draft (uncertain: ${candidate.uncertainReasons[0]})`
-            : 'Saved as draft (auto-publish toggle is off)'
-          : evalRes.reason,
+            ? `Simulated draft candidate (Dry Run — not saved; review flag: ${candidate.uncertainReasons[0]})`
+            : 'Simulated draft candidate (Dry Run — not saved to database; auto-publish is off)'
+          : `Simulated publish candidate (Dry Run — not saved; ${evalRes.reason})`
+        : publicationStatus === 'draft'
+        ? candidate.uncertainReasons.length > 0
+          ? `Saved as draft (uncertain: ${candidate.uncertainReasons[0]})`
+          : 'Saved as draft (auto-publish toggle is off)'
+        : evalRes.reason,
       action: publicationStatus === 'published' ? 'published' : 'draft',
+      dryRunSimulated: dryRun,
     };
 
     if (publicationStatus === 'published') publishedItems.push(logEntry);
@@ -2186,6 +2613,8 @@ async function finalizeAutoSyncRun(params: {
     publishedCount: publishedItems.length,
     updatedCount: updatedItems.length,
     draftsCount: draftItems.length,
+    simulatedDraftCandidatesCount: dryRun ? draftItems.length : 0,
+    actualDraftsSavedCount: dryRun ? 0 : draftItems.length,
     duplicatesSkippedCount: duplicateItems.length,
     publishedItems: publishedItems.slice(0, 50),
     updatedItems: updatedItems.slice(0, 50),

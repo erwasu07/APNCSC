@@ -3,32 +3,65 @@ import zlib from 'zlib';
 import type { NoticeStage, NoticeType, SarkariItem } from '../data/sarkariMeta';
 import type { OfficialPortalSource } from './portalSources';
 
+export type PublishedDateSourceKind =
+  | 'explicit_label'
+  | 'api_or_feed'
+  | 'table_column'
+  | 'url_date'
+  | 'unlabeled_header'
+  | 'http_last_modified'
+  | 'none';
+
+export type OfficialNoticeCategoryLabel =
+  | 'Recruitment'
+  | 'Examination Schedule'
+  | 'Examination Forms'
+  | 'Admit Cards'
+  | 'Results'
+  | 'Selection Lists'
+  | 'Answer Keys'
+  | 'Admissions'
+  | 'Scholarships'
+  | 'Corrigendum'
+  | 'Document Verification'
+  | 'Syllabus'
+  | 'Government Scheme';
+
 export interface RawDiscoveredNotice {
   sourceId: string;
   sourceName: string;
   org: string;
   defaultCategory: SarkariItem['category'];
   jkDomicile?: boolean;
+  rrbRegionTag?: string;
   title: string;
   noticeUrl: string;
   portalUrl: string;
   publishedDateHint?: string;
+  /** Distinguishes authoritative API/RSS/table date columns from loose surrounding HTML text */
+  publishedDateHintSource?: 'api_or_feed' | 'table_column' | 'surrounding_text';
   snippet?: string;
   isPdfUrl: boolean;
+  /** True when discovered via a central fallback board (e.g. SSC Central or NTA Central) */
+  discoveredViaCentralFallback?: boolean;
 }
 
 export interface ExtractedNoticeCandidate {
   sourceId: string;
   sourceName: string;
   org: string;
+  rrbRegionTag?: string;
   title: string;
   category: SarkariItem['category'];
   stage: NoticeStage;
   noticeType: NoticeType;
+  /** Explicit 10-way official classification label */
+  noticeCategoryLabel: OfficialNoticeCategoryLabel;
   isAmendmentOrExtension: boolean;
   advertisementNo?: string;
   examYear?: string;
   postDate?: string; // DD/MM/YYYY
+  publishedDateSource: PublishedDateSourceKind;
   publishedDateMs?: number; // UTC ms derived from IST date
   startDate?: string;
   lastDate?: string;
@@ -114,7 +147,7 @@ export function parseIndianDateString(input?: string): string | undefined {
     return formatDdMmYyyy(parseInt(dmy[1], 10), parseInt(dmy[2], 10), parseInt(dmy[3], 10));
   }
 
-  // 11 December 2026 / 11th Dec, 2026
+  // 11 December 2026 / 11th Dec, 2026 / 14-December-2026
   const dMonY = clean.match(
     /\b(0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?[\s,.-]+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s,.-]+(202[4-9]|2030)\b/i
   );
@@ -139,6 +172,122 @@ export function parseIndianDateString(input?: string): string | undefined {
   }
 
   return undefined;
+}
+
+/**
+ * Strips phrases introducing examination dates, application deadlines, or event schedules
+ * so they are NEVER misread as the official notice's publication date.
+ */
+function stripNonPublicationDatePhrases(text: string): string {
+  if (!text) return '';
+  return text.replace(
+    /\b(?:last\s+date(?:\s+(?:for|of)\s+[^.;:\n]{0,40})?|closing\s+date|opening\s+date|start(?:ing)?\s+date|commencing\s+(?:from|on)|commencement\s+(?:from|on|of\s+[^.;:\n]{0,30})|exam(?:ination)?\s+(?:date|scheduled\s+(?:on|for|from)|to\s+be\s+held\s+(?:on|from))|scheduled\s+(?:on|for|from|to\s+be\s+held)|to\s+be\s+held\s+(?:on|from)|held\s+(?:on|from)|w\.?\s*e\.?\s*f\.?|extended\s+(?:up\s*to|till|until)|submit(?:ted)?\s+(?:on\s+or\s+)?(?:before|by|up\s*to)|valid\s+(?:till|up\s*to|until)|fee\s+(?:payment\s+)?deadline|correction\s+window|interview\s+(?:on|from|date)|document\s+verification\s+(?:on|from|date))[\s:–-]{0,20}(?:\d{1,2}(?:st|nd|rd|th)?[\s./-]+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|\d{1,2})[\s,./-]+\d{4}|\d{4}[-\/.]\d{1,2}[-\/.]\d{1,2}|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[\s,.-]+\d{1,2}(?:st|nd|rd|th)?[\s,.-]+\d{4})/gi,
+    ' '
+  );
+}
+
+/**
+ * Extracts an explicit labeled publication date (e.g., "Dated: 10-12-2026", "Published on 11 Dec 2026",
+ * "Date of Issue: 12/12/2026", "Posted on: 14-December-2026") while strictly ignoring exam/deadline dates.
+ */
+export function extractExplicitLabeledPublicationDate(text: string): string | undefined {
+  if (!text) return undefined;
+  const pubLabelRegex =
+    /(?:^|[\s,;(\[])(?:dated|date\s+of\s+(?:issue|publication|notification|notice|posting|upload)|published\s+(?:on|date)|issued\s+on|posted\s+on|posting\s+date|notice\s+date|notification\s+date|uploaded\s+on)\s*[:\-–.]?\s*([^\n.;]{6,38})/gi;
+
+  let m: RegExpExecArray | null;
+  while ((m = pubLabelRegex.exec(text)) !== null) {
+    const candidate = parseIndianDateString(m[1]);
+    if (candidate) return candidate;
+  }
+  return undefined;
+}
+
+/**
+ * Strict publication-date extraction hierarchy (Requirement 7):
+ * 1. Explicit labeled publication date inside official notice title/body ("Dated: 10-12-2026", "Issued on ...")
+ * 2. Authoritative structured date from official JSON API, RSS <pubDate>, or portal table "Posting Date" column
+ * 3. Date stamp embedded in the official notice PDF/page URL filename (e.g. Notice_10122026.pdf)
+ * 4. Unlabeled date in title/header ONLY after stripping exam dates & closing deadlines
+ * 5. HTTP Last-Modified header ONLY as a last resort when no earlier publication date exists anywhere
+ *
+ * Guarantees that a notice published on 10 Dec 2026 (even if its exam date is 18 Dec 2026 or its
+ * server HTTP Last-Modified is 12 Dec 2026) is ALWAYS resolved to its true 10/12/2026 publication date!
+ */
+export function extractStrictPublicationDate(params: {
+  title: string;
+  bodyText: string;
+  noticeUrl: string;
+  publishedDateHint?: string;
+  publishedDateHintSource?: RawDiscoveredNotice['publishedDateHintSource'];
+  httpLastModified?: string;
+  now?: Date;
+}): { postDate?: string; source: PublishedDateSourceKind } {
+  const { title, bodyText, noticeUrl, publishedDateHint, publishedDateHintSource, httpLastModified } = params;
+  const maxAllowedPubMs = (params.now ? params.now.getTime() : Date.now()) + 48 * 3600 * 1000;
+  const isPlausiblePubDate = (ddMmYyyy?: string): ddMmYyyy is string => {
+    if (!ddMmYyyy) return false;
+    const ms = ddMmYyyyToIstMidnightMs(ddMmYyyy);
+    return ms !== undefined && ms <= maxAllowedPubMs;
+  };
+  const headerSlice = `${title}\n${bodyText.slice(0, 2200)}`;
+
+  // 1. Explicit labeled publication date ("Dated:", "Date of Issue:", "Published on:", etc.)
+  const explicitLabelDate = extractExplicitLabeledPublicationDate(headerSlice);
+  if (isPlausiblePubDate(explicitLabelDate)) {
+    return { postDate: explicitLabelDate, source: 'explicit_label' };
+  }
+
+  // 2. Authoritative API / RSS / Table date column
+  if (
+    publishedDateHint &&
+    (publishedDateHintSource === 'api_or_feed' || publishedDateHintSource === 'table_column')
+  ) {
+    const structuredDate = parseIndianDateString(publishedDateHint);
+    if (isPlausiblePubDate(structuredDate)) {
+      return {
+        postDate: structuredDate,
+        source: publishedDateHintSource === 'api_or_feed' ? 'api_or_feed' : 'table_column',
+      };
+    }
+  }
+
+  // 3. Date embedded in official notice filename / URL path (e.g. Notice_10122026.pdf or /2026/12/10/)
+  const urlDate = parseIndianDateString(noticeUrl);
+  if (isPlausiblePubDate(urlDate)) {
+    return { postDate: urlDate, source: 'url_date' };
+  }
+
+  // 4. Clean title / surrounding listing hint / top of body AFTER stripping exam & deadline dates
+  const sanitizedTitle = stripNonPublicationDatePhrases(title);
+  const titleDate = parseIndianDateString(sanitizedTitle);
+  if (isPlausiblePubDate(titleDate)) {
+    return { postDate: titleDate, source: 'unlabeled_header' };
+  }
+
+  if (publishedDateHint) {
+    const sanitizedHint = stripNonPublicationDatePhrases(publishedDateHint);
+    const hintDate = parseIndianDateString(sanitizedHint);
+    if (isPlausiblePubDate(hintDate)) {
+      return { postDate: hintDate, source: 'unlabeled_header' };
+    }
+  }
+
+  const sanitizedBodyTop = stripNonPublicationDatePhrases(bodyText.slice(0, 500));
+  const bodyTopDate = parseIndianDateString(sanitizedBodyTop);
+  if (isPlausiblePubDate(bodyTopDate)) {
+    return { postDate: bodyTopDate, source: 'unlabeled_header' };
+  }
+
+  // 5. HTTP Last-Modified fallback ONLY when no printed/table/URL publication date was found
+  if (httpLastModified && !Number.isNaN(Date.parse(httpLastModified))) {
+    const modDate = getTodayIstDdMmYyyy(new Date(httpLastModified));
+    if (isPlausiblePubDate(modDate)) {
+      return { postDate: modDate, source: 'http_last_modified' };
+    }
+  }
+
+  return { postDate: undefined, source: 'none' };
 }
 
 /**
@@ -303,7 +452,6 @@ const NAMED_HTML_ENTITIES: Record<string, string> = {
 export function decodeHtmlEntities(input: string): string {
   if (!input) return '';
   let text = input;
-  // Two passes safely handle double-encoded entities (e.g. &amp;#8659; -> &#8659; -> ⇓)
   for (let pass = 0; pass < 2; pass++) {
     const prev = text;
     text = text
@@ -348,13 +496,10 @@ export function decodeHtmlEntities(input: string): string {
 export function sanitizeExtractedNoticeTitle(raw: string): string {
   if (!raw) return '';
   return decodeHtmlEntities(raw)
-    // Remove decorative arrows, double arrows (⇓ &#8659;), triangles, stars, bullets, zero-width chars
     .replace(/[\u200B-\u200F\uFEFF\u00AD]/g, '')
     .replace(/[\u2190-\u21FF\u25A0-\u25FF\u2600-\u26FF\u2700-\u27BF\u00AB\u00BB\u2022\u2023\u2043\u25CF\u25CB\u25AA\u25AB]/g, ' ')
-    // Remove leading/trailing badge noise like "NEW", "*NEW*", "[New]"
-    .replace(/^(?:\s*[\[(★*]*\s*(?:new!?|latest|hot|imp\.?|important\s*notice)\s*[\])★*]*\s*[:\-–—|]*\s*)+/i, '')
-    .replace(/(?:\s*[\[(★*]*\s*new!?\s*[\])★*]*\s*)+$/i, '')
-    // Normalize dashes/quotes and collapse whitespace
+    .replace(/^(?:\s*[\[(★*]*\s*(?:new!|new\b|latest\b|hot\b|imp\.(?=\s|$)|imp\b|important\s*notice\b)\s*[\])★*]*\s*[:\-–—|]*\s+)+/i, '')
+    .replace(/(?:\s+[\[(★*]*\s*new!?\s*[\])★*]*\s*)+$/i, '')
     .replace(/\s+/g, ' ')
     .replace(/^[\s:;,\-–—|•·.]+|[\s:;,\-–—|•·]+$/g, '')
     .trim();
@@ -402,8 +547,18 @@ export function extractExamYear(title: string, bodyText: string, fallbackDate?: 
 }
 
 /**
- * Detects whether a notice is a corrigendum / addendum / deadline extension
- * vs a genuinely new examination stage.
+ * Deterministic 10-way official notice classifier (Requirement 8):
+ * Correctly distinguishes:
+ * 1. Corrigendum / Amendment / Date Extension
+ * 2. Answer Keys
+ * 3. Admit Cards
+ * 4. Examination Schedule / Date Sheet (NEVER classified as Examination Forms!)
+ * 5. Examination Forms
+ * 6. Selection Lists / Merit Lists (Results tab, explicitly labeled Selection Lists)
+ * 7. Results
+ * 8. Scholarships
+ * 9. Admissions
+ * 10. Recruitment
  */
 export function classifyNoticeStageAndType(
   title: string,
@@ -413,88 +568,183 @@ export function classifyNoticeStageAndType(
   stage: NoticeStage;
   noticeType: NoticeType;
   category: SarkariItem['category'];
+  noticeCategoryLabel: OfficialNoticeCategoryLabel;
   isAmendmentOrExtension: boolean;
 } {
   const combined = `${title} ${bodyExcerpt.slice(0, 600)}`.toLowerCase();
   const titleLower = title.toLowerCase();
 
+  const isExplicitCorrigendumTitle =
+    /\b(corrigendum|addendum|errata|modification\s+notice|amendment\s+notice)\b/i.test(titleLower);
+
   const isAmendmentOrExtension =
-    /\b(corrigendum|addendum|errata|extension\s+of\s+(?:last\s+)?date|date\s+extended|extended\s+(?:up\s*to|till|until)|revised\s+last\s+date|modification\s+notice|amendment\s+notice|postponed|rescheduled|re-scheduled)\b/i.test(
+    isExplicitCorrigendumTitle ||
+    /\b(extension\s+of\s+(?:last\s+)?date|date\s+extended|extended\s+(?:up\s*to|till|until)|revised\s+last\s+date|postponed|rescheduled|re-scheduled)\b/i.test(
       titleLower
     ) ||
     /\b(corrigendum|addendum|last\s+date\s+(?:is\s+)?(?:hereby\s+)?extended)\b/i.test(combined);
 
-  // Strict Category Mapping (Requirement 4):
   // 1. Answer Keys -> Answer Keys only
   if (/\b(answer\s*keys?|provisional\s*keys?|final\s*keys?|objection\s*(?:window|tracker|link)|response\s*sheets?)\b/i.test(titleLower)) {
-    return { stage: 'answer_key', noticeType: 'answer_key', category: 'answer_keys', isAmendmentOrExtension };
-  }
-  // 2. Admit Cards -> Admit Cards tab only
-  if (/\b(admit\s*cards?|hall\s*tickets?|call\s*letters?|e-admit|city\s*intimation)\b/i.test(titleLower)) {
-    return { stage: 'admit_card', noticeType: 'admit_card', category: 'admit_cards', isAmendmentOrExtension };
-  }
-  // 3. Results, Merit Lists and Selection Lists -> Results tab only
-  if (/\b(results?|selection\s*lists?|merit\s*lists?|shortlist(?:ed)?|final\s*lists?|provisional\s*selection|cut[\s-]?off|score\s*cards?|waiting\s*lists?|select\s*lists?)\b/i.test(titleLower)) {
-    return { stage: 'result', noticeType: 'result', category: 'results', isAmendmentOrExtension };
-  }
-  // 4. Scholarships -> Scholarships
-  if (/\b(scholarships?|fellowships?|stipends?|nsp|post[\s-]?matric|pre[\s-]?matric|pragati\s*scholarship|saksham\s*scholarship|merit[\s-]?cum[\s-]?means)\b/i.test(titleLower)) {
-    return { stage: 'admission', noticeType: 'admission', category: 'scholarships', isAmendmentOrExtension };
-  }
-  // 5. Admissions -> Admissions
-  if (/\b(admissions?|entrance\s*tests?|counselling|seat\s*allotment|pg\s*admission|ug\s*admission|phd\s*admission|b\.?ed\s*admission|information\s*bulletin)\b/i.test(titleLower)) {
-    return { stage: 'admission', noticeType: 'admission', category: 'admissions', isAmendmentOrExtension };
-  }
-  // 6. Document Verification -> Admit Cards / Exam Schedule workflow (never Recruitment Jobs)
-  if (/\b(document\s*verification|dv\s*schedule|dv\s*notice|scrutiny\s*of\s*documents)\b/i.test(titleLower)) {
-    return { stage: 'document_verification', noticeType: 'document_verification', category: source.defaultCategory, isAmendmentOrExtension };
-  }
-  // 7. Syllabus -> Syllabus
-  if (/\b(syllabus|exam\s*pattern|scheme\s*of\s*examination|curriculum)\b/i.test(titleLower)) {
-    return { stage: 'examination', noticeType: 'date_sheet', category: 'syllabus', isAmendmentOrExtension };
-  }
-  // 8. Date Sheets & Exam Schedules
-  if (/\b(date\s*sheets?|datesheets?|exam(?:ination)?\s*schedules?|time\s*tables?|timetables?|exam\s*calendar)\b/i.test(titleLower)) {
     return {
-      stage: 'date_sheet',
-      noticeType: 'date_sheet',
-      category:
-        source.defaultCategory === 'cluster_univ' || source.defaultCategory === 'ignou' || source.defaultCategory === 'nta'
-          ? source.defaultCategory
-          : 'exam_forms',
+      stage: 'answer_key',
+      noticeType: 'answer_key',
+      category: 'answer_keys',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Answer Keys',
       isAmendmentOrExtension,
     };
   }
-  // 9. Exam Forms
-  if (/\b(exam(?:ination)?\s*forms?|re-?evaluation|rechecking|backlog\s*forms?|supplementary\s*forms?|r\/r\s*portal|re-?registration)\b/i.test(titleLower)) {
+
+  // 2. Admit Cards -> Admit Cards tab only
+  if (/\b(admit\s*cards?|hall\s*tickets?|call\s*letters?|e-?admit|city\s*intimation)\b/i.test(titleLower)) {
+    return {
+      stage: 'admit_card',
+      noticeType: 'admit_card',
+      category: 'admit_cards',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Admit Cards',
+      isAmendmentOrExtension,
+    };
+  }
+
+  // 3. Selection Lists / Merit Lists -> Results tab (explicitly labeled Selection Lists)
+  if (/\b(selection\s*lists?|select\s*lists?|merit\s*lists?|provisional\s*selection|final\s*selection|waiting\s*lists?|shortlist(?:ed)?\s+(?:candidates|list)|provisional\s*panel|final\s*panel)\b/i.test(titleLower)) {
+    return {
+      stage: 'result',
+      noticeType: 'result',
+      category: 'results',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Selection Lists',
+      isAmendmentOrExtension,
+    };
+  }
+
+  // 4. Results -> Results tab only
+  if (/\b(results?|score\s*cards?|cut[\s-]?off|marks\s*statement|grade\s*cards?|re-?evaluation\s+result|final\s*lists?)\b/i.test(titleLower)) {
+    return {
+      stage: 'result',
+      noticeType: 'result',
+      category: 'results',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Results',
+      isAmendmentOrExtension,
+    };
+  }
+
+  // 5. Scholarships -> Scholarships
+  if (/\b(scholarships?|fellowships?|stipends?|nsp\b|post[\s-]?matric|pre[\s-]?matric|pragati\s*scholarship|saksham\s*scholarship|merit[\s-]?cum[\s-]?means)\b/i.test(titleLower)) {
+    return {
+      stage: 'admission',
+      noticeType: 'admission',
+      category: 'scholarships',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Scholarships',
+      isAmendmentOrExtension,
+    };
+  }
+
+  // 6. Examination Schedule / Date Sheet -> Admit Cards & Schedules tab (NEVER Examination Forms!)
+  if (
+    /\b(date\s*sheets?|datesheets?|exam(?:ination)?\s*schedules?|schedule\s+of\s+(?:cbt|written|skill|type|physical|practical|computer\s+based)?\s*exam(?:ination)?s?|time\s*tables?|timetables?|exam(?:ination)?\s*calendar|cbt\s*schedule|conduct\s+of\s+(?:written|cbt|omr)\s+exam)\b/i.test(
+      titleLower
+    )
+  ) {
+    return {
+      stage: 'date_sheet',
+      noticeType: 'date_sheet',
+      // Approved Phase 2 decision: NEVER route Examination Schedules to 'exam_forms'
+      category: 'admit_cards',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Examination Schedule',
+      isAmendmentOrExtension,
+    };
+  }
+
+  // 7. Examination Forms -> Exam Forms tab (strictly form fill-up / registration / re-evaluation forms)
+  if (
+    /\b(exam(?:ination)?\s*forms?|submission\s+of\s+(?:online\s+)?exam(?:ination)?\s*forms?|re-?evaluation\s*forms?|rechecking|backlog\s*forms?|supplementary\s*forms?|r\/r\s*portal|re-?registration)\b/i.test(
+      titleLower
+    )
+  ) {
     return {
       stage: 'exam_form',
       noticeType: 'exam_form',
       category: source.defaultCategory === 'cluster_univ' || source.defaultCategory === 'ignou' ? source.defaultCategory : 'exam_forms',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Examination Forms',
       isAmendmentOrExtension,
     };
   }
-  // 10. Government Schemes (non-scholarship citizen schemes)
-  if (/\b(schemes?|ration\s*card|pension|yojana|cbdc)\b/i.test(titleLower)) {
-    return { stage: 'scheme', noticeType: 'scheme', category: 'govt_schemes', isAmendmentOrExtension };
-  }
-  if (isAmendmentOrExtension && /\b(correction\s*window|edit\s*window)\b/i.test(titleLower)) {
-    return { stage: 'correction', noticeType: 'correction', category: source.defaultCategory, isAmendmentOrExtension: true };
-  }
 
-  // 11. Preserve education/scholarship category when portal is an education/scholarship authority and notice is not recruitment
-  const eduCategories: SarkariItem['category'][] = ['admissions', 'exam_forms', 'cluster_univ', 'ignou', 'nta', 'scholarships'];
-  const explicitRecruitment = /\b(recruitment|vacanc(?:y|ies)|employment\s*notice|post\s+of|walk-?in\s*interview|advt\.?\s*no|hiring|apprentice)\b/i.test(titleLower);
-  if (eduCategories.includes(source.defaultCategory) && !explicitRecruitment) {
+  // 8. Admissions -> Admissions
+  if (/\b(admissions?|entrance\s*tests?|counselling|seat\s*allotment|pg\s*admission|ug\s*admission|phd\s*admission|b\.?ed\s*admission|information\s*bulletin)\b/i.test(titleLower)) {
     return {
-      stage: source.defaultCategory === 'exam_forms' ? 'exam_form' : 'admission',
-      noticeType: source.defaultCategory === 'exam_forms' ? 'exam_form' : 'admission',
-      category: source.defaultCategory,
+      stage: 'admission',
+      noticeType: 'admission',
+      category: 'admissions',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Admissions',
       isAmendmentOrExtension,
     };
   }
 
-  // 12. Recruitment -> Jobs (org-specific job category or general 'jobs')
+  // 9. Document Verification -> Admit Cards / Exam Schedule workflow (never Exam Forms)
+  if (/\b(document\s*verification|dv\s*schedule|dv\s*notice|scrutiny\s*of\s*documents)\b/i.test(titleLower)) {
+    return {
+      stage: 'document_verification',
+      noticeType: 'document_verification',
+      category: source.defaultCategory === 'exam_forms' ? 'admit_cards' : source.defaultCategory,
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Document Verification',
+      isAmendmentOrExtension,
+    };
+  }
+
+  // 10. Syllabus -> Syllabus
+  if (/\b(syllabus|exam\s*pattern|scheme\s*of\s*examination|curriculum)\b/i.test(titleLower)) {
+    return {
+      stage: 'examination',
+      noticeType: 'date_sheet',
+      category: 'syllabus',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Syllabus',
+      isAmendmentOrExtension,
+    };
+  }
+
+  // 11. Government Schemes (non-scholarship citizen schemes)
+  if (/\b(schemes?|ration\s*card|pension|yojana|cbdc)\b/i.test(titleLower)) {
+    return {
+      stage: 'scheme',
+      noticeType: 'scheme',
+      category: 'govt_schemes',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Government Scheme',
+      isAmendmentOrExtension,
+    };
+  }
+
+  // 12. Standalone Corrigendum / Correction Window
+  if (isExplicitCorrigendumTitle || (isAmendmentOrExtension && /\b(correction\s*window|edit\s*window)\b/i.test(titleLower))) {
+    return {
+      stage: 'correction',
+      noticeType: 'correction',
+      category: source.defaultCategory,
+      noticeCategoryLabel: 'Corrigendum',
+      isAmendmentOrExtension: true,
+    };
+  }
+
+  // 13. Preserve education/scholarship category when portal is an education/scholarship authority and notice is not recruitment
+  const eduCategories: SarkariItem['category'][] = ['admissions', 'exam_forms', 'cluster_univ', 'ignou', 'nta', 'scholarships'];
+  const explicitRecruitment = /\b(recruitment|vacanc(?:y|ies)|employment\s*notice|post\s+of|walk-?in\s*interview|advt\.?\s*no|hiring|apprentice|cen\s*\d)\b/i.test(titleLower);
+  if (eduCategories.includes(source.defaultCategory) && !explicitRecruitment) {
+    const isExamFormDefault = source.defaultCategory === 'exam_forms';
+    return {
+      stage: isExamFormDefault ? 'exam_form' : 'admission',
+      noticeType: isExamFormDefault ? 'exam_form' : 'admission',
+      category: source.defaultCategory,
+      noticeCategoryLabel:
+        source.defaultCategory === 'scholarships'
+          ? 'Scholarships'
+          : isExamFormDefault
+          ? 'Examination Forms'
+          : 'Admissions',
+      isAmendmentOrExtension,
+    };
+  }
+
+  // 14. Recruitment -> Jobs (org-specific job category or general 'jobs')
   const jobCategories: SarkariItem['category'][] = ['jkssb', 'ssc_jobs', 'rrb_jobs', 'army_jobs', 'banking_jobs', 'jobs'];
   const recruitmentCategory: SarkariItem['category'] = jobCategories.includes(source.defaultCategory)
     ? source.defaultCategory
@@ -504,6 +754,7 @@ export function classifyNoticeStageAndType(
     stage: 'recruitment',
     noticeType: 'recruitment',
     category: recruitmentCategory,
+    noticeCategoryLabel: isAmendmentOrExtension ? 'Corrigendum' : 'Recruitment',
     isAmendmentOrExtension,
   };
 }
@@ -541,7 +792,7 @@ function extractStructuredFieldsFromText(
   );
   const eventDate = extractLabeledDate(
     combined,
-    /(?:date\s+of\s+(?:examination|exam|cbt|interview|dv|document\s+verification)|exam(?:ination)?\s+(?:scheduled\s+on|date))[\s:–-]{0,30}([^\n.;]{6,45})/i
+    /(?:date\s+of\s+(?:examination|exam|cbt|interview|dv|document\s+verification)|exam(?:ination)?\s+(?:scheduled\s+on|date)|commencing\s+(?:from|on))[\s:–-]{0,30}([^\n.;]{6,45})/i
   );
   const feeDeadline = extractLabeledDate(
     combined,
@@ -594,7 +845,6 @@ function extractStructuredFieldsFromText(
     };
   }
 
-  // Only include procedural guidance grounded in the actual portal URL
   const howToApply: string[] | undefined =
     bodyText.length >= 120
       ? [
@@ -620,8 +870,7 @@ function extractStructuredFieldsFromText(
 
 /**
  * Builds a structured candidate from a discovered notice + fetched HTML/PDF text.
- * Strictly enforces Rule 8: never fabricates dates, vacancies, fees, or links —
- * uncertain items are explicitly tagged so they save as unpublished drafts.
+ * Strictly enforces publication date priority over exam/deadline/file dates and never fabricates data.
  */
 export function buildExtractedNoticeCandidate(params: {
   raw: RawDiscoveredNotice;
@@ -642,16 +891,18 @@ export function buildExtractedNoticeCandidate(params: {
 
   const advertisementNo = extractAdvertisementNumber(combinedForMeta);
 
-  // Strictly extract genuine publication date from notice text, URL filename, or HTTP Last-Modified header
-  const postDate =
-    parseIndianDateString(raw.publishedDateHint) ||
-    parseIndianDateString(cleanTitle) ||
-    parseIndianDateString(raw.noticeUrl) ||
-    parseIndianDateString(cleanBody.slice(0, 600)) ||
-    (httpLastModified && !Number.isNaN(Date.parse(httpLastModified))
-      ? getTodayIstDdMmYyyy(new Date(httpLastModified))
-      : undefined);
+  // Strict publication date extraction (never confuses exam date / deadline / Last-Modified with Dated: 10-12-2026)
+  const pubDateInfo = extractStrictPublicationDate({
+    title: cleanTitle,
+    bodyText: cleanBody,
+    noticeUrl: raw.noticeUrl,
+    publishedDateHint: raw.publishedDateHint,
+    publishedDateHintSource: raw.publishedDateHintSource,
+    httpLastModified,
+    now: params.now,
+  });
 
+  const postDate = pubDateInfo.postDate;
   const publishedDateMs = ddMmYyyyToIstMidnightMs(postDate);
   const examYear = extractExamYear(cleanTitle, cleanBody, postDate);
   const fields = extractStructuredFieldsFromText(cleanTitle, cleanBody);
@@ -662,15 +913,28 @@ export function buildExtractedNoticeCandidate(params: {
   if (cleanTitle.length >= 18) confidence += 10;
   else uncertainReasons.push('Notice title is very short or generic');
 
-  if (postDate) confidence += 12;
-  else uncertainReasons.push('No verified publication date found in official notice or headers');
+  if (postDate) {
+    confidence += pubDateInfo.source === 'http_last_modified' ? 6 : 12;
+    if (pubDateInfo.source === 'http_last_modified') {
+      uncertainReasons.push('Publication date inferred only from HTTP Last-Modified header (verify printed notice date)');
+    }
+  } else {
+    uncertainReasons.push('No verified publication date found in official notice or headers');
+  }
 
   if (raw.isPdfUrl && pdfSha256) confidence += 10;
   if (cleanBody.length >= 250) confidence += 10;
   else uncertainReasons.push('Official page/PDF returned limited extractable text (manual check recommended)');
 
   if (advertisementNo) confidence += 6;
-  if (fields.lastDate || fields.eventDate || classification.stage === 'result' || classification.stage === 'answer_key' || classification.stage === 'admit_card') {
+  if (
+    fields.lastDate ||
+    fields.eventDate ||
+    classification.stage === 'result' ||
+    classification.stage === 'answer_key' ||
+    classification.stage === 'admit_card' ||
+    classification.stage === 'date_sheet'
+  ) {
     confidence += 6;
   } else if (classification.stage === 'recruitment' || classification.stage === 'admission' || classification.stage === 'exam_form') {
     uncertainReasons.push('Closing/deadline date was not clearly extracted from the official document');
@@ -683,9 +947,8 @@ export function buildExtractedNoticeCandidate(params: {
 
   confidence = Math.max(15, Math.min(98, confidence));
 
-  // Build concise factual summary strictly from extracted details (zero fabricated claims)
   const factParts: string[] = [];
-  factParts.push(`${raw.org} has released an official notice: "${cleanTitle}".`);
+  factParts.push(`${raw.org} has released an official ${classification.noticeCategoryLabel.toLowerCase()} notice: "${cleanTitle}".`);
   if (advertisementNo) factParts.push(`Reference / Advt. No.: ${advertisementNo}.`);
   if (fields.totalPosts) factParts.push(`Vacancies mentioned: ${fields.totalPosts}.`);
   if (fields.lastDate) factParts.push(`Closing / Important Date: ${fields.lastDate}.`);
@@ -700,14 +963,17 @@ export function buildExtractedNoticeCandidate(params: {
     sourceId: raw.sourceId,
     sourceName: raw.sourceName,
     org: raw.org,
+    rrbRegionTag: raw.rrbRegionTag,
     title: cleanTitle,
     category: classification.category,
     stage: classification.stage,
     noticeType: classification.noticeType,
+    noticeCategoryLabel: classification.noticeCategoryLabel,
     isAmendmentOrExtension: classification.isAmendmentOrExtension,
     advertisementNo,
     examYear,
     postDate,
+    publishedDateSource: pubDateInfo.source,
     publishedDateMs,
     startDate: fields.startDate,
     lastDate: fields.lastDate,
