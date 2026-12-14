@@ -2,10 +2,149 @@ import fs from 'fs';
 import path from 'path';
 import { ContactRequest, Appointment, Announcement, GalleryItem, WebsiteSettings, AnalyticsStats } from './types';
 
-const DATA_DIR = (process.env.CSC_DATA_DIR || '').trim()
-  ? path.resolve(process.env.CSC_DATA_DIR!.trim())
-  : path.join(process.cwd(), 'data');
-const DB_PATH = path.join(DATA_DIR, 'db.json');
+export interface StorageDiagnosticsReport {
+  storageHealth: 'persistent' | 'ephemeral_warning';
+  isEphemeralPath: boolean;
+  explicitEnvConfigured: boolean;
+  displayDataDir: string;
+  displayDbPath: string;
+  migrationStatus:
+    | 'not_needed'
+    | 'existing_preserved'
+    | 'migrated_safely'
+    | 'rollback_restored'
+    | 'fresh_initialized'
+    | 'ephemeral_fallback';
+  migratedFromDisplay?: string;
+  backupCount: number;
+  rollbackBackupAvailable: boolean;
+  lastCheckedAt: string;
+  warning?: string;
+}
+
+export function maskServerPathForDisplay(fullPath: string): string {
+  const normalized = String(fullPath || '').replace(/\\/g, '/');
+  return normalized
+    .replace(/^\/home\/[^/]+\//i, '~/')
+    .replace(/^\/Users\/[^/]+\//i, '~/')
+    .replace(/^[A-Za-z]:\/Users\/[^/]+\//i, '~/');
+}
+
+export function detectEphemeralHostingerPath(dirPath: string): {
+  isEphemeral: boolean;
+  persistentAnchorDir?: string;
+  matchedPattern?: string;
+} {
+  const normalized = path.resolve(dirPath);
+  const sep = path.sep === '\\' ? '\\\\' : '/';
+  const patterns: Array<{ regex: RegExp; name: string }> = [
+    { regex: new RegExp(`^(.*?)${sep}hbuilds${sep}versions${sep}[^${sep}]+(?:${sep}.*)?$`, 'i'), name: 'hbuilds/versions' },
+    { regex: new RegExp(`^(.*?)${sep}hbuilds${sep}releases${sep}[^${sep}]+(?:${sep}.*)?$`, 'i'), name: 'hbuilds/releases' },
+    { regex: new RegExp(`^(.*?)${sep}\\.builds${sep}source(?:${sep}.*)?$`, 'i'), name: '.builds/source' },
+    { regex: new RegExp(`^(.*?)${sep}\\.builds${sep}[^${sep}]+(?:${sep}.*)?$`, 'i'), name: '.builds' },
+    { regex: new RegExp(`^(.*?)${sep}releases${sep}[^${sep}]+(?:${sep}.*)?$`, 'i'), name: 'releases' },
+  ];
+
+  for (const p of patterns) {
+    const m = normalized.match(p.regex);
+    if (m && m[1]) {
+      return {
+        isEphemeral: true,
+        persistentAnchorDir: path.resolve(m[1]),
+        matchedPattern: p.name,
+      };
+    }
+  }
+  return { isEphemeral: false };
+}
+
+function isDirectoryWritable(dirPath: string): boolean {
+  try {
+    fs.mkdirSync(dirPath, { recursive: true });
+    const probe = path.join(dirPath, `.csc-write-probe-${process.pid}.tmp`);
+    fs.writeFileSync(probe, 'ok', 'utf-8');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface ResolvedStorageSelection {
+  dataDir: string;
+  dbPath: string;
+  explicitEnvConfigured: boolean;
+  isEphemeralPath: boolean;
+  ephemeralAnchorDir?: string;
+  cwdDataDir: string;
+  warning?: string;
+}
+
+function resolveInitialStorageSelection(): ResolvedStorageSelection {
+  const cwd = process.cwd();
+  const cwdDataDir = path.join(cwd, 'data');
+  const envDir = (process.env.CSC_DATA_DIR || '').trim();
+
+  if (envDir) {
+    const resolved = path.resolve(envDir);
+    const eph = detectEphemeralHostingerPath(resolved);
+    return {
+      dataDir: resolved,
+      dbPath: path.join(resolved, 'db.json'),
+      explicitEnvConfigured: true,
+      isEphemeralPath: eph.isEphemeral,
+      ephemeralAnchorDir: eph.persistentAnchorDir,
+      cwdDataDir,
+      warning: eph.isEphemeral
+        ? 'CSC_DATA_DIR points inside a versioned deployment folder. Update CSC_DATA_DIR to a permanent folder outside hbuilds/versions.'
+        : undefined,
+    };
+  }
+
+  const cwdEph = detectEphemeralHostingerPath(cwd);
+  if (cwdEph.isEphemeral && cwdEph.persistentAnchorDir) {
+    const autoPersistentDir = path.join(cwdEph.persistentAnchorDir, 'persistent-data');
+    if (isDirectoryWritable(autoPersistentDir)) {
+      return {
+        dataDir: autoPersistentDir,
+        dbPath: path.join(autoPersistentDir, 'db.json'),
+        explicitEnvConfigured: false,
+        isEphemeralPath: false,
+        ephemeralAnchorDir: cwdEph.persistentAnchorDir,
+        cwdDataDir,
+      };
+    }
+    return {
+      dataDir: cwdDataDir,
+      dbPath: path.join(cwdDataDir, 'db.json'),
+      explicitEnvConfigured: false,
+      isEphemeralPath: true,
+      ephemeralAnchorDir: cwdEph.persistentAnchorDir,
+      cwdDataDir,
+      warning:
+        'Application is running inside an ephemeral deployment directory and parent persistent-data folder was not writable. Set CSC_DATA_DIR in Hostinger environment variables to a permanent directory outside hbuilds/versions.',
+    };
+  }
+
+  return {
+    dataDir: cwdDataDir,
+    dbPath: path.join(cwdDataDir, 'db.json'),
+    explicitEnvConfigured: false,
+    isEphemeralPath: false,
+    cwdDataDir,
+  };
+}
+
+const STORAGE_SELECTION = resolveInitialStorageSelection();
+const DATA_DIR = STORAGE_SELECTION.dataDir;
+const DB_PATH = STORAGE_SELECTION.dbPath;
+
+let storageMigrationStatus: StorageDiagnosticsReport['migrationStatus'] = STORAGE_SELECTION.isEphemeralPath
+  ? 'ephemeral_fallback'
+  : 'not_needed';
+let storageMigratedFromDisplay: string | undefined;
+let storageRollbackBackupAvailable = false;
+let storageMigrationWarning: string | undefined = STORAGE_SELECTION.warning;
 
 export function getResolvedDataDir(): string {
   return DATA_DIR;
@@ -13,6 +152,29 @@ export function getResolvedDataDir(): string {
 
 export function getResolvedDbPath(): string {
   return DB_PATH;
+}
+
+export function getStorageDiagnostics(): StorageDiagnosticsReport {
+  let backupCount = 0;
+  try {
+    const backupDir = path.join(DATA_DIR, 'auto-backups');
+    if (fs.existsSync(backupDir)) {
+      backupCount = fs.readdirSync(backupDir).filter((f) => f.endsWith('.json')).length;
+    }
+  } catch {}
+  return {
+    storageHealth: STORAGE_SELECTION.isEphemeralPath ? 'ephemeral_warning' : 'persistent',
+    isEphemeralPath: STORAGE_SELECTION.isEphemeralPath,
+    explicitEnvConfigured: STORAGE_SELECTION.explicitEnvConfigured,
+    displayDataDir: maskServerPathForDisplay(DATA_DIR),
+    displayDbPath: maskServerPathForDisplay(DB_PATH),
+    migrationStatus: storageMigrationStatus,
+    migratedFromDisplay: storageMigratedFromDisplay,
+    backupCount,
+    rollbackBackupAvailable: storageRollbackBackupAvailable || backupCount > 0,
+    lastCheckedAt: new Date().toISOString(),
+    warning: storageMigrationWarning,
+  };
 }
 
 interface DatabaseSchema {
@@ -50,6 +212,7 @@ interface DatabaseSchema {
   autoSyncState?: AutoSyncState;
   autoSyncUniqueIndex?: AutoSyncUniqueIndex;
   autoSyncRuns?: AutoSyncRunRecord[];
+  autoSyncJobs?: AutoSyncJobRecord[];
   autoSyncSourceHealth?: Record<string, AutoSyncSourceHealth>;
   autoSyncNotifications?: AutoSyncNotificationRecord[];
 }
@@ -158,6 +321,7 @@ const DEFAULT_DB: DatabaseSchema = {
     compositeKeys: {},
   },
   autoSyncRuns: [],
+  autoSyncJobs: [],
   autoSyncSourceHealth: {},
   autoSyncNotifications: [],
 };
@@ -233,6 +397,7 @@ function normalizeLoadedDb(parsed: any): DatabaseSchema {
     if (!parsed.autoSyncUniqueIndex.compositeKeys) parsed.autoSyncUniqueIndex.compositeKeys = {};
   }
   if (!Array.isArray(parsed.autoSyncRuns)) parsed.autoSyncRuns = [];
+  if (!Array.isArray(parsed.autoSyncJobs)) parsed.autoSyncJobs = [];
   if (!parsed.autoSyncSourceHealth || typeof parsed.autoSyncSourceHealth !== 'object') parsed.autoSyncSourceHealth = {};
   if (!Array.isArray(parsed.autoSyncNotifications)) parsed.autoSyncNotifications = [];
 
@@ -262,7 +427,196 @@ function normalizeLoadedDb(parsed: any): DatabaseSchema {
   return parsed as DatabaseSchema;
 }
 
-// Ensure the directory and file exist safely
+interface ValidatedDbCandidate {
+  filePath: string;
+  customPostsCount: number;
+  runsCount: number;
+  appointmentsCount: number;
+  score: number;
+  mtimeMs: number;
+}
+
+function validateDbJsonFile(filePath: string): ValidatedDbCandidate | null {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size < 20) return null;
+    const raw = fs.readFileSync(filePath, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (!parsed.settings || typeof parsed.settings !== 'object') return null;
+
+    const customPostsCount = Array.isArray(parsed.customPosts) ? parsed.customPosts.length : 0;
+    const runsCount = Array.isArray(parsed.autoSyncRuns) ? parsed.autoSyncRuns.length : 0;
+    const appointmentsCount = Array.isArray(parsed.appointments) ? parsed.appointments.length : 0;
+    const overridesCount =
+      (parsed.postHealthOverrides && typeof parsed.postHealthOverrides === 'object'
+        ? Object.keys(parsed.postHealthOverrides).length
+        : 0) +
+      (parsed.formArticleOverrides && typeof parsed.formArticleOverrides === 'object'
+        ? Object.keys(parsed.formArticleOverrides).length
+        : 0);
+    const sourceHealthCount =
+      parsed.autoSyncSourceHealth && typeof parsed.autoSyncSourceHealth === 'object'
+        ? Object.keys(parsed.autoSyncSourceHealth).length
+        : 0;
+
+    // Richness score strongly prioritizes dynamic posts, then runs/appointments/overrides/health
+    const score =
+      customPostsCount * 1000 +
+      appointmentsCount * 50 +
+      runsCount * 25 +
+      overridesCount * 15 +
+      sourceHealthCount * 5;
+
+    return {
+      filePath,
+      customPostsCount,
+      runsCount,
+      appointmentsCount,
+      score,
+      mtimeMs: stat.mtimeMs,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function discoverMigrationCandidates(targetDbPath: string): ValidatedDbCandidate[] {
+  const candidatePaths = new Set<string>();
+  const resolvedTarget = path.resolve(targetDbPath);
+
+  const addIfDistinct = (p: string) => {
+    const r = path.resolve(p);
+    if (r !== resolvedTarget) candidatePaths.add(r);
+  };
+
+  // 1. Current build bundle data/db.json (if DATA_DIR was redirected outside hbuilds/versions)
+  addIfDistinct(path.join(STORAGE_SELECTION.cwdDataDir, 'db.json'));
+
+  // 2. Sibling Hostinger build versions & parent anchor data/db.json
+  const anchor = STORAGE_SELECTION.ephemeralAnchorDir;
+  if (anchor) {
+    addIfDistinct(path.join(anchor, 'data', 'db.json'));
+    for (const sub of ['hbuilds/versions', 'hbuilds/releases', 'releases']) {
+      const versionsRoot = path.join(anchor, sub);
+      try {
+        if (fs.existsSync(versionsRoot) && fs.statSync(versionsRoot).isDirectory()) {
+          const entries = fs
+            .readdirSync(versionsRoot, { withFileTypes: true })
+            .filter((e) => e.isDirectory())
+            .slice(0, 25);
+          for (const entry of entries) {
+            const candidateDb = path.resolve(versionsRoot, entry.name, 'data', 'db.json');
+            if (candidateDb.startsWith(path.resolve(versionsRoot) + path.sep)) {
+              addIfDistinct(candidateDb);
+            }
+          }
+        }
+      } catch {}
+    }
+  }
+
+  const valid: ValidatedDbCandidate[] = [];
+  for (const p of candidatePaths) {
+    const info = validateDbJsonFile(p);
+    if (info && info.score > 0) {
+      valid.push(info);
+    }
+  }
+  valid.sort((a, b) => b.score - a.score || b.mtimeMs - a.mtimeMs);
+  return valid;
+}
+
+function attemptSafeDbMigrationOnInit(): void {
+  const existingTarget = validateDbJsonFile(DB_PATH);
+
+  // Rule A: Never overwrite a populated destination database!
+  if (existingTarget && existingTarget.score > 0) {
+    storageMigrationStatus = STORAGE_SELECTION.isEphemeralPath ? 'ephemeral_fallback' : 'existing_preserved';
+    return;
+  }
+
+  // Rule B: If DB_PATH exists on disk but failed JSON validation, back it up instead of silently wiping it!
+  if (fs.existsSync(DB_PATH) && !existingTarget) {
+    try {
+      const backupDir = path.join(DATA_DIR, 'auto-backups');
+      fs.mkdirSync(backupDir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, '').replace('T', '-');
+      const corruptBackup = path.join(backupDir, `db-corrupt-${stamp}.json`);
+      fs.copyFileSync(DB_PATH, corruptBackup);
+      storageRollbackBackupAvailable = true;
+      storageMigrationWarning =
+        'Detected a malformed db.json file; a forensic backup was saved before recovery.';
+      console.warn(
+        `[Storage] Backed up unreadable db.json to ${maskServerPathForDisplay(corruptBackup)} before recovery.`
+      );
+    } catch {}
+  }
+
+  // Rule C: Look for richest valid legacy/sibling db.json to migrate safely (with backups + validation + rollback)
+  const candidates = discoverMigrationCandidates(DB_PATH);
+  if (candidates.length === 0) {
+    return;
+  }
+
+  const best = candidates[0];
+  const backupDir = path.join(DATA_DIR, 'auto-backups');
+  let rollbackPath: string | null = null;
+
+  try {
+    fs.mkdirSync(backupDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, '').replace('T', '-');
+
+    // Snapshot existing empty target if present (for rollback)
+    if (fs.existsSync(DB_PATH)) {
+      rollbackPath = path.join(backupDir, `db-pre-migration-${stamp}.json`);
+      fs.copyFileSync(DB_PATH, rollbackPath);
+      storageRollbackBackupAvailable = true;
+    }
+
+    // Snapshot source candidate before migrating
+    const sourceSnapshot = path.join(backupDir, `db-source-snapshot-${stamp}.json`);
+    fs.copyFileSync(best.filePath, sourceSnapshot);
+
+    // Atomic copy via temp file
+    const tmpTarget = `${DB_PATH}.migrate.${process.pid}.tmp`;
+    fs.copyFileSync(best.filePath, tmpTarget);
+    const verifiedTmp = validateDbJsonFile(tmpTarget);
+    if (!verifiedTmp || verifiedTmp.customPostsCount < best.customPostsCount) {
+      try {
+        fs.unlinkSync(tmpTarget);
+      } catch {}
+      throw new Error('Post-copy integrity validation failed');
+    }
+
+    fs.renameSync(tmpTarget, DB_PATH);
+    const verifiedFinal = validateDbJsonFile(DB_PATH);
+    if (!verifiedFinal) {
+      throw new Error('Final migrated db.json validation failed');
+    }
+
+    storageMigrationStatus = 'migrated_safely';
+    storageMigratedFromDisplay = maskServerPathForDisplay(best.filePath);
+    storageRollbackBackupAvailable = true;
+    console.log(
+      `[Storage] Safely migrated db.json (${verifiedFinal.customPostsCount} dynamic posts, ${verifiedFinal.runsCount} runs) ` +
+        `from ${storageMigratedFromDisplay} to ${maskServerPathForDisplay(DB_PATH)}`
+    );
+  } catch (err: any) {
+    // Automatic rollback if anything failed mid-migration
+    if (rollbackPath && fs.existsSync(rollbackPath)) {
+      try {
+        fs.copyFileSync(rollbackPath, DB_PATH);
+        storageMigrationStatus = 'rollback_restored';
+      } catch {}
+    }
+    storageMigrationWarning = `Safe migration rolled back: ${err?.message || 'validation failed'}`;
+    console.warn('[Storage] Safe db.json migration rolled back:', err?.message || err);
+  }
+}
+
+// Ensure the directory and file exist safely without ever clobbering existing production data
 function initDb() {
   if (memoryDb) return;
   try {
@@ -270,16 +624,33 @@ function initDb() {
     if (!fs.existsSync(dir)) {
       fs.mkdirSync(dir, { recursive: true });
     }
+
+    attemptSafeDbMigrationOnInit();
+
     if (!fs.existsSync(DB_PATH)) {
-      fs.writeFileSync(DB_PATH, JSON.stringify(DEFAULT_DB, null, 2), 'utf-8');
+      // Only initialize fresh DB when genuinely no existing DB or migration candidate was found
+      const tmpInit = `${DB_PATH}.init.${process.pid}.tmp`;
+      fs.writeFileSync(tmpInit, JSON.stringify(DEFAULT_DB, null, 2), 'utf-8');
+      fs.renameSync(tmpInit, DB_PATH);
       memoryDb = JSON.parse(JSON.stringify(DEFAULT_DB));
+      if (storageMigrationStatus === 'not_needed') {
+        storageMigrationStatus = 'fresh_initialized';
+      }
+      try {
+        lastLoadedMtimeMs = fs.statSync(DB_PATH).mtimeMs;
+        lastStatCheckedAt = Date.now();
+      } catch {}
+      console.log(`[Storage] Initialized db.json at ${maskServerPathForDisplay(DB_PATH)}`);
+    } else {
+      const content = fs.readFileSync(DB_PATH, 'utf-8');
+      memoryDb = normalizeLoadedDb(JSON.parse(content));
       try {
         lastLoadedMtimeMs = fs.statSync(DB_PATH).mtimeMs;
         lastStatCheckedAt = Date.now();
       } catch {}
     }
   } catch (err) {
-    console.warn('initDb filesystem warning (falling back to memory):', err);
+    console.warn('initDb filesystem warning (falling back to memory without overwriting disk):', err);
     if (!memoryDb) {
       memoryDb = JSON.parse(JSON.stringify(DEFAULT_DB));
     }
@@ -2765,6 +3136,98 @@ export function addAutoSyncNotification(
 export function getAutoSyncNotifications(limit = 40): AutoSyncNotificationRecord[] {
   const db = getDb();
   return (Array.isArray(db.autoSyncNotifications) ? db.autoSyncNotifications : []).slice(0, limit);
+}
+
+export type AutoSyncJobStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface AutoSyncJobRecord {
+  jobId: string;
+  status: AutoSyncJobStatus;
+  trigger: 'scheduled_ist' | 'external_cron' | 'manual' | 'dry_run';
+  dryRun: boolean;
+  requestedSourceIds?: string[];
+  targetSourceIds: string[];
+  completedSourceIds: string[];
+  currentBatchSourceIds: string[];
+  currentPortalName: string;
+  totalPortals: number;
+  scannedPortals: number;
+  extractedCount: number;
+  reachableEmptyCount: number;
+  restrictedCount: number;
+  failedCount: number;
+  noticesDiscovered: number;
+  publishedCount: number;
+  updatedCount: number;
+  draftsCount: number;
+  duplicatesSkippedCount: number;
+  lastError?: string;
+  lastHttpStatus?: number;
+  estimatedRemainingSec: number | null;
+  startedAt: string;
+  updatedAt: string;
+  completedAt?: string;
+  resumedCount: number;
+  runId?: string;
+  partialFailedSources?: AutoSyncFailedSourceLog[];
+  partialRestrictedSources?: AutoSyncFailedSourceLog[];
+  partialReachableEmptySources?: AutoSyncFailedSourceLog[];
+  partialBrokenLinks?: AutoSyncBrokenLinkLog[];
+  partialCandidates?: any[];
+}
+
+export function getAutoSyncJobs(limit = 20): AutoSyncJobRecord[] {
+  const db = getDb();
+  return (Array.isArray(db.autoSyncJobs) ? db.autoSyncJobs : []).slice(0, limit);
+}
+
+export function getAutoSyncJobById(jobId: string): AutoSyncJobRecord | null {
+  const jobs = getAutoSyncJobs(30);
+  return jobs.find((j) => j.jobId === jobId) || null;
+}
+
+export function getActiveAutoSyncJob(): AutoSyncJobRecord | null {
+  const jobs = getAutoSyncJobs(20);
+  return jobs.find((j) => j.status === 'queued' || j.status === 'running') || null;
+}
+
+export function getResumableAutoSyncJob(maxAgeMs = 45 * 60 * 1000): AutoSyncJobRecord | null {
+  const active = getActiveAutoSyncJob();
+  if (!active) return null;
+  const updatedMs = Date.parse(active.updatedAt || active.startedAt);
+  if (!Number.isFinite(updatedMs)) return null;
+  if (Date.now() - updatedMs > maxAgeMs) {
+    // Stale abandoned job older than 45 minutes — mark failed so it never blocks new scans
+    upsertAutoSyncJob({
+      ...active,
+      status: 'failed',
+      completedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      lastError: 'Previous scan exceeded recovery window after interruption. Please start a fresh scan.',
+      currentBatchSourceIds: [],
+      currentPortalName: '',
+      estimatedRemainingSec: 0,
+      partialCandidates: undefined,
+    });
+    return null;
+  }
+  return active;
+}
+
+export function upsertAutoSyncJob(job: AutoSyncJobRecord): AutoSyncJobRecord {
+  const db = getDb();
+  if (!Array.isArray(db.autoSyncJobs)) db.autoSyncJobs = [];
+  const idx = db.autoSyncJobs.findIndex((j) => j.jobId === job.jobId);
+  if (idx >= 0) {
+    db.autoSyncJobs[idx] = job;
+  } else {
+    db.autoSyncJobs.unshift(job);
+  }
+  if (db.autoSyncJobs.length > 20) {
+    db.autoSyncJobs = db.autoSyncJobs.slice(0, 20);
+  }
+  saveDb(db);
+  return job;
 }
 
 export function markAutoSyncNotificationsRead(ids?: string[]): number {

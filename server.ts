@@ -247,7 +247,9 @@ import {
   getAutoSyncNotifications,
   markAutoSyncNotificationsRead,
   getResolvedDataDir,
-  getResolvedDbPath
+  getResolvedDbPath,
+  getStorageDiagnostics,
+  maskServerPathForDisplay
 } from './src/dbServer';
 import {
   runDailyContentAutoSync,
@@ -255,7 +257,11 @@ import {
   isAutoSyncRunning,
   computeScanWindowStartIso,
   getNextScheduledIstSlotInfo,
-  getAutoSyncRuntimeConfig
+  getAutoSyncRuntimeConfig,
+  startBackgroundAutoSyncJob,
+  cancelAutoSyncJob,
+  getAutoSyncJobStatus,
+  getActiveOrLatestAutoSyncJobs
 } from './src/server/dailyAutoUpdater';
 import { getAllVerifiedPortalSources } from './src/server/portalSources';
 
@@ -4328,9 +4334,14 @@ function buildAutoSyncDiagnosticPayload() {
   const failing = mergedSources.filter((s) => s.lastStatus === 'failing').length;
   const pending = mergedSources.filter((s) => s.lastStatus === 'pending').length;
 
+  const storageDiagnostics = getStorageDiagnostics();
+  const { activeJob, recentJobs } = getActiveOrLatestAutoSyncJobs();
+
   return {
     generatedAt: new Date().toISOString(),
     running: isAutoSyncRunning(),
+    activeJob,
+    recentJobs,
     settings,
     state,
     runtimeConfig: getAutoSyncRuntimeConfig(),
@@ -4338,20 +4349,33 @@ function buildAutoSyncDiagnosticPayload() {
     schedule: getNextScheduledIstSlotInfo(),
     cronSecretConfigured: Boolean((process.env.AUTO_SYNC_CRON_SECRET || '').trim()),
     storage: {
-      persistentDataConfigured: Boolean((process.env.CSC_DATA_DIR || '').trim()),
+      persistentDataConfigured: storageDiagnostics.explicitEnvConfigured,
       persistentUploadsConfigured: Boolean(PERSISTENT_UPLOADS_DIR),
-      dataDir: getResolvedDataDir(),
-      dbPath: getResolvedDbPath(),
-      uploadsDir: PERSISTENT_UPLOADS_DIR || path.join(PUBLIC_DIR, 'downloads'),
+      storageHealth: storageDiagnostics.storageHealth,
+      isEphemeralPath: storageDiagnostics.isEphemeralPath,
+      dataDir: storageDiagnostics.displayDataDir,
+      dbPath: storageDiagnostics.displayDbPath,
+      uploadsDir: maskServerPathForDisplay(PERSISTENT_UPLOADS_DIR || path.join(PUBLIC_DIR, 'downloads')),
+      migrationStatus: storageDiagnostics.migrationStatus,
+      migratedFrom: storageDiagnostics.migratedFromDisplay,
+      backupCount: storageDiagnostics.backupCount,
+      rollbackBackupAvailable: storageDiagnostics.rollbackBackupAvailable,
+      warning: storageDiagnostics.warning,
     },
+    storageDiagnostics,
     databaseConsistency: {
       postsEngine: 'db.json',
-      postsDbPath: getResolvedDbPath(),
+      postsDbPath: storageDiagnostics.displayDbPath,
+      storageHealth: storageDiagnostics.storageHealth,
+      isEphemeralPath: storageDiagnostics.isEphemeralPath,
+      migrationStatus: storageDiagnostics.migrationStatus,
+      backupCount: storageDiagnostics.backupCount,
       staticCatalogCount: SARKARI_DATA.length,
       customPostsCount: customPosts.length,
       draftPostsCount,
       customerApplicationsEngine: supabaseConfigured ? 'Supabase Live' : 'db.json fallback',
       consistent: true,
+      warning: storageDiagnostics.warning,
       summary:
         'Website articles (published & drafts) are stored and served strictly from db.json merged with the static catalog. Supabase Live stores customer service applications, uploaded customer documents, push subscriptions, and PayU transactions — zero split-brain post storage.',
     },
@@ -4516,31 +4540,97 @@ app.post('/api/staff/auto-sync/settings', authenticateAdmin, (req: Request, res:
   }
 });
 
-app.post('/api/staff/auto-sync/scan', authenticateAdmin, async (req: Request, res: Response) => {
+const AUTO_SYNC_JOB_ID_REGEX = /^asjob_[a-zA-Z0-9_-]{4,64}$/;
+
+app.post('/api/staff/auto-sync/scan', authenticateAdmin, (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
   try {
-    const body = req.body || {};
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
     const dryRun = Boolean(body.dryRun);
     const sourceIds = Array.isArray(body.sourceIds)
       ? body.sourceIds.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0).slice(0, 80)
       : undefined;
 
-    const run = await runDailyContentAutoSync({
+    const result = startBackgroundAutoSyncJob({
       trigger: dryRun ? 'dry_run' : 'manual',
       dryRun,
       sourceIds,
+      onCompleted: (run) => {
+        if (!run.dryRun && (run.publishedCount > 0 || run.updatedCount > 0)) {
+          invalidatePublicCaches(`auto-sync:${run.id}`);
+        }
+      },
     });
-    if (!dryRun && (run.publishedCount > 0 || run.updatedCount > 0)) {
-      invalidatePublicCaches(`auto-sync:${run.id}`);
-    }
-    res.json({ success: true, run });
+
+    console.log(
+      `[AutoSync API] POST /api/staff/auto-sync/scan -> jobId=${result.job.jobId}, started=${result.started}, alreadyRunning=${result.alreadyRunning}, dryRun=${result.job.dryRun}`
+    );
+
+    return res.status(202).json({
+      success: true,
+      accepted: true,
+      started: result.started,
+      alreadyRunning: result.alreadyRunning,
+      jobId: result.job.jobId,
+      job: result.job,
+    });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Auto-sync scan failed' });
+    console.error('[AutoSync API] Error starting background scan:', err?.message || 'Unknown error');
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to start background scan job',
+    });
+  }
+});
+
+app.get('/api/staff/auto-sync/jobs/:jobId', authenticateAdmin, (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  try {
+    const jobId = String(req.params.jobId || '').trim();
+    if (!AUTO_SYNC_JOB_ID_REGEX.test(jobId)) {
+      return res.status(400).json({ success: false, error: 'Invalid job ID format.' });
+    }
+    const status = getAutoSyncJobStatus(jobId);
+    if (!status) {
+      return res.status(404).json({ success: false, error: 'Scan job not found.' });
+    }
+    const latestRuns = getAutoSyncRuns(10);
+    const linkedRun = status.job.runId ? latestRuns.find((r) => r.id === status.job.runId) || null : null;
+    return res.status(200).json({
+      success: true,
+      job: status.job,
+      run: linkedRun,
+    });
+  } catch (err: any) {
+    console.error('[AutoSync API] Error reading job status:', err?.message || 'Unknown error');
+    return res.status(500).json({ success: false, error: 'Failed to read background job status' });
+  }
+});
+
+app.post('/api/staff/auto-sync/jobs/:jobId/cancel', authenticateAdmin, (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  try {
+    const jobId = String(req.params.jobId || '').trim();
+    if (!AUTO_SYNC_JOB_ID_REGEX.test(jobId)) {
+      return res.status(400).json({ success: false, error: 'Invalid job ID format.' });
+    }
+    const cancelled = cancelAutoSyncJob(jobId);
+    if (!cancelled) {
+      return res.status(404).json({ success: false, error: 'Scan job not found.' });
+    }
+    return res.status(200).json({ success: true, job: cancelled });
+  } catch (err: any) {
+    console.error('[AutoSync API] Error cancelling job:', err?.message || 'Unknown error');
+    return res.status(500).json({ success: false, error: 'Failed to cancel background scan job' });
   }
 });
 
 app.post('/api/staff/auto-sync/publish-draft/:postId', authenticateAdmin, (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
   try {
     const postId = String(req.params.postId || '').trim();
     if (!postId) {
@@ -4570,24 +4660,39 @@ app.post('/api/staff/auto-sync/publish-draft/:postId', authenticateAdmin, (req: 
 });
 
 // Secure webhook for Hostinger Cron Jobs & Google Cloud Scheduler (8 AM, 2 PM, 8 PM IST)
-app.post('/api/cron/daily-content-sync', async (req: Request, res: Response) => {
+// Immediately queues a resumable background job (HTTP 202) so Hostinger gateways never time out.
+app.post('/api/cron/daily-content-sync', (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
   const auth = verifyCronSecret(req);
   if (!auth.ok) {
     return res.status(auth.status).json({ success: false, error: auth.error });
   }
   try {
     const dryRun = Boolean(req.body?.dryRun);
-    const run = await runDailyContentAutoSync({
+    const result = startBackgroundAutoSyncJob({
       trigger: dryRun ? 'dry_run' : 'external_cron',
       dryRun,
+      onCompleted: (run) => {
+        if (!run.dryRun && (run.publishedCount > 0 || run.updatedCount > 0)) {
+          invalidatePublicCaches(`cron-auto-sync:${run.id}`);
+        }
+      },
     });
-    if (!dryRun && (run.publishedCount > 0 || run.updatedCount > 0)) {
-      invalidatePublicCaches(`cron-auto-sync:${run.id}`);
-    }
-    return res.json({ success: true, run });
+    console.log(
+      `[AutoSync Cron API] POST /api/cron/daily-content-sync -> jobId=${result.job.jobId}, started=${result.started}, alreadyRunning=${result.alreadyRunning}`
+    );
+    return res.status(202).json({
+      success: true,
+      accepted: true,
+      started: result.started,
+      alreadyRunning: result.alreadyRunning,
+      jobId: result.job.jobId,
+      job: result.job,
+    });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err?.message || 'Scheduled content sync failed' });
+    console.error('[AutoSync Cron API] Failed to queue cron job:', err?.message || 'Unknown error');
+    return res.status(500).json({ success: false, error: 'Failed to queue scheduled content sync' });
   }
 });
 
@@ -8780,6 +8885,16 @@ if (IS_PRODUCTION_RUNTIME) {
     return { html: null, source: 'none' };
   };
 
+  // Strict JSON 404 catch-all for any unmatched /api/* route BEFORE SPA HTML fallback
+  app.all('/api/*', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    return res.status(404).json({
+      success: false,
+      error: `API endpoint not found: ${req.method} ${req.path}`,
+    });
+  });
+
   app.get('*', (req: Request, res: Response, next: NextFunction) => {
     if (req.path.startsWith('/api/')) {
       return next();
@@ -8945,23 +9060,47 @@ async function startServer() {
     });
   }
 
-  // Final structured error handler — logs real failures and never masks server errors as fake 200 OK
+  // Strict JSON 404 catch-all for any unmatched /api/* route in dev/all modes
+  app.all('/api/*', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    return res.status(404).json({
+      success: false,
+      error: `API endpoint not found: ${req.method} ${req.path}`,
+    });
+  });
+
+  // Final structured error handler — logs real failures without secrets and always returns JSON on /api/*
   app.use((err: any, req: Request, res: Response, _next: NextFunction) => {
-    console.error(`[CSC DOST] Unhandled route error on ${req.method} ${req.originalUrl}:`, err?.stack || err);
+    const isJsonSyntaxError = err instanceof SyntaxError && (err as any)?.status === 400 && 'body' in err;
+    const statusCode = isJsonSyntaxError
+      ? 400
+      : typeof err?.status === 'number' && err.status >= 400 && err.status < 600
+      ? err.status
+      : 500;
+    console.error(
+      `[CSC DOST] Route error ${statusCode} on ${req.method} ${req.path}:`,
+      isJsonSyntaxError ? 'Malformed JSON payload' : err?.message || 'Internal error'
+    );
     if (res.headersSent) return;
     res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     if (req.path.startsWith('/api/')) {
-      return res.status(500).json({
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      return res.status(statusCode).json({
         success: false,
-        error: 'Internal server error',
+        error: isJsonSyntaxError ? 'Invalid JSON request body.' : 'Internal server error',
       });
     }
-    return res.status(500).type('text/plain; charset=utf-8').send('Internal Server Error');
+    return res.status(statusCode).type('text/plain; charset=utf-8').send(isJsonSyntaxError ? 'Bad Request' : 'Internal Server Error');
   });
 
   if (!process.env.VERCEL) {
     startNoticeMonitorScheduler();
-    startDailyContentAutoScheduler();
+    startDailyContentAutoScheduler((run) => {
+      if (!run.dryRun && (run.publishedCount > 0 || run.updatedCount > 0)) {
+        invalidatePublicCaches(`auto-sync:${run.id}`);
+      }
+    });
     const onListen = () => {
       const distStatus = HAS_DISK_BUILT_INDEX ? 'ready(disk)' : EMBEDDED_DIST_INDEX_HTML ? 'ready(embedded)' : 'missing';
       const listenTarget = typeof PORT === 'string' ? PORT : `http://0.0.0.0:${PORT}`;

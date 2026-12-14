@@ -101,16 +101,41 @@ try {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      Accept: 'application/json',
       Authorization: `Bearer ${secret}`,
       'X-Cron-Secret': secret,
     },
     body: JSON.stringify({ dryRun }),
   });
 
-  const data = await res.json().catch(() => ({}));
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const rawBody = await res.text();
+  let data = {};
+  if (contentType.includes('application/json')) {
+    try {
+      data = JSON.parse(rawBody);
+    } catch {
+      data = { error: 'Malformed JSON returned by server' };
+    }
+  } else {
+    data = {
+      error: `Non-JSON response from server (HTTP ${res.status}, content-type=${contentType || 'unknown'})`,
+    };
+  }
+
   if (!res.ok) {
-    console.error(`[CSCDost Cron] Trigger failed (${res.status}):`, JSON.stringify(data));
+    console.error(`[CSCDost Cron] Trigger failed (HTTP ${res.status}):`, JSON.stringify(data));
     process.exit(1);
+  }
+
+  if (data.jobId || data.job) {
+    const job = data.job || {};
+    console.log(
+      `[CSCDost Cron] Background sync job ${data.jobId || job.jobId} accepted ` +
+        `(alreadyRunning=${Boolean(data.alreadyRunning)}, dryRun=${Boolean(job.dryRun)}, ` +
+        `portals=${job.totalPortals ?? 49}, scanned=${job.scannedPortals ?? 0})`
+    );
+    process.exit(0);
   }
 
   const run = data.run || {};

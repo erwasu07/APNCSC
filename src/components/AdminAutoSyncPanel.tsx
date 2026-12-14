@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Activity,
   CheckCircle2,
@@ -23,6 +23,7 @@ import {
   Database,
   ShieldAlert,
   EyeOff,
+  StopCircle,
 } from 'lucide-react';
 
 function getStaffAuthHeaders(includeJson = false): Record<string, string> {
@@ -31,6 +32,7 @@ function getStaffAuthHeaders(includeJson = false): Record<string, string> {
     token = sessionStorage.getItem('csc_admin_token') || '';
   } catch {}
   const headers: Record<string, string> = {
+    Accept: 'application/json',
     Authorization: `Bearer ${token}`,
     'x-admin-token': token,
   };
@@ -38,6 +40,127 @@ function getStaffAuthHeaders(includeJson = false): Record<string, string> {
     headers['Content-Type'] = 'application/json';
   }
   return headers;
+}
+
+interface SafeApiResult<T = any> {
+  ok: boolean;
+  status: number;
+  data: T | null;
+  error?: string;
+  isGatewayError?: boolean;
+}
+
+/**
+ * Safely fetches an API endpoint, verifying HTTP status and Content-Type before
+ * parsing JSON so gateway HTML responses (502/503/504) never crash with
+ * "Unexpected token '<' ... is not valid JSON".
+ */
+async function safeFetchApiJson<T = any>(
+  url: string,
+  init?: RequestInit
+): Promise<SafeApiResult<T>> {
+  try {
+    const res = await fetch(url, init);
+    const status = res.status;
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const rawText = await res.text();
+    const looksJson =
+      contentType.includes('application/json') ||
+      (rawText.trimStart().startsWith('{') && rawText.trimEnd().endsWith('}'));
+
+    let parsed: any = null;
+    if (looksJson && rawText.trim()) {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        parsed = null;
+      }
+    }
+
+    if (res.ok && parsed !== null) {
+      return { ok: true, status, data: parsed as T };
+    }
+
+    const serverMsg =
+      parsed && typeof parsed.error === 'string' && parsed.error.trim()
+        ? parsed.error.trim()
+        : '';
+
+    if (status === 401) {
+      return {
+        ok: false,
+        status,
+        data: parsed,
+        error: serverMsg || 'HTTP 401 Unauthorized — Your staff session expired. Please sign in again.',
+      };
+    }
+    if (status === 403) {
+      return {
+        ok: false,
+        status,
+        data: parsed,
+        error: serverMsg || 'HTTP 403 Forbidden — Administrative credentials were rejected.',
+      };
+    }
+    if (status === 404) {
+      return {
+        ok: false,
+        status,
+        data: parsed,
+        error:
+          serverMsg ||
+          'HTTP 404 Not Found — Auto-Sync API route was not found. Ensure the latest server.js build is running.',
+      };
+    }
+    if (status === 502 || status === 503 || status === 504) {
+      return {
+        ok: false,
+        status,
+        data: parsed,
+        isGatewayError: true,
+        error: `HTTP ${status} Gateway/Server Timeout — Hostinger proxy interrupted the HTTP connection, but background scans continue safely on the server. Retrying automatically…`,
+      };
+    }
+    if (status >= 500) {
+      return {
+        ok: false,
+        status,
+        data: parsed,
+        error: serverMsg || `HTTP ${status} Internal Server Error — Please check server diagnostic logs.`,
+      };
+    }
+    if (!looksJson) {
+      return {
+        ok: false,
+        status,
+        data: null,
+        error: `Unexpected non-JSON response from server (HTTP ${status}, content-type: ${contentType || 'unknown'}). Check Hostinger Node.js routing and restart the app.`,
+      };
+    }
+    return {
+      ok: false,
+      status,
+      data: parsed,
+      error: serverMsg || `Request failed with HTTP ${status}.`,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 0,
+      data: null,
+      isGatewayError: true,
+      error: err?.message ? `Network error: ${err.message}` : 'Network connection error while contacting server.',
+    };
+  }
+}
+
+function formatRemainingTime(sec?: number | null): string {
+  if (sec === null || sec === undefined || sec < 0) return 'Calculating…';
+  if (sec === 0) return 'Finishing…';
+  if (sec < 60) return `~${sec}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return rem > 0 ? `~${mins}m ${rem}s` : `~${mins}m`;
 }
 
 function isSafeHttpUrl(url?: string): boolean {
@@ -112,8 +235,10 @@ type SourceFilter =
 
 export default function AdminAutoSyncPanel() {
   const [statusData, setStatusData] = useState<any>(null);
+  const [activeJob, setActiveJob] = useState<any>(null);
   const [loading, setLoading] = useState(true);
-  const [scanningMode, setScanningMode] = useState<'none' | 'live' | 'dry_run' | 'retry'>('none');
+  const [startingScan, setStartingScan] = useState<'none' | 'live' | 'dry_run' | 'retry'>('none');
+  const [cancellingJob, setCancellingJob] = useState(false);
   const [retryingSourceId, setRetryingSourceId] = useState<string | null>(null);
   const [exportingFormat, setExportingFormat] = useState<'none' | 'json' | 'csv'>('none');
   const [savingToggle, setSavingToggle] = useState(false);
@@ -121,66 +246,163 @@ export default function AdminAutoSyncPanel() {
   const [activeTab, setActiveTab] = useState<DetailTab>('sources');
   const [sourceGroupFilter, setSourceGroupFilter] = useState<SourceFilter>('all');
   const [banner, setBanner] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
+  const pollTickRef = useRef(0);
 
-  const loadStatus = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await fetch('/api/staff/auto-sync/status', {
-        headers: getStaffAuthHeaders(),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setStatusData(data);
+  const isJobRunning = Boolean(
+    activeJob && (activeJob.status === 'queued' || activeJob.status === 'running')
+  );
+  const isBusy = startingScan !== 'none' || isJobRunning;
+
+  const loadStatus = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
+    const result = await safeFetchApiJson('/api/staff/auto-sync/status', {
+      headers: getStaffAuthHeaders(),
+    });
+    if (result.ok && result.data?.success) {
+      setStatusData(result.data);
+      if (result.data.activeJob) {
+        setActiveJob(result.data.activeJob);
+      } else {
+        setActiveJob((prev: any) =>
+          prev && (prev.status === 'queued' || prev.status === 'running') ? null : prev
+        );
       }
-    } catch (err: any) {
-      setBanner({ type: 'error', text: err?.message || 'Unable to load Auto-Sync status.' });
-    } finally {
-      setLoading(false);
+    } else if (!silent) {
+      setBanner({ type: 'error', text: result.error || 'Unable to load Auto-Sync status.' });
     }
+    if (!silent) setLoading(false);
   }, []);
 
   useEffect(() => {
     loadStatus();
   }, [loadStatus]);
 
+  // Poll active background job every 5 seconds until completion / cancellation / failure
+  useEffect(() => {
+    if (!activeJob?.jobId || (activeJob.status !== 'queued' && activeJob.status !== 'running')) {
+      return;
+    }
+
+    const jobId = activeJob.jobId;
+    let disposed = false;
+
+    const pollJob = async () => {
+      if (disposed) return;
+      pollTickRef.current += 1;
+      const result = await safeFetchApiJson(`/api/staff/auto-sync/jobs/${encodeURIComponent(jobId)}`, {
+        headers: getStaffAuthHeaders(),
+      });
+      if (disposed) return;
+
+      if (!result.ok) {
+        if (result.isGatewayError) {
+          setBanner({
+            type: 'warning',
+            text: result.error || 'Temporary gateway response during polling. Background scan continues on server…',
+          });
+          return;
+        }
+        setBanner({ type: 'error', text: result.error || 'Failed to poll background scan progress.' });
+        if (result.status === 401 || result.status === 403 || result.status === 404) {
+          setActiveJob(null);
+        }
+        return;
+      }
+
+      const job = result.data?.job;
+      const run = result.data?.run;
+      if (!job) return;
+
+      setActiveJob(job);
+
+      if (job.status === 'completed') {
+        setRetryingSourceId(null);
+        const extracted = run?.sourcesExtracted ?? job.extractedCount ?? 0;
+        const empty = run?.sourcesReachableNoNotices ?? job.reachableEmptyCount ?? 0;
+        const restricted = run?.sourcesRestricted ?? job.restrictedCount ?? 0;
+        const failed = run?.sourcesFailed ?? job.failedCount ?? 0;
+        const checked = run?.sourcesChecked ?? job.totalPortals ?? 0;
+        setBanner({
+          type: failed > 0 || restricted > 0 ? 'warning' : 'success',
+          text: `${job.dryRun ? 'Dry Run' : 'Scan'} completed (${extracted} extracted, ${empty} reachable/empty, ${restricted} restricted, ${failed} failed of ${checked} checked): ${run?.publishedCount ?? job.publishedCount ?? 0} published, ${run?.updatedCount ?? job.updatedCount ?? 0} updated, ${run?.draftsCount ?? job.draftsCount ?? 0} drafts, ${run?.duplicatesSkippedCount ?? job.duplicatesSkippedCount ?? 0} duplicates skipped.`,
+        });
+        await loadStatus(true);
+        return;
+      }
+
+      if (job.status === 'failed' || job.status === 'cancelled') {
+        setRetryingSourceId(null);
+        setBanner({
+          type: job.status === 'cancelled' ? 'warning' : 'error',
+          text:
+            job.status === 'cancelled'
+              ? `Background scan cancelled at ${job.scannedPortals}/${job.totalPortals} portals.`
+              : `Background scan stopped: ${job.lastError || 'Unexpected worker error'}`,
+        });
+        await loadStatus(true);
+        return;
+      }
+
+      // Periodically refresh full portal table every 2nd poll (~10s) so counters climb live
+      if (pollTickRef.current % 2 === 0) {
+        await loadStatus(true);
+      }
+    };
+
+    const timer = window.setInterval(pollJob, 5000);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [activeJob?.jobId, activeJob?.status, loadStatus]);
+
   const triggerScan = async (dryRun: boolean, sourceIds?: string[]) => {
     const isSingleRetry = Array.isArray(sourceIds) && sourceIds.length === 1;
-    setScanningMode(sourceIds?.length ? 'retry' : dryRun ? 'dry_run' : 'live');
+    setStartingScan(sourceIds?.length ? 'retry' : dryRun ? 'dry_run' : 'live');
     if (isSingleRetry) setRetryingSourceId(sourceIds![0]);
     setBanner(null);
-    try {
-      const res = await fetch('/api/staff/auto-sync/scan', {
-        method: 'POST',
-        headers: getStaffAuthHeaders(true),
-        body: JSON.stringify({ dryRun, sourceIds }),
+
+    const result = await safeFetchApiJson('/api/staff/auto-sync/scan', {
+      method: 'POST',
+      headers: getStaffAuthHeaders(true),
+      body: JSON.stringify({ dryRun, sourceIds }),
+    });
+
+    if (result.ok && result.data?.success && result.data?.job) {
+      const job = result.data.job;
+      pollTickRef.current = 0;
+      setActiveJob(job);
+      setBanner({
+        type: 'success',
+        text: result.data.alreadyRunning
+          ? `Attached to existing active background scan (${job.jobId}: ${job.scannedPortals}/${job.totalPortals} portals scanned). Polling every 5 seconds.`
+          : `${dryRun ? 'Dry Run' : 'Background Scan'} started (${job.jobId}) for ${job.totalPortals} portal${job.totalPortals === 1 ? '' : 's'}. Runs safely in small batches on the server — you can refresh or close this tab anytime.`,
       });
-      const data = await res.json();
-      if (res.ok && data.success && data.run) {
-        const r = data.run;
-        const extracted = r.sourcesExtracted ?? r.sourcesSucceeded ?? 0;
-        const empty = r.sourcesReachableNoNotices ?? 0;
-        const restricted = r.sourcesRestricted ?? 0;
-        setBanner({
-          type: r.sourcesFailed > 0 || restricted > 0 ? 'warning' : 'success',
-          text: `${dryRun ? 'Dry Run' : 'Scan'} completed (${extracted} extracted, ${empty} reachable/empty, ${restricted} restricted, ${r.sourcesFailed} failed of ${r.sourcesChecked} checked): ${r.publishedCount} published, ${r.updatedCount} updated, ${r.draftsCount} drafts, ${r.duplicatesSkippedCount} duplicates skipped.`,
-        });
-        if (!isSingleRetry) {
-          if (r.publishedCount > 0) setActiveTab('published');
-          else if (r.updatedCount > 0) setActiveTab('updated');
-          else if (r.draftsCount > 0) setActiveTab('drafts');
-          else if (r.sourcesFailed > 0 || restricted > 0) setActiveTab('failed');
-          else setActiveTab('sources');
-        }
-        await loadStatus();
-      } else {
-        setBanner({ type: 'error', text: data.error || 'Scan failed to complete.' });
-      }
-    } catch (err: any) {
-      setBanner({ type: 'error', text: err?.message || 'Network error while running scan.' });
-    } finally {
-      setScanningMode('none');
+    } else {
+      setBanner({ type: 'error', text: result.error || 'Unable to start background scan.' });
       setRetryingSourceId(null);
     }
+    setStartingScan('none');
+  };
+
+  const cancelActiveScan = async () => {
+    if (!activeJob?.jobId) return;
+    setCancellingJob(true);
+    const result = await safeFetchApiJson(
+      `/api/staff/auto-sync/jobs/${encodeURIComponent(activeJob.jobId)}/cancel`,
+      {
+        method: 'POST',
+        headers: getStaffAuthHeaders(true),
+      }
+    );
+    if (result.ok && result.data?.job) {
+      setActiveJob(result.data.job);
+      setBanner({ type: 'warning', text: 'Cancellation requested — background scan stopped cleanly.' });
+      await loadStatus(true);
+    } else {
+      setBanner({ type: 'error', text: result.error || 'Could not cancel active scan.' });
+    }
+    setCancellingJob(false);
   };
 
   const exportDiagnosticReport = async (format: 'json' | 'csv') => {
@@ -191,7 +413,13 @@ export default function AdminAutoSyncPanel() {
         headers: getStaffAuthHeaders(),
       });
       if (!res.ok) {
-        throw new Error(`Export failed (HTTP ${res.status})`);
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        let detail = `Export failed (HTTP ${res.status})`;
+        if (contentType.includes('application/json')) {
+          const j = await res.json().catch(() => null);
+          if (j?.error) detail = j.error;
+        }
+        throw new Error(detail);
       }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
@@ -218,68 +446,57 @@ export default function AdminAutoSyncPanel() {
     if (!statusData?.settings) return;
     setSavingToggle(true);
     setBanner(null);
-    try {
-      const nextVal = !statusData.settings.autoPublishEnabled;
-      const res = await fetch('/api/staff/auto-sync/settings', {
-        method: 'POST',
-        headers: getStaffAuthHeaders(true),
-        body: JSON.stringify({ autoPublishEnabled: nextVal }),
+    const nextVal = !statusData.settings.autoPublishEnabled;
+    const result = await safeFetchApiJson('/api/staff/auto-sync/settings', {
+      method: 'POST',
+      headers: getStaffAuthHeaders(true),
+      body: JSON.stringify({ autoPublishEnabled: nextVal }),
+    });
+    if (result.ok && result.data?.success) {
+      setStatusData((prev: any) => (prev ? { ...prev, settings: result.data.settings } : prev));
+      setBanner({
+        type: 'success',
+        text: nextVal
+          ? 'Automatic publishing ENABLED for verified high-confidence official notices (uncertain notices still save as Drafts).'
+          : 'Automatic publishing PAUSED — all newly detected notices will save strictly as Drafts for manual review.',
       });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setStatusData((prev: any) => (prev ? { ...prev, settings: data.settings } : prev));
-        setBanner({
-          type: 'success',
-          text: nextVal
-            ? 'Automatic publishing ENABLED for verified high-confidence official notices (uncertain notices still save as Drafts).'
-            : 'Automatic publishing PAUSED — all newly detected notices will save strictly as Drafts for manual review.',
-        });
-      } else {
-        setBanner({ type: 'error', text: data.error || 'Could not update setting.' });
-      }
-    } catch (err: any) {
-      setBanner({ type: 'error', text: err?.message || 'Network error updating settings.' });
-    } finally {
-      setSavingToggle(false);
+    } else {
+      setBanner({ type: 'error', text: result.error || 'Could not update setting.' });
     }
+    setSavingToggle(false);
   };
 
   const publishDraft = async (postId: string) => {
     setPublishingDraftId(postId);
     setBanner(null);
-    try {
-      const res = await fetch(`/api/staff/auto-sync/publish-draft/${encodeURIComponent(postId)}`, {
+    const result = await safeFetchApiJson(
+      `/api/staff/auto-sync/publish-draft/${encodeURIComponent(postId)}`,
+      {
         method: 'POST',
         headers: getStaffAuthHeaders(true),
-      });
-      const data = await res.json();
-      if (res.ok && data.success) {
-        setBanner({
-          type: 'success',
-          text: `Draft "${postId}" published live! Homepage, category feeds, and /sitemap.xml refreshed automatically.`,
-        });
-        await loadStatus();
-      } else {
-        setBanner({ type: 'error', text: data.error || 'Failed to publish draft.' });
       }
-    } catch (err: any) {
-      setBanner({ type: 'error', text: err?.message || 'Network error publishing draft.' });
-    } finally {
-      setPublishingDraftId(null);
+    );
+    if (result.ok && result.data?.success) {
+      setBanner({
+        type: 'success',
+        text: `Draft "${postId}" published live! Homepage, category feeds, and /sitemap.xml refreshed automatically.`,
+      });
+      await loadStatus(true);
+    } else {
+      setBanner({ type: 'error', text: result.error || 'Failed to publish draft.' });
     }
+    setPublishingDraftId(null);
   };
 
   const markAlertsRead = async () => {
-    try {
-      const res = await fetch('/api/staff/auto-sync/notifications/read', {
-        method: 'POST',
-        headers: getStaffAuthHeaders(true),
-        body: JSON.stringify({}),
-      });
-      if (res.ok) {
-        await loadStatus();
-      }
-    } catch {}
+    const result = await safeFetchApiJson('/api/staff/auto-sync/notifications/read', {
+      method: 'POST',
+      headers: getStaffAuthHeaders(true),
+      body: JSON.stringify({}),
+    });
+    if (result.ok) {
+      await loadStatus(true);
+    }
   };
 
   const latestRun = statusData?.runs?.[0] || null;
@@ -379,31 +596,149 @@ export default function AdminAutoSyncPanel() {
         </div>
       )}
 
-      {/* Database Architecture Consistency Bar */}
+      {/* Database Architecture & Persistent Storage Verification Bar */}
       {dbInfo && (
-        <div className="bg-slate-50 border border-slate-200 rounded-2xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs">
+        <div
+          className={`border rounded-2xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs ${
+            dbInfo.isEphemeralPath
+              ? 'bg-amber-50/90 border-amber-300'
+              : 'bg-slate-50 border-slate-200'
+          }`}
+        >
           <div className="flex items-start gap-2.5">
-            <Database className="w-4 h-4 text-blue-700 shrink-0 mt-0.5" />
+            <Database
+              className={`w-4 h-4 shrink-0 mt-0.5 ${
+                dbInfo.isEphemeralPath ? 'text-amber-700' : 'text-blue-700'
+              }`}
+            />
             <div>
               <div className="font-bold text-[#102A43] flex flex-wrap items-center gap-2">
                 <span>Storage Verified: Articles in db.json</span>
-                <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-bold">
-                  Zero Split-Brain
+                <span
+                  className={`px-2 py-0.5 rounded border text-[10px] font-bold ${
+                    dbInfo.isEphemeralPath
+                      ? 'bg-amber-100 border-amber-300 text-amber-900'
+                      : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  }`}
+                >
+                  {dbInfo.isEphemeralPath ? 'Ephemeral Build Path Warning' : 'Persistent Storage Active'}
                 </span>
+                {dbInfo.migrationStatus === 'migrated_safely' && (
+                  <span className="px-2 py-0.5 rounded bg-blue-50 border border-blue-200 text-blue-800 text-[10px] font-bold">
+                    Auto-Migrated Safely
+                  </span>
+                )}
                 <span className="text-[11px] font-mono text-slate-600">
                   {dbInfo.staticCatalogCount} static + {dbInfo.customPostsCount} dynamic ({dbInfo.draftPostsCount} drafts)
+                  {typeof dbInfo.backupCount === 'number' && dbInfo.backupCount > 0
+                    ? ` • ${dbInfo.backupCount} backups`
+                    : ''}
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 mt-0.5">
-                Auto-Updater writes directly to <span className="font-mono">{dbInfo.postsDbPath}</span> (same store serving the website &amp; sitemap).{' '}
+                Path: <span className="font-mono">{dbInfo.postsDbPath}</span> &bull;{' '}
                 <strong>{dbInfo.customerApplicationsEngine}</strong> handles customer applications, uploads, push alerts &amp; PayU payments.
               </p>
+              {dbInfo.warning && (
+                <p className="text-[11px] text-amber-900 font-semibold mt-1">{dbInfo.warning}</p>
+              )}
             </div>
           </div>
           {statusData?.runtimeConfig && (
             <div className="text-[10.5px] font-mono text-slate-500 shrink-0">
-              Timeout: {Math.round(statusData.runtimeConfig.timeoutMs / 1000)}s &bull; Concurrency:{' '}
+              Timeout: {Math.round(statusData.runtimeConfig.timeoutMs / 1000)}s &bull; Batch/Concurrency:{' '}
               {statusData.runtimeConfig.concurrency} &bull; Retries: {statusData.runtimeConfig.maxRetries}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Live Resumable Background Job Progress Card */}
+      {isJobRunning && activeJob && (
+        <div className="bg-blue-50/90 border border-blue-200 rounded-2xl p-4 space-y-3 shadow-2xs">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <Loader2 className="w-4 h-4 text-blue-700 animate-spin shrink-0" />
+              <div>
+                <div className="text-xs font-bold text-[#102A43] flex flex-wrap items-center gap-2">
+                  <span>
+                    {activeJob.dryRun ? 'Dry Run Test' : 'Background Portal Scan'} In Progress
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800 font-mono text-[10px] font-bold">
+                    {activeJob.scannedPortals} / {activeJob.totalPortals} portals ({activeJob.percentComplete ?? 0}%)
+                  </span>
+                  {activeJob.resumedCount > 0 && (
+                    <span className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[10px] font-bold">
+                      Auto-Resumed ({activeJob.resumedCount}x)
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-slate-700 mt-0.5">
+                  Currently scanning: <strong className="text-[#102A43]">{activeJob.currentPortalName || 'Preparing next batch…'}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[11px] font-mono text-blue-900 bg-white border border-blue-200 px-2.5 py-1 rounded-lg">
+                ETA: <strong>{formatRemainingTime(activeJob.estimatedRemainingSec)}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={cancelActiveScan}
+                disabled={cancellingJob}
+                className="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <StopCircle className="w-3.5 h-3.5" />
+                <span>{cancellingJob ? 'Stopping…' : 'Cancel'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Progress Bar */}
+          <div className="w-full h-2.5 bg-blue-100 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-[#175CEE] transition-all duration-500 rounded-full"
+              style={{ width: `${Math.max(4, activeJob.percentComplete ?? 0)}%` }}
+            />
+          </div>
+
+          {/* Live Telemetry Counters */}
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+            <div className="bg-white/90 border border-blue-100 rounded-xl px-2.5 py-1.5">
+              <div className="text-[10px] text-slate-500 font-semibold">Scanned</div>
+              <div className="font-extrabold text-[#102A43]">
+                {activeJob.scannedPortals} / {activeJob.totalPortals}
+              </div>
+            </div>
+            <div className="bg-white/90 border border-emerald-100 rounded-xl px-2.5 py-1.5">
+              <div className="text-[10px] text-emerald-700 font-semibold">Extracted</div>
+              <div className="font-extrabold text-emerald-900">{activeJob.extractedCount ?? 0}</div>
+            </div>
+            <div className="bg-white/90 border border-rose-100 rounded-xl px-2.5 py-1.5">
+              <div className="text-[10px] text-rose-700 font-semibold">Failed / Restricted</div>
+              <div className="font-extrabold text-rose-900">
+                {activeJob.failedCount ?? 0} / {activeJob.restrictedCount ?? 0}
+              </div>
+            </div>
+            <div className="bg-white/90 border border-blue-100 rounded-xl px-2.5 py-1.5">
+              <div className="text-[10px] text-blue-700 font-semibold">Notices Discovered</div>
+              <div className="font-extrabold text-blue-950">{activeJob.noticesDiscovered ?? 0}</div>
+            </div>
+            <div className="bg-white/90 border border-slate-200 rounded-xl px-2.5 py-1.5">
+              <div className="text-[10px] text-slate-500 font-semibold">Last HTTP Status</div>
+              <div className="font-extrabold font-mono text-slate-800">
+                {activeJob.lastHttpStatus ? `HTTP ${activeJob.lastHttpStatus}` : '—'}
+              </div>
+            </div>
+          </div>
+
+          {activeJob.lastError && (
+            <div className="text-[11px] bg-white/80 border border-amber-200 rounded-xl px-3 py-1.5 text-amber-950 flex items-center justify-between gap-2">
+              <span className="truncate">
+                <strong>Last diagnostic:</strong> {activeJob.lastError}
+              </span>
+              <span className="font-mono text-[10px] text-slate-500 shrink-0">Polling every 5s</span>
             </div>
           )}
         </div>
@@ -446,7 +781,7 @@ export default function AdminAutoSyncPanel() {
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={loadStatus}
+              onClick={() => loadStatus(false)}
               disabled={loading}
               className="px-3 py-2 rounded-xl bg-[#F6F8FC] hover:bg-slate-100 text-[#102A43] text-xs font-semibold border border-[#E2E8F0] flex items-center gap-1.5 cursor-pointer"
             >
@@ -491,10 +826,10 @@ export default function AdminAutoSyncPanel() {
             <button
               type="button"
               onClick={() => triggerScan(true)}
-              disabled={scanningMode !== 'none'}
+              disabled={isBusy}
               className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
-              {scanningMode === 'dry_run' ? (
+              {startingScan === 'dry_run' || (isJobRunning && activeJob?.dryRun) ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <ShieldCheck className="w-3.5 h-3.5" />
@@ -505,10 +840,10 @@ export default function AdminAutoSyncPanel() {
             <button
               type="button"
               onClick={() => triggerScan(false)}
-              disabled={scanningMode !== 'none'}
+              disabled={isBusy}
               className="px-4 py-2 rounded-xl bg-[#175CEE] hover:bg-blue-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
-              {scanningMode === 'live' ? (
+              {startingScan === 'live' || (isJobRunning && !activeJob?.dryRun) ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
                 <Play className="w-3.5 h-3.5" />
@@ -569,7 +904,7 @@ export default function AdminAutoSyncPanel() {
                 <button
                   type="button"
                   onClick={() => triggerScan(false, failedSourceIds)}
-                  disabled={scanningMode !== 'none'}
+                  disabled={isBusy}
                   className="underline font-bold cursor-pointer"
                 >
                   Retry {failedSourceIds.length} failed now
@@ -744,7 +1079,7 @@ export default function AdminAutoSyncPanel() {
                     <button
                       type="button"
                       onClick={() => triggerScan(false, [f.sourceId])}
-                      disabled={scanningMode !== 'none'}
+                      disabled={isBusy}
                       className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-slate-800 hover:bg-slate-50 font-bold text-xs shrink-0 cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
                     >
                       {retryingSourceId === f.sourceId ? (
@@ -785,7 +1120,7 @@ export default function AdminAutoSyncPanel() {
                     <button
                       type="button"
                       onClick={() => triggerScan(false, [item.sourceId])}
-                      disabled={scanningMode !== 'none'}
+                      disabled={isBusy}
                       className="px-3 py-1.5 rounded-lg bg-white border border-sky-300 text-sky-900 hover:bg-sky-50 font-bold text-xs shrink-0 cursor-pointer"
                     >
                       Retry Source
@@ -933,7 +1268,7 @@ export default function AdminAutoSyncPanel() {
                         <button
                           type="button"
                           onClick={() => triggerScan(false, [src.sourceId])}
-                          disabled={scanningMode !== 'none'}
+                          disabled={isBusy}
                           title={`Retry ${src.name}`}
                           className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
                         >

@@ -11,7 +11,13 @@ import {
   upsertReviewQueueItem,
   createAutomaticDbBackup,
   addAutoSyncNotification,
+  getAutoSyncJobs,
+  getAutoSyncJobById,
+  getActiveAutoSyncJob,
+  getResumableAutoSyncJob,
+  upsertAutoSyncJob,
   type AutoSyncRunRecord,
+  type AutoSyncJobRecord,
   type AutoSyncItemLog,
   type AutoSyncFailedSourceLog,
   type AutoSyncBrokenLinkLog,
@@ -79,10 +85,37 @@ interface RobotsRuleCache {
 
 const robotsCache = new Map<string, RobotsRuleCache>();
 let activeRunPromise: Promise<AutoSyncRunRecord> | null = null;
+let activeBackgroundJobId: string | null = null;
+let activeBackgroundJobPromise: Promise<void> | null = null;
+const cancelRequestedJobIds = new Set<string>();
+let registeredJobCompletedCallback: ((run: AutoSyncRunRecord) => void) | null = null;
 let istSchedulerStarted = false;
 
 export function isAutoSyncRunning(): boolean {
-  return activeRunPromise !== null;
+  return activeRunPromise !== null || activeBackgroundJobId !== null || Boolean(getActiveAutoSyncJob());
+}
+
+export function sanitizeJobForApi(job: AutoSyncJobRecord): Omit<
+  AutoSyncJobRecord,
+  'partialCandidates' | 'partialFailedSources' | 'partialRestrictedSources' | 'partialReachableEmptySources' | 'partialBrokenLinks'
+> & {
+  percentComplete: number;
+} {
+  const {
+    partialCandidates: _pc,
+    partialFailedSources: _pf,
+    partialRestrictedSources: _pr,
+    partialReachableEmptySources: _pe,
+    partialBrokenLinks: _pb,
+    ...rest
+  } = job;
+  const percentComplete =
+    job.totalPortals > 0 ? Math.min(100, Math.round((job.scannedPortals / job.totalPortals) * 100)) : 0;
+  return {
+    ...rest,
+    lastError: rest.lastError ? sanitizeAlertLogText(rest.lastError) : undefined,
+    percentComplete,
+  };
 }
 
 /**
@@ -1375,6 +1408,374 @@ export async function runDailyContentAutoSync(
   }
 }
 
+interface SinglePortalScanOutcome {
+  outcome: 'extracted' | 'reachable_no_notices' | 'restricted' | 'failing';
+  updatedHealth: AutoSyncSourceHealth;
+  httpStatus?: number;
+  errorMessage?: string;
+  failedLog?: AutoSyncFailedSourceLog;
+  restrictedLog?: AutoSyncFailedSourceLog;
+  reachableEmptyLog?: AutoSyncFailedSourceLog;
+  brokenLinks: AutoSyncBrokenLinkLog[];
+  candidates: ExtractedNoticeCandidate[];
+  rawDiscoveredCount: number;
+}
+
+async function scanSinglePortal(params: {
+  src: OfficialPortalSource;
+  dryRun: boolean;
+  now: Date;
+  settings: AutoSyncSettings;
+  prevHealth?: AutoSyncSourceHealth;
+  allowedHosts: Set<string>;
+  runtimeCfg: { timeoutMs: number; concurrency: number; maxRetries: number };
+  fetchImpl: typeof fetch;
+}): Promise<SinglePortalScanOutcome> {
+  const { src, dryRun, now, settings, allowedHosts, runtimeCfg, fetchImpl } = params;
+  const sourceHealthMap: Record<string, AutoSyncSourceHealth> = params.prevHealth
+    ? { [src.id]: params.prevHealth }
+    : {};
+  const { windowStartMs: portalWindowStartMs } = computePortalWindowStartMs(
+    src.id,
+    settings,
+    sourceHealthMap
+  );
+
+  const primaryUrls = [src.url, ...(src.additionalUrls || [])];
+  const fallbackUrls = src.fallbackUrls || [];
+
+  let anyHttp200 = false;
+  let lastHttpStatus: number | undefined;
+  let usedIpv4Fallback = false;
+  let sawJsShell = false;
+  let lastFail: AutoSyncFailedSourceLog | null = null;
+  const rawDiscovered: RawDiscoveredNotice[] = [];
+  const seenNoticeUrls = new Set<string>();
+  const brokenLinks: AutoSyncBrokenLinkLog[] = [];
+  const extractedCandidates: ExtractedNoticeCandidate[] = [];
+
+  const collectFromResponse = (bodyText: string, contentType: string, finalUrl: string) => {
+    const isJson =
+      contentType.includes('application/json') ||
+      bodyText.trimStart().startsWith('{') ||
+      bodyText.trimStart().startsWith('[');
+
+    let found: RawDiscoveredNotice[] = [];
+    if (src.parserType === 'ssc_api' && isJson) {
+      found = extractNoticesFromSscApiJson(bodyText, src);
+    }
+    if (found.length === 0) {
+      found = extractLinksFromPortalHtml(bodyText, finalUrl, src);
+    }
+    if (found.length === 0 && !isJson && detectJsRenderedShell(bodyText)) {
+      sawJsShell = true;
+    }
+    for (const item of found) {
+      if (!seenNoticeUrls.has(item.noticeUrl)) {
+        seenNoticeUrls.add(item.noticeUrl);
+        rawDiscovered.push(item);
+      }
+    }
+  };
+
+  // 1. Fetch primary URL + any configured additional notice/result subpages
+  for (const tryUrl of primaryUrls) {
+    const res = await safeFetchOfficialResource({
+      url: tryUrl,
+      allowedHosts,
+      maxBytes: MAX_HTML_BYTES,
+      expectBinary: false,
+      maxAttempts: runtimeCfg.maxRetries,
+      timeoutMs: runtimeCfg.timeoutMs,
+      fetchImpl,
+    });
+
+    if (res.usedIpv4Fallback) usedIpv4Fallback = true;
+    if (res.status) lastHttpStatus = res.status;
+
+    if (!res.ok) {
+      lastFail = {
+        sourceId: src.id,
+        sourceName: src.name,
+        url: tryUrl,
+        attempts: res.attempts,
+        statusCode: res.status,
+        error: res.error || 'Unknown network failure',
+        errorCategory: res.errorCategory || 'network',
+        underlyingCause: res.underlyingCause,
+        usedIpv4Fallback: res.usedIpv4Fallback,
+        robotsBlocked: res.robotsBlocked,
+        restricted: res.restricted,
+      };
+      continue;
+    }
+
+    anyHttp200 = true;
+    collectFromResponse(res.text || '', res.contentType || '', res.finalUrl);
+  }
+
+  // 2. Try verified fallback URLs only when primary yielded 0 notices
+  if (rawDiscovered.length === 0 && fallbackUrls.length > 0) {
+    for (const fbUrl of fallbackUrls) {
+      const res = await safeFetchOfficialResource({
+        url: fbUrl,
+        allowedHosts,
+        maxBytes: MAX_HTML_BYTES,
+        expectBinary: false,
+        maxAttempts: Math.max(1, runtimeCfg.maxRetries - 1),
+        timeoutMs: runtimeCfg.timeoutMs,
+        fetchImpl,
+      });
+
+      if (res.usedIpv4Fallback) usedIpv4Fallback = true;
+      if (res.status) lastHttpStatus = res.status;
+
+      if (!res.ok) {
+        if (!lastFail) {
+          lastFail = {
+            sourceId: src.id,
+            sourceName: src.name,
+            url: fbUrl,
+            attempts: res.attempts,
+            statusCode: res.status,
+            error: res.error || 'Unknown network failure',
+            errorCategory: res.errorCategory || 'network',
+            underlyingCause: res.underlyingCause,
+            usedIpv4Fallback: res.usedIpv4Fallback,
+            robotsBlocked: res.robotsBlocked,
+            restricted: res.restricted,
+          };
+        }
+        continue;
+      }
+
+      anyHttp200 = true;
+      collectFromResponse(res.text || '', res.contentType || '', res.finalUrl);
+      if (rawDiscovered.length > 0) break;
+    }
+  }
+
+  const prevHealth: AutoSyncSourceHealth = params.prevHealth || {
+    sourceId: src.id,
+    name: src.name,
+    url: src.publicPortalUrl || src.url,
+    group: src.group,
+    category: src.defaultCategory,
+    lastStatus: 'pending',
+    consecutiveFailures: 0,
+  };
+
+  // Case A: Portal was NOT reachable (HTTP 401/403/451, robots.txt, DNS, TLS, timeout, socket error)
+  if (!anyHttp200) {
+    const failRecord: AutoSyncFailedSourceLog = lastFail || {
+      sourceId: src.id,
+      sourceName: src.name,
+      url: src.url,
+      attempts: runtimeCfg.maxRetries,
+      error: 'Portal unreachable',
+      errorCategory: 'network',
+    };
+
+    const isRestricted = Boolean(
+      failRecord.restricted ||
+        failRecord.robotsBlocked ||
+        failRecord.errorCategory === 'http_restricted' ||
+        failRecord.errorCategory === 'robots' ||
+        failRecord.statusCode === 401 ||
+        failRecord.statusCode === 403 ||
+        failRecord.statusCode === 451
+    );
+
+    const updatedHealth: AutoSyncSourceHealth = {
+      ...prevHealth,
+      name: src.name,
+      url: src.publicPortalUrl || src.url,
+      lastCheckedAt: now.toISOString(),
+      lastStatus: isRestricted ? 'restricted' : 'failing',
+      lastHttpStatus: failRecord.statusCode,
+      lastErrorCategory: failRecord.errorCategory || (isRestricted ? 'http_restricted' : 'network'),
+      lastDiagnosticDetail: failRecord.underlyingCause || failRecord.error,
+      usedIpv4Fallback,
+      consecutiveFailures: dryRun ? prevHealth.consecutiveFailures || 0 : (prevHealth.consecutiveFailures || 0) + 1,
+      lastError: failRecord.error,
+      rawLinksDiscoveredLastRun: 0,
+      itemsFoundLastRun: 0,
+    };
+
+    return {
+      outcome: isRestricted ? 'restricted' : 'failing',
+      updatedHealth,
+      httpStatus: failRecord.statusCode,
+      errorMessage: `${src.name}: ${failRecord.error}`,
+      failedLog: { ...failRecord, restricted: isRestricted },
+      restrictedLog: isRestricted ? { ...failRecord, restricted: true } : undefined,
+      brokenLinks,
+      candidates: extractedCandidates,
+      rawDiscoveredCount: 0,
+    };
+  }
+
+  // Case B: Portal returned HTTP 200 OK, BUT 0 valid official notices were extracted
+  if (rawDiscovered.length === 0) {
+    const emptyCategory: AutoSyncErrorCategory = sawJsShell ? 'empty_js_shell' : 'parse_empty';
+    const emptyReason = sawJsShell
+      ? 'HTTP 200 OK — Client-side JavaScript SPA shell detected (0 server-rendered notices extracted)'
+      : 'HTTP 200 OK — Portal reachable, but 0 valid notification links matched extraction rules';
+
+    const emptyLog: AutoSyncFailedSourceLog = {
+      sourceId: src.id,
+      sourceName: src.name,
+      url: src.publicPortalUrl || src.url,
+      attempts: 1,
+      statusCode: lastHttpStatus || 200,
+      error: emptyReason,
+      errorCategory: emptyCategory,
+      usedIpv4Fallback,
+    };
+
+    const updatedHealth: AutoSyncSourceHealth = {
+      ...prevHealth,
+      name: src.name,
+      url: src.publicPortalUrl || src.url,
+      lastCheckedAt: now.toISOString(),
+      lastReachableAt: now.toISOString(),
+      lastStatus: 'reachable_no_notices',
+      lastHttpStatus: lastHttpStatus || 200,
+      lastErrorCategory: emptyCategory,
+      lastDiagnosticDetail: emptyReason,
+      usedIpv4Fallback,
+      consecutiveFailures: dryRun ? prevHealth.consecutiveFailures || 0 : (prevHealth.consecutiveFailures || 0) + 1,
+      lastError: emptyReason,
+      rawLinksDiscoveredLastRun: 0,
+      itemsFoundLastRun: 0,
+    };
+
+    return {
+      outcome: 'reachable_no_notices',
+      updatedHealth,
+      httpStatus: lastHttpStatus || 200,
+      reachableEmptyLog: emptyLog,
+      brokenLinks,
+      candidates: extractedCandidates,
+      rawDiscoveredCount: 0,
+    };
+  }
+
+  // Case C: Portal returned HTTP 200 OK AND yielded >= 1 validated official notice link
+  const selectedRaw = rawDiscovered.slice(0, 6);
+  let keptFromSource = 0;
+
+  for (const raw of selectedRaw) {
+    const hintDate =
+      parseIndianDateString(raw.publishedDateHint) ||
+      parseIndianDateString(raw.title) ||
+      parseIndianDateString(raw.noticeUrl);
+    const hintMs =
+      ddMmYyyyToIstMidnightMs(hintDate) ??
+      inferUpperBoundHistoricalDateMs(`${raw.publishedDateHint || ''} ${raw.title} ${raw.noticeUrl}`);
+    if (hintMs !== undefined && hintMs < portalWindowStartMs) {
+      continue;
+    }
+
+    let fetchedText = raw.snippet || '';
+    let pdfSha256: string | undefined;
+    let httpLastModified: string | undefined;
+
+    if (raw.noticeUrl !== src.url && raw.noticeUrl !== src.publicPortalUrl) {
+      const detailRes = await safeFetchOfficialResource({
+        url: raw.noticeUrl,
+        allowedHosts,
+        maxBytes: raw.isPdfUrl ? MAX_PDF_BYTES : MAX_HTML_BYTES,
+        expectBinary: raw.isPdfUrl,
+        maxAttempts: 2,
+        timeoutMs: runtimeCfg.timeoutMs,
+        fetchImpl,
+      });
+      if (detailRes.ok) {
+        httpLastModified = detailRes.lastModified;
+        const isPdfResponse =
+          raw.isPdfUrl ||
+          (detailRes.contentType || '').toLowerCase().includes('application/pdf') ||
+          (detailRes.buffer && detailRes.buffer.subarray(0, 8).toString('latin1').includes('%PDF-'));
+
+        if (isPdfResponse && detailRes.buffer) {
+          const parsedPdf = await extractTextAndHashFromPdfBuffer(detailRes.buffer);
+          pdfSha256 = parsedPdf.sha256;
+          if (parsedPdf.text) fetchedText = parsedPdf.text;
+        } else if (detailRes.text) {
+          fetchedText = stripHtmlToCleanText(detailRes.text).slice(0, 25_000);
+        }
+      } else if (!detailRes.robotsBlocked) {
+        brokenLinks.push({
+          sourceId: src.id,
+          sourceName: src.name,
+          title: raw.title,
+          url: raw.noticeUrl,
+          statusCode: detailRes.status,
+          error: detailRes.error || 'Official link unreachable',
+          errorCategory: detailRes.errorCategory,
+        });
+      }
+    }
+
+    const candidate = buildExtractedNoticeCandidate({
+      raw,
+      fetchedText,
+      pdfSha256,
+      httpLastModified,
+      now,
+    });
+
+    const staticCheck = isStaticOrUndatedNonNotice(candidate, fetchedText);
+    if (staticCheck.reject) {
+      continue;
+    }
+
+    const effectiveDateMs =
+      candidate.publishedDateMs ??
+      inferUpperBoundHistoricalDateMs(`${candidate.title} ${fetchedText.slice(0, 400)}`);
+    if (effectiveDateMs !== undefined && effectiveDateMs < portalWindowStartMs) {
+      continue;
+    }
+
+    extractedCandidates.push(candidate);
+    keptFromSource++;
+  }
+
+  // Advance this portal's independent extraction cursor ONLY on real (non-dry-run) scans!
+  const nextExtractionIso = dryRun
+    ? prevHealth.lastSuccessfulExtractionAt || prevHealth.lastSuccessAt
+    : now.toISOString();
+
+  const updatedHealth: AutoSyncSourceHealth = {
+    ...prevHealth,
+    name: src.name,
+    url: src.publicPortalUrl || src.url,
+    lastCheckedAt: now.toISOString(),
+    lastReachableAt: now.toISOString(),
+    lastSuccessAt: nextExtractionIso,
+    lastSuccessfulExtractionAt: nextExtractionIso,
+    lastStatus: 'extracted',
+    lastHttpStatus: lastHttpStatus || 200,
+    lastErrorCategory: undefined,
+    lastDiagnosticDetail: `Extracted ${rawDiscovered.length} notice link(s); ${keptFromSource} in active window${usedIpv4Fallback ? ' (via IPv4 fallback)' : ''}`,
+    usedIpv4Fallback,
+    consecutiveFailures: dryRun ? prevHealth.consecutiveFailures || 0 : 0,
+    lastError: undefined,
+    rawLinksDiscoveredLastRun: rawDiscovered.length,
+    itemsFoundLastRun: keptFromSource,
+  };
+
+  return {
+    outcome: 'extracted',
+    updatedHealth,
+    httpStatus: lastHttpStatus || 200,
+    brokenLinks,
+    candidates: extractedCandidates,
+    rawDiscoveredCount: rawDiscovered.length,
+  };
+}
+
 async function executeDailyContentAutoSyncInternal(
   options: RunDailyAutoSyncOptions
 ): Promise<AutoSyncRunRecord> {
@@ -1386,7 +1787,7 @@ async function executeDailyContentAutoSyncInternal(
   const fetchImpl = options.fetchImpl || globalThis.fetch;
 
   const settings = getAutoSyncSettings();
-  const { windowStartMs, windowStartIso, windowEndIso } = computeScanWindowStartIso(now);
+  const { windowStartIso, windowEndIso } = computeScanWindowStartIso(now);
 
   const allSources = getAllVerifiedPortalSources();
   const targetSources =
@@ -1417,336 +1818,96 @@ async function executeDailyContentAutoSyncInternal(
     const worker = async () => {
       while (cursor < targetSources.length) {
         const src = targetSources[cursor++];
-        // Each portal maintains its OWN lastSuccessfulExtractionAt scan cursor so failed/empty portals never miss notices on recovery
-        const { windowStartMs: portalWindowStartMs } = computePortalWindowStartMs(
-          src.id,
+        const res = await scanSinglePortal({
+          src,
+          dryRun,
+          now,
           settings,
-          sourceHealth
-        );
-
-        const primaryUrls = [src.url, ...(src.additionalUrls || [])];
-        const fallbackUrls = src.fallbackUrls || [];
-
-        let anyHttp200 = false;
-        let lastHttpStatus: number | undefined;
-        let usedIpv4Fallback = false;
-        let sawJsShell = false;
-        let lastFail: AutoSyncFailedSourceLog | null = null;
-        const rawDiscovered: RawDiscoveredNotice[] = [];
-        const seenNoticeUrls = new Set<string>();
-
-        const collectFromResponse = (bodyText: string, contentType: string, finalUrl: string) => {
-          const isJson =
-            contentType.includes('application/json') ||
-            bodyText.trimStart().startsWith('{') ||
-            bodyText.trimStart().startsWith('[');
-
-          let found: RawDiscoveredNotice[] = [];
-          if (src.parserType === 'ssc_api' && isJson) {
-            found = extractNoticesFromSscApiJson(bodyText, src);
-          }
-          if (found.length === 0) {
-            found = extractLinksFromPortalHtml(bodyText, finalUrl, src);
-          }
-          if (found.length === 0 && !isJson && detectJsRenderedShell(bodyText)) {
-            sawJsShell = true;
-          }
-          for (const item of found) {
-            if (!seenNoticeUrls.has(item.noticeUrl)) {
-              seenNoticeUrls.add(item.noticeUrl);
-              rawDiscovered.push(item);
-            }
-          }
-        };
-
-        // 1. Fetch primary URL + any configured additional notice/result subpages
-        for (const tryUrl of primaryUrls) {
-          const res = await safeFetchOfficialResource({
-            url: tryUrl,
-            allowedHosts,
-            maxBytes: MAX_HTML_BYTES,
-            expectBinary: false,
-            maxAttempts: runtimeCfg.maxRetries,
-            timeoutMs: runtimeCfg.timeoutMs,
-            fetchImpl,
-          });
-
-          if (res.usedIpv4Fallback) usedIpv4Fallback = true;
-          if (res.status) lastHttpStatus = res.status;
-
-          if (!res.ok) {
-            lastFail = {
-              sourceId: src.id,
-              sourceName: src.name,
-              url: tryUrl,
-              attempts: res.attempts,
-              statusCode: res.status,
-              error: res.error || 'Unknown network failure',
-              errorCategory: res.errorCategory || 'network',
-              underlyingCause: res.underlyingCause,
-              usedIpv4Fallback: res.usedIpv4Fallback,
-              robotsBlocked: res.robotsBlocked,
-              restricted: res.restricted,
-            };
-            continue;
-          }
-
-          anyHttp200 = true;
-          collectFromResponse(res.text || '', res.contentType || '', res.finalUrl);
-        }
-
-        // 2. Try verified fallback URLs only when primary yielded 0 notices
-        if (rawDiscovered.length === 0 && fallbackUrls.length > 0) {
-          for (const fbUrl of fallbackUrls) {
-            const res = await safeFetchOfficialResource({
-              url: fbUrl,
-              allowedHosts,
-              maxBytes: MAX_HTML_BYTES,
-              expectBinary: false,
-              maxAttempts: Math.max(2, runtimeCfg.maxRetries - 1),
-              timeoutMs: runtimeCfg.timeoutMs,
-              fetchImpl,
-            });
-
-            if (res.usedIpv4Fallback) usedIpv4Fallback = true;
-            if (res.status) lastHttpStatus = res.status;
-
-            if (!res.ok) {
-              if (!lastFail) {
-                lastFail = {
-                  sourceId: src.id,
-                  sourceName: src.name,
-                  url: fbUrl,
-                  attempts: res.attempts,
-                  statusCode: res.status,
-                  error: res.error || 'Unknown network failure',
-                  errorCategory: res.errorCategory || 'network',
-                  underlyingCause: res.underlyingCause,
-                  usedIpv4Fallback: res.usedIpv4Fallback,
-                  robotsBlocked: res.robotsBlocked,
-                  restricted: res.restricted,
-                };
-              }
-              continue;
-            }
-
-            anyHttp200 = true;
-            collectFromResponse(res.text || '', res.contentType || '', res.finalUrl);
-            if (rawDiscovered.length > 0) break;
-          }
-        }
-
-        const prevHealth: AutoSyncSourceHealth = sourceHealth[src.id] || {
-          sourceId: src.id,
-          name: src.name,
-          url: src.publicPortalUrl || src.url,
-          group: src.group,
-          category: src.defaultCategory,
-          lastStatus: 'pending',
-          consecutiveFailures: 0,
-        };
-
-        // Case A: Portal was NOT reachable (HTTP 401/403/451, robots.txt, DNS, TLS, timeout, socket error)
-        if (!anyHttp200) {
-          const failRecord: AutoSyncFailedSourceLog = lastFail || {
-            sourceId: src.id,
-            sourceName: src.name,
-            url: src.url,
-            attempts: runtimeCfg.maxRetries,
-            error: 'Portal unreachable',
-            errorCategory: 'network',
-          };
-
-          const isRestricted = Boolean(
-            failRecord.restricted ||
-              failRecord.robotsBlocked ||
-              failRecord.errorCategory === 'http_restricted' ||
-              failRecord.errorCategory === 'robots' ||
-              failRecord.statusCode === 401 ||
-              failRecord.statusCode === 403 ||
-              failRecord.statusCode === 451
-          );
-
-          if (isRestricted) {
-            sourcesRestricted++;
-            restrictedSources.push({ ...failRecord, restricted: true });
-          }
-          failedSources.push({ ...failRecord, restricted: isRestricted });
-
-          // Preserve prevHealth.lastSuccessAt / lastSuccessfulExtractionAt untouched for automatic catch-up
-          sourceHealth[src.id] = {
-            ...prevHealth,
-            name: src.name,
-            url: src.publicPortalUrl || src.url,
-            lastCheckedAt: now.toISOString(),
-            lastStatus: isRestricted ? 'restricted' : 'failing',
-            lastHttpStatus: failRecord.statusCode,
-            lastErrorCategory: failRecord.errorCategory || (isRestricted ? 'http_restricted' : 'network'),
-            lastDiagnosticDetail: failRecord.underlyingCause || failRecord.error,
-            usedIpv4Fallback,
-            consecutiveFailures: (prevHealth.consecutiveFailures || 0) + 1,
-            lastError: failRecord.error,
-            rawLinksDiscoveredLastRun: 0,
-            itemsFoundLastRun: 0,
-          };
-          continue;
-        }
-
-        // Case B: Portal returned HTTP 200 OK, BUT 0 valid official notices were extracted (Requirement 12!)
-        // Never count an empty, JS-rendered shell, or non-notice page as a successful extraction!
-        if (rawDiscovered.length === 0) {
-          sourcesReachableNoNotices++;
-          const emptyCategory: AutoSyncErrorCategory = sawJsShell ? 'empty_js_shell' : 'parse_empty';
-          const emptyReason = sawJsShell
-            ? 'HTTP 200 OK — Client-side JavaScript SPA shell detected (0 server-rendered notices extracted)'
-            : 'HTTP 200 OK — Portal reachable, but 0 valid notification links matched extraction rules';
-
-          reachableEmptySources.push({
-            sourceId: src.id,
-            sourceName: src.name,
-            url: src.publicPortalUrl || src.url,
-            attempts: 1,
-            statusCode: lastHttpStatus || 200,
-            error: emptyReason,
-            errorCategory: emptyCategory,
-            usedIpv4Fallback,
-          });
-
-          // Update lastReachableAt ONLY — DO NOT advance lastSuccessAt / lastSuccessfulExtractionAt!
-          sourceHealth[src.id] = {
-            ...prevHealth,
-            name: src.name,
-            url: src.publicPortalUrl || src.url,
-            lastCheckedAt: now.toISOString(),
-            lastReachableAt: now.toISOString(),
-            lastStatus: 'reachable_no_notices',
-            lastHttpStatus: lastHttpStatus || 200,
-            lastErrorCategory: emptyCategory,
-            lastDiagnosticDetail: emptyReason,
-            usedIpv4Fallback,
-            consecutiveFailures: (prevHealth.consecutiveFailures || 0) + 1,
-            lastError: emptyReason,
-            rawLinksDiscoveredLastRun: 0,
-            itemsFoundLastRun: 0,
-          };
-          continue;
-        }
-
-        // Case C: Portal returned HTTP 200 OK AND yielded >= 1 validated official notice link!
-        sourcesExtracted++;
-
-        // Fetch up to 6 newest promising notice detail pages / PDFs per portal
-        const selectedRaw = rawDiscovered.slice(0, 6);
-        let keptFromSource = 0;
-
-        for (const raw of selectedRaw) {
-          // Quick date pre-filter (exact Indian date OR historical month/year upper bound like "June 2025")
-          const hintDate =
-            parseIndianDateString(raw.publishedDateHint) ||
-            parseIndianDateString(raw.title) ||
-            parseIndianDateString(raw.noticeUrl);
-          const hintMs =
-            ddMmYyyyToIstMidnightMs(hintDate) ??
-            inferUpperBoundHistoricalDateMs(`${raw.publishedDateHint || ''} ${raw.title} ${raw.noticeUrl}`);
-          if (hintMs !== undefined && hintMs < portalWindowStartMs) {
-            continue;
-          }
-
-          let fetchedText = raw.snippet || '';
-          let pdfSha256: string | undefined;
-          let httpLastModified: string | undefined;
-
-          if (raw.noticeUrl !== src.url && raw.noticeUrl !== src.publicPortalUrl) {
-            const detailRes = await safeFetchOfficialResource({
-              url: raw.noticeUrl,
-              allowedHosts,
-              maxBytes: raw.isPdfUrl ? MAX_PDF_BYTES : MAX_HTML_BYTES,
-              expectBinary: raw.isPdfUrl,
-              maxAttempts: 2,
-              timeoutMs: runtimeCfg.timeoutMs,
-              fetchImpl,
-            });
-            if (detailRes.ok) {
-              httpLastModified = detailRes.lastModified;
-              const isPdfResponse =
-                raw.isPdfUrl ||
-                (detailRes.contentType || '').toLowerCase().includes('application/pdf') ||
-                (detailRes.buffer && detailRes.buffer.subarray(0, 8).toString('latin1').includes('%PDF-'));
-
-              if (isPdfResponse && detailRes.buffer) {
-                const parsedPdf = await extractTextAndHashFromPdfBuffer(detailRes.buffer);
-                pdfSha256 = parsedPdf.sha256;
-                if (parsedPdf.text) fetchedText = parsedPdf.text;
-              } else if (detailRes.text) {
-                fetchedText = stripHtmlToCleanText(detailRes.text).slice(0, 25_000);
-              }
-            } else if (!detailRes.robotsBlocked) {
-              brokenLinks.push({
-                sourceId: src.id,
-                sourceName: src.name,
-                title: raw.title,
-                url: raw.noticeUrl,
-                statusCode: detailRes.status,
-                error: detailRes.error || 'Official link unreachable',
-                errorCategory: detailRes.errorCategory,
-              });
-            }
-          }
-
-          const candidate = buildExtractedNoticeCandidate({
-            raw,
-            fetchedText,
-            pdfSha256,
-            httpLastModified,
-            now,
-          });
-
-          // Enforce Requirement 7: reject static policy pages, brochures, navigation links, and undated static files
-          const staticCheck = isStaticOrUndatedNonNotice(candidate, fetchedText);
-          if (staticCheck.reject) {
-            continue;
-          }
-
-          // Enforce Rule 1 + per-portal cutoff strictly once real notice date or historical year is known
-          const effectiveDateMs =
-            candidate.publishedDateMs ??
-            inferUpperBoundHistoricalDateMs(`${candidate.title} ${fetchedText.slice(0, 400)}`);
-          if (effectiveDateMs !== undefined && effectiveDateMs < portalWindowStartMs) {
-            continue;
-          }
-
-          extractedCandidates.push(candidate);
-          keptFromSource++;
-        }
-
-        // Advance this portal's independent extraction cursor ONLY on real (non-dry-run) scans!
-        const nextExtractionIso = dryRun
-          ? prevHealth.lastSuccessfulExtractionAt || prevHealth.lastSuccessAt
-          : now.toISOString();
-
-        sourceHealth[src.id] = {
-          ...prevHealth,
-          name: src.name,
-          url: src.publicPortalUrl || src.url,
-          lastCheckedAt: now.toISOString(),
-          lastReachableAt: now.toISOString(),
-          lastSuccessAt: nextExtractionIso,
-          lastSuccessfulExtractionAt: nextExtractionIso,
-          lastStatus: 'extracted',
-          lastHttpStatus: lastHttpStatus || 200,
-          lastErrorCategory: undefined,
-          lastDiagnosticDetail: `Extracted ${rawDiscovered.length} notice link(s); ${keptFromSource} in active window${usedIpv4Fallback ? ' (via IPv4 fallback)' : ''}`,
-          usedIpv4Fallback,
-          consecutiveFailures: 0,
-          lastError: undefined,
-          rawLinksDiscoveredLastRun: rawDiscovered.length,
-          itemsFoundLastRun: keptFromSource,
-        };
+          prevHealth: sourceHealth[src.id],
+          allowedHosts,
+          runtimeCfg,
+          fetchImpl,
+        });
+        sourceHealth[src.id] = res.updatedHealth;
+        if (res.outcome === 'extracted') sourcesExtracted++;
+        else if (res.outcome === 'reachable_no_notices') sourcesReachableNoNotices++;
+        else if (res.outcome === 'restricted') sourcesRestricted++;
+        if (res.failedLog) failedSources.push(res.failedLog);
+        if (res.restrictedLog) restrictedSources.push(res.restrictedLog);
+        if (res.reachableEmptyLog) reachableEmptySources.push(res.reachableEmptyLog);
+        if (res.brokenLinks.length) brokenLinks.push(...res.brokenLinks);
+        if (res.candidates.length) extractedCandidates.push(...res.candidates);
       }
     };
 
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(1, targetSources.length)) }, () => worker()));
   }
+
+  return finalizeAutoSyncRun({
+    runId,
+    trigger: options.trigger,
+    dryRun,
+    now,
+    startedAt,
+    startedAtMs,
+    windowStartIso,
+    windowEndIso,
+    settings,
+    targetSourcesCount: targetSources.length,
+    sourcesExtracted,
+    sourcesReachableNoNotices,
+    sourcesRestricted,
+    failedSources,
+    restrictedSources,
+    reachableEmptySources,
+    brokenLinks,
+    extractedCandidates,
+    sourceHealth: Array.isArray(options.injectedCandidates) ? undefined : sourceHealth,
+  });
+}
+
+async function finalizeAutoSyncRun(params: {
+  runId: string;
+  trigger: RunDailyAutoSyncOptions['trigger'];
+  dryRun: boolean;
+  now: Date;
+  startedAt: string;
+  startedAtMs: number;
+  windowStartIso: string;
+  windowEndIso: string;
+  settings: AutoSyncSettings;
+  targetSourcesCount: number;
+  sourcesExtracted: number;
+  sourcesReachableNoNotices: number;
+  sourcesRestricted: number;
+  failedSources: AutoSyncFailedSourceLog[];
+  restrictedSources: AutoSyncFailedSourceLog[];
+  reachableEmptySources: AutoSyncFailedSourceLog[];
+  brokenLinks: AutoSyncBrokenLinkLog[];
+  extractedCandidates: ExtractedNoticeCandidate[];
+  sourceHealth?: Record<string, AutoSyncSourceHealth>;
+}): Promise<AutoSyncRunRecord> {
+  const {
+    runId,
+    trigger,
+    dryRun,
+    now,
+    startedAt,
+    startedAtMs,
+    windowStartIso,
+    windowEndIso,
+    settings,
+    targetSourcesCount,
+    sourcesExtracted,
+    sourcesReachableNoNotices,
+    sourcesRestricted,
+    failedSources,
+    restrictedSources,
+    reachableEmptySources,
+    brokenLinks,
+    extractedCandidates,
+    sourceHealth,
+  } = params;
 
   // Evaluate every candidate against the FULL database (published + drafts + archived + unique index)
   const publishedItems: AutoSyncItemLog[] = [];
@@ -1999,7 +2160,7 @@ async function executeDailyContentAutoSyncInternal(
   const sourcesSucceeded = sourcesExtracted;
   const nonRestrictedFailures = failedSources.filter((f) => !f.restricted);
   const status: AutoSyncRunRecord['status'] =
-    sourcesExtracted === 0 && targetSources.length > 0
+    sourcesExtracted === 0 && targetSourcesCount > 0
       ? 'failed'
       : failedSources.length > 0 || reachableEmptySources.length > 0
       ? 'partial'
@@ -2010,12 +2171,12 @@ async function executeDailyContentAutoSyncInternal(
     startedAt,
     completedAt,
     durationMs: Date.now() - startedAtMs,
-    trigger: options.trigger,
+    trigger,
     dryRun,
     status,
     windowStartIso,
     windowEndIso,
-    sourcesChecked: targetSources.length,
+    sourcesChecked: targetSourcesCount,
     sourcesExtracted,
     sourcesReachableNoNotices,
     sourcesRestricted,
@@ -2038,7 +2199,8 @@ async function executeDailyContentAutoSyncInternal(
     storageMode: 'db.json',
   };
 
-  if (!Array.isArray(options.injectedCandidates) && !dryRun) {
+  // Save portal diagnostic health on BOTH live runs and dry runs (dry runs already preserve lastSuccessfulExtractionAt untouched)
+  if (sourceHealth) {
     saveAutoSyncSourceHealth(sourceHealth);
   }
 
@@ -2061,7 +2223,7 @@ async function executeDailyContentAutoSyncInternal(
   // Requirement 9: Persistent Admin Dashboard notifications + optional owner WhatsApp alert
   // (Skipped on dry runs so dry runs never spam alerts or pollute unread inbox)
   if (!dryRun) {
-    const isScheduledTrigger = options.trigger === 'scheduled_ist' || options.trigger === 'external_cron';
+    const isScheduledTrigger = trigger === 'scheduled_ist' || trigger === 'external_cron';
 
     if (status === 'failed' || nonRestrictedFailures.length > 0) {
       addAutoSyncNotification({
@@ -2074,7 +2236,7 @@ async function executeDailyContentAutoSyncInternal(
         message:
           status === 'failed'
             ? 'No official portals yielded verified notices during this scan. Every portal preserved its independent last-extracted timestamp for automatic catch-up.'
-            : `${sourcesExtracted}/${targetSources.length} portals extracted verified notices. Failed/empty portals kept their previous extraction timestamp so zero updates are missed.`,
+            : `${sourcesExtracted}/${targetSourcesCount} portals extracted verified notices. Failed/empty portals kept their previous extraction timestamp so zero updates are missed.`,
         runId,
         details: failedSources.slice(0, 10).map((f) => `${f.sourceName} [${f.errorCategory || 'error'}]: ${f.error}`),
       });
@@ -2083,7 +2245,7 @@ async function executeDailyContentAutoSyncInternal(
         dispatchOwnerWhatsAppAlert({
           type: 'failure',
           cooldownKey: `autosync_fail_${completedAt.slice(0, 10)}`,
-          message: `CSC DOST Auto-Sync failed: ${failedSources.length}/${targetSources.length} portals unreachable. Check Admin Dashboard: ${STAFF_REVIEW_URL}`,
+          message: `CSC DOST Auto-Sync failed: ${failedSources.length}/${targetSourcesCount} portals unreachable. Check Admin Dashboard: ${STAFF_REVIEW_URL}`,
           now,
         }).catch(() => {});
       }
@@ -2201,13 +2363,476 @@ export function evaluateScheduledIstSlot(
 }
 
 /**
- * Starts the in-process IST scheduler running at 8:00 AM, 2:00 PM (14:00), and 8:00 PM (20:00) IST.
- * Runs independently of website visitors (checks 15s after server boot + every 60s),
- * and works seamlessly alongside external Hostinger Cron / Google Cloud Scheduler via slot deduplication.
+ * Starts (or attaches to) a persistent, resumable background scan job.
+ * Returns immediately with a jobId (< 50ms) so Hostinger reverse proxies never time out.
  */
-export function startDailyContentAutoScheduler(): void {
+export function startBackgroundAutoSyncJob(options: {
+  trigger: RunDailyAutoSyncOptions['trigger'];
+  dryRun?: boolean;
+  sourceIds?: string[];
+  fetchImpl?: typeof fetch;
+  onCompleted?: (run: AutoSyncRunRecord) => void;
+}): {
+  started: boolean;
+  alreadyRunning: boolean;
+  job: ReturnType<typeof sanitizeJobForApi>;
+} {
+  if (options.onCompleted) {
+    registeredJobCompletedCallback = options.onCompleted;
+  }
+
+  // Prevent overlapping or duplicate scans (attach cleanly to existing live or resumable job)
+  const existing = getResumableAutoSyncJob();
+  if (existing) {
+    if (activeBackgroundJobId !== existing.jobId) {
+      resumeBackgroundAutoSyncJob(existing.jobId, options.fetchImpl);
+    }
+    return {
+      started: false,
+      alreadyRunning: true,
+      job: sanitizeJobForApi(existing),
+    };
+  }
+
+  const allSources = getAllVerifiedPortalSources();
+  const validSourceSet = new Set(allSources.map((s) => s.id));
+  const targetSources =
+    Array.isArray(options.sourceIds) && options.sourceIds.length > 0
+      ? allSources.filter((s) => options.sourceIds!.includes(s.id) && validSourceSet.has(s.id))
+      : allSources.filter((s) => s.enabled);
+
+  const dryRun = Boolean(options.dryRun || options.trigger === 'dry_run');
+  const nowIso = new Date().toISOString();
+  const jobId = `asjob_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  const job: AutoSyncJobRecord = {
+    jobId,
+    status: 'queued',
+    trigger: options.trigger,
+    dryRun,
+    requestedSourceIds:
+      Array.isArray(options.sourceIds) && options.sourceIds.length > 0
+        ? targetSources.map((s) => s.id)
+        : undefined,
+    targetSourceIds: targetSources.map((s) => s.id),
+    completedSourceIds: [],
+    currentBatchSourceIds: [],
+    currentPortalName: targetSources[0]?.name || 'Preparing scan…',
+    totalPortals: targetSources.length,
+    scannedPortals: 0,
+    extractedCount: 0,
+    reachableEmptyCount: 0,
+    restrictedCount: 0,
+    failedCount: 0,
+    noticesDiscovered: 0,
+    publishedCount: 0,
+    updatedCount: 0,
+    draftsCount: 0,
+    duplicatesSkippedCount: 0,
+    estimatedRemainingSec: Math.max(5, targetSources.length * 3),
+    startedAt: nowIso,
+    updatedAt: nowIso,
+    resumedCount: 0,
+    partialFailedSources: [],
+    partialRestrictedSources: [],
+    partialReachableEmptySources: [],
+    partialBrokenLinks: [],
+    partialCandidates: [],
+  };
+
+  upsertAutoSyncJob(job);
+  console.log(
+    `[AutoSync] Queued background job ${job.jobId} (trigger=${job.trigger}, dryRun=${job.dryRun}, portals=${job.totalPortals})`
+  );
+
+  launchBackgroundJobWorker(job.jobId, options.fetchImpl);
+
+  return {
+    started: true,
+    alreadyRunning: false,
+    job: sanitizeJobForApi(job),
+  };
+}
+
+export function resumeBackgroundAutoSyncJob(jobId: string, fetchImpl?: typeof fetch): boolean {
+  if (activeBackgroundJobId === jobId) return true;
+  const job = getAutoSyncJobById(jobId);
+  if (!job || (job.status !== 'queued' && job.status !== 'running')) return false;
+
+  const updated: AutoSyncJobRecord = {
+    ...job,
+    status: 'running',
+    resumedCount: (job.resumedCount || 0) + 1,
+    updatedAt: new Date().toISOString(),
+  };
+  upsertAutoSyncJob(updated);
+  console.log(
+    `[AutoSync] Resuming background job ${job.jobId} from ${job.scannedPortals}/${job.totalPortals} portals (resume #${updated.resumedCount})`
+  );
+  launchBackgroundJobWorker(job.jobId, fetchImpl);
+  return true;
+}
+
+export function cancelAutoSyncJob(jobId: string): ReturnType<typeof sanitizeJobForApi> | null {
+  const job = getAutoSyncJobById(jobId);
+  if (!job) return null;
+  if (job.status === 'completed' || job.status === 'failed' || job.status === 'cancelled') {
+    return sanitizeJobForApi(job);
+  }
+  cancelRequestedJobIds.add(jobId);
+  const cancelled: AutoSyncJobRecord = {
+    ...job,
+    status: 'cancelled',
+    currentBatchSourceIds: [],
+    currentPortalName: '',
+    estimatedRemainingSec: 0,
+    completedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    lastError: 'Cancelled by staff operator',
+    partialCandidates: undefined,
+  };
+  upsertAutoSyncJob(cancelled);
+  console.log(`[AutoSync] Cancelled background job ${jobId} at ${job.scannedPortals}/${job.totalPortals} portals`);
+  return sanitizeJobForApi(cancelled);
+}
+
+export function getAutoSyncJobStatus(jobId: string): {
+  job: ReturnType<typeof sanitizeJobForApi>;
+  run?: AutoSyncRunRecord;
+} | null {
+  const job = getAutoSyncJobById(jobId);
+  if (!job) return null;
+  // Auto-heal if the job was queued/running on disk after a restart and no in-memory worker is processing it
+  if ((job.status === 'queued' || job.status === 'running') && activeBackgroundJobId !== job.jobId) {
+    resumeBackgroundAutoSyncJob(job.jobId);
+  }
+  return {
+    job: sanitizeJobForApi(job),
+  };
+}
+
+export function getActiveOrLatestAutoSyncJobs(): {
+  activeJob: ReturnType<typeof sanitizeJobForApi> | null;
+  recentJobs: Array<ReturnType<typeof sanitizeJobForApi>>;
+} {
+  const resumable = getResumableAutoSyncJob();
+  if (resumable && activeBackgroundJobId !== resumable.jobId) {
+    resumeBackgroundAutoSyncJob(resumable.jobId);
+  }
+  const jobs = getAutoSyncJobs(10);
+  const activeRaw = jobs.find((j) => j.status === 'queued' || j.status === 'running') || null;
+  return {
+    activeJob: activeRaw ? sanitizeJobForApi(activeRaw) : null,
+    recentJobs: jobs.map(sanitizeJobForApi),
+  };
+}
+
+function launchBackgroundJobWorker(jobId: string, fetchImpl?: typeof fetch): void {
+  if (activeBackgroundJobId === jobId) return;
+  activeBackgroundJobId = jobId;
+  activeBackgroundJobPromise = new Promise<void>((resolve) => {
+    setImmediate(async () => {
+      try {
+        await processBackgroundJobBatches(jobId, fetchImpl || globalThis.fetch);
+      } catch (err: any) {
+        const msg = sanitizeAlertLogText(err?.message || 'Unexpected background worker failure');
+        console.error(`[AutoSync] Background job ${jobId} failed:`, msg);
+        const cur = getAutoSyncJobById(jobId);
+        if (cur && (cur.status === 'queued' || cur.status === 'running')) {
+          upsertAutoSyncJob({
+            ...cur,
+            status: 'failed',
+            currentBatchSourceIds: [],
+            currentPortalName: '',
+            estimatedRemainingSec: 0,
+            completedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            lastError: msg,
+            partialCandidates: undefined,
+          });
+        }
+      } finally {
+        cancelRequestedJobIds.delete(jobId);
+        if (activeBackgroundJobId === jobId) {
+          activeBackgroundJobId = null;
+          activeBackgroundJobPromise = null;
+        }
+        resolve();
+      }
+    });
+  });
+}
+
+async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetch): Promise<void> {
+  const allSources = getAllVerifiedPortalSources();
+  const sourceById = new Map(allSources.map((s) => [s.id, s]));
+  const allowedHosts = buildAllowedOfficialHostsSet(allSources);
+  const runtimeCfg = getAutoSyncRuntimeConfig();
+  // Small controlled batch size (max 4 portals per batch) keeps CPU/RAM/sockets gentle on Hostinger
+  const batchSize = Math.max(1, Math.min(runtimeCfg.concurrency, 4));
+
+  let job = getAutoSyncJobById(jobId);
+  if (!job || (job.status !== 'queued' && job.status !== 'running')) return;
+
+  const settings = getAutoSyncSettings();
+  const startedAtMs = Date.parse(job.startedAt) || Date.now();
+  const loopStartedAtMs = Date.now();
+  const initialCompletedCount = job.completedSourceIds.length;
+  const completedSet = new Set<string>(job.completedSourceIds || []);
+
+  const failedSources: AutoSyncFailedSourceLog[] = [...(job.partialFailedSources || [])];
+  const restrictedSources: AutoSyncFailedSourceLog[] = [...(job.partialRestrictedSources || [])];
+  const reachableEmptySources: AutoSyncFailedSourceLog[] = [...(job.partialReachableEmptySources || [])];
+  const brokenLinks: AutoSyncBrokenLinkLog[] = [...(job.partialBrokenLinks || [])];
+  const extractedCandidates: ExtractedNoticeCandidate[] = [...((job.partialCandidates as ExtractedNoticeCandidate[]) || [])];
+
+  const remainingIds = job.targetSourceIds.filter((id) => !completedSet.has(id));
+
+  for (let i = 0; i < remainingIds.length; i += batchSize) {
+    if (cancelRequestedJobIds.has(jobId)) {
+      return;
+    }
+    const freshCheck = getAutoSyncJobById(jobId);
+    if (!freshCheck || freshCheck.status === 'cancelled') {
+      return;
+    }
+
+    const batchIds = remainingIds.slice(i, i + batchSize);
+    const batchSources = batchIds
+      .map((id) => sourceById.get(id))
+      .filter((s): s is OfficialPortalSource => Boolean(s));
+
+    if (batchSources.length === 0) continue;
+
+    // Persist "currently scanning" checkpoint BEFORE starting network calls so polls immediately show active portals
+    job = upsertAutoSyncJob({
+      ...job,
+      status: 'running',
+      currentBatchSourceIds: batchSources.map((s) => s.id),
+      currentPortalName: batchSources.map((s) => s.name).join(' • '),
+      updatedAt: new Date().toISOString(),
+    });
+
+    const sourceHealth = getAutoSyncSourceHealth();
+    const batchNow = new Date();
+
+    const batchResults = await Promise.all(
+      batchSources.map(async (src) => {
+        try {
+          return {
+            src,
+            outcome: await scanSinglePortal({
+              src,
+              dryRun: job!.dryRun,
+              now: batchNow,
+              settings,
+              prevHealth: sourceHealth[src.id],
+              allowedHosts,
+              runtimeCfg,
+              fetchImpl,
+            }),
+          };
+        } catch (err: any) {
+          const diag = formatDetailedFetchError(err, src.url, runtimeCfg.timeoutMs);
+          const failLog: AutoSyncFailedSourceLog = {
+            sourceId: src.id,
+            sourceName: src.name,
+            url: src.url,
+            attempts: 1,
+            error: diag.summary,
+            errorCategory: diag.category,
+            underlyingCause: diag.underlyingCause,
+          };
+          const prev = sourceHealth[src.id];
+          return {
+            src,
+            outcome: {
+              outcome: 'failing' as const,
+              updatedHealth: {
+                ...(prev || {
+                  sourceId: src.id,
+                  name: src.name,
+                  url: src.publicPortalUrl || src.url,
+                  group: src.group,
+                  category: src.defaultCategory,
+                  lastStatus: 'pending' as const,
+                  consecutiveFailures: 0,
+                }),
+                lastCheckedAt: batchNow.toISOString(),
+                lastStatus: 'failing' as const,
+                lastErrorCategory: diag.category,
+                lastError: diag.summary,
+                lastDiagnosticDetail: diag.underlyingCause,
+                rawLinksDiscoveredLastRun: 0,
+                itemsFoundLastRun: 0,
+              },
+              errorMessage: `${src.name}: ${diag.summary}`,
+              failedLog: failLog,
+              brokenLinks: [],
+              candidates: [],
+              rawDiscoveredCount: 0,
+            },
+          };
+        }
+      })
+    );
+
+    // Merge batch results into sourceHealth and job accumulators
+    let batchLastError = job.lastError;
+    let batchLastHttp = job.lastHttpStatus;
+
+    for (const { src, outcome } of batchResults) {
+      sourceHealth[src.id] = outcome.updatedHealth;
+      completedSet.add(src.id);
+      if (outcome.httpStatus) batchLastHttp = outcome.httpStatus;
+      if (outcome.errorMessage) batchLastError = sanitizeAlertLogText(outcome.errorMessage);
+
+      if (outcome.outcome === 'extracted') {
+        job.extractedCount += 1;
+      } else if (outcome.outcome === 'reachable_no_notices') {
+        job.reachableEmptyCount += 1;
+      } else if (outcome.outcome === 'restricted') {
+        job.restrictedCount += 1;
+      } else {
+        job.failedCount += 1;
+      }
+
+      if (outcome.failedLog) failedSources.push(outcome.failedLog);
+      if (outcome.restrictedLog) restrictedSources.push(outcome.restrictedLog);
+      if (outcome.reachableEmptyLog) reachableEmptySources.push(outcome.reachableEmptyLog);
+      if (outcome.brokenLinks.length) brokenLinks.push(...outcome.brokenLinks);
+      if (outcome.candidates.length) {
+        extractedCandidates.push(...outcome.candidates);
+      }
+      job.noticesDiscovered += outcome.rawDiscoveredCount;
+    }
+
+    // Persist incremental sourceHealth after every batch so dashboard counters stay live!
+    saveAutoSyncSourceHealth(sourceHealth);
+
+    const scannedNow = completedSet.size;
+    const processedThisSession = Math.max(1, scannedNow - initialCompletedCount);
+    const remainingCount = Math.max(0, job.totalPortals - scannedNow);
+    const msPerPortal = (Date.now() - loopStartedAtMs) / processedThisSession;
+    const estimatedRemainingSec = remainingCount === 0 ? 0 : Math.max(1, Math.round((msPerPortal * remainingCount) / 1000));
+
+    job = upsertAutoSyncJob({
+      ...job,
+      status: 'running',
+      completedSourceIds: Array.from(completedSet),
+      scannedPortals: scannedNow,
+      lastError: batchLastError,
+      lastHttpStatus: batchLastHttp,
+      estimatedRemainingSec,
+      updatedAt: new Date().toISOString(),
+      partialFailedSources: failedSources.slice(0, 60),
+      partialRestrictedSources: restrictedSources.slice(0, 60),
+      partialReachableEmptySources: reachableEmptySources.slice(0, 60),
+      partialBrokenLinks: brokenLinks.slice(0, 50),
+      partialCandidates: extractedCandidates.slice(0, 120),
+    });
+
+    console.log(
+      `[AutoSync] Job ${jobId} progress: ${scannedNow}/${job.totalPortals} ` +
+        `(extracted=${job.extractedCount}, empty=${job.reachableEmptyCount}, restricted=${job.restrictedCount}, failed=${job.failedCount}, links=${job.noticesDiscovered})`
+    );
+
+    // Yield briefly between batches so Express HTTP traffic & status polls remain snappy
+    if (remainingCount > 0) {
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  }
+
+  if (cancelRequestedJobIds.has(jobId)) {
+    return;
+  }
+
+  // Finalize candidates, deduplicate, save Run History record, and mark job completed!
+  const finalNow = new Date();
+  const { windowStartIso, windowEndIso } = computeScanWindowStartIso(finalNow);
+  const runId = `autosync_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+
+  const runRecord = await finalizeAutoSyncRun({
+    runId,
+    trigger: job.trigger,
+    dryRun: job.dryRun,
+    now: finalNow,
+    startedAt: job.startedAt,
+    startedAtMs,
+    windowStartIso,
+    windowEndIso,
+    settings,
+    targetSourcesCount: job.totalPortals,
+    sourcesExtracted: job.extractedCount,
+    sourcesReachableNoNotices: job.reachableEmptyCount,
+    sourcesRestricted: job.restrictedCount,
+    failedSources,
+    restrictedSources,
+    reachableEmptySources,
+    brokenLinks,
+    extractedCandidates,
+    sourceHealth: getAutoSyncSourceHealth(),
+  });
+
+  upsertAutoSyncJob({
+    ...job,
+    status: 'completed',
+    currentBatchSourceIds: [],
+    currentPortalName: '',
+    scannedPortals: job.totalPortals,
+    publishedCount: runRecord.publishedCount,
+    updatedCount: runRecord.updatedCount,
+    draftsCount: runRecord.draftsCount,
+    duplicatesSkippedCount: runRecord.duplicatesSkippedCount,
+    estimatedRemainingSec: 0,
+    completedAt: runRecord.completedAt,
+    updatedAt: runRecord.completedAt,
+    runId: runRecord.id,
+    // Clear bulky intermediate arrays once final RunRecord is persisted
+    partialFailedSources: undefined,
+    partialRestrictedSources: undefined,
+    partialReachableEmptySources: undefined,
+    partialBrokenLinks: undefined,
+    partialCandidates: undefined,
+  });
+
+  console.log(
+    `[AutoSync] Completed job ${jobId} -> run ${runRecord.id} (status=${runRecord.status}, dryRun=${runRecord.dryRun}, ` +
+      `extracted=${runRecord.sourcesExtracted}/${runRecord.sourcesChecked}, failed=${runRecord.sourcesFailed}, drafts=${runRecord.draftsCount})`
+  );
+
+  if (registeredJobCompletedCallback) {
+    try {
+      registeredJobCompletedCallback(runRecord);
+    } catch {}
+  }
+}
+
+/**
+ * Starts the in-process IST scheduler running at 8:00 AM, 2:00 PM (14:00), and 8:00 PM (20:00) IST,
+ * and automatically resumes any background scan interrupted by a Hostinger restart.
+ */
+export function startDailyContentAutoScheduler(onCompleted?: (run: AutoSyncRunRecord) => void): void {
+  if (onCompleted) {
+    registeredJobCompletedCallback = onCompleted;
+  }
   if (istSchedulerStarted) return;
   istSchedulerStarted = true;
+
+  // Boot-time recovery: resume any interrupted background scan job after 3 seconds
+  const resumeTimer = setTimeout(() => {
+    try {
+      const resumable = getResumableAutoSyncJob();
+      if (resumable && activeBackgroundJobId !== resumable.jobId) {
+        resumeBackgroundAutoSyncJob(resumable.jobId);
+      }
+    } catch (err: any) {
+      console.warn('[AutoSync] Boot job recovery warning:', sanitizeAlertLogText(err?.message || 'error'));
+    }
+  }, 3_000);
+  if (typeof resumeTimer.unref === 'function') {
+    resumeTimer.unref();
+  }
 
   const tick = async () => {
     if (isAutoSyncRunning()) return;
@@ -2220,8 +2845,12 @@ export function startDailyContentAutoScheduler(): void {
 
       if (evaluation.shouldRun) {
         saveAutoSyncState({ ...state, lastScheduledSlotKey: evaluation.slotKey });
-        console.log(`[AutoSync] Triggering scheduled IST scan for slot ${evaluation.slotKey}`);
-        await runDailyContentAutoSync({ trigger: 'scheduled_ist', dryRun: false, now });
+        console.log(`[AutoSync] Triggering scheduled IST background job for slot ${evaluation.slotKey}`);
+        startBackgroundAutoSyncJob({
+          trigger: 'scheduled_ist',
+          dryRun: false,
+          onCompleted: registeredJobCompletedCallback || undefined,
+        });
       }
     } catch (err: any) {
       console.warn('[AutoSync] Scheduled IST tick warning:', sanitizeAlertLogText(err?.message || 'error'));
