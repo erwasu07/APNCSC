@@ -202,6 +202,7 @@ interface DatabaseSchema {
   guideVerificationLogs?: GuideVerificationLog[];
   postHealthOverrides?: Record<string, PostHealthOverride>;
   serviceHealthOverrides?: Record<string, ServiceHealthOverride>;
+  serviceCsvBackups?: ServiceCsvBackupMeta[];
   serviceClusterOverrides?: Record<string, ServiceClusterOverrideRecord>;
   serviceStats?: Record<string, ServiceDemandRecord>;
   approvedServiceMerges?: Record<string, ApprovedServiceMerge>;
@@ -2176,15 +2177,32 @@ export interface ServiceHealthOverride {
   requirements?: string[];
   estimatedTime?: string;
   price?: string;
+  totalCustomerPrice?: string;
   feeLines?: string[];
   officialUrl?: string;
   stepFlow?: string[];
   staffChecks?: string[];
   rejectionReasons?: string[];
+  isFreeOfficialPortal?: boolean;
+  complianceReviewRequired?: boolean;
+  complianceNote?: string;
+  officialVerificationPending?: boolean;
+  officialVerificationNote?: string;
+  howCscDostAssists?: string;
   verifiedBy?: string;
   lastVerifiedDate?: string;
   updatedAt: string;
   updatedBy?: string;
+}
+
+export interface ServiceCsvBackupMeta {
+  backupId: string;
+  createdAt: string;
+  actor: string;
+  reason: string;
+  overrideCount: number;
+  importedRows: number;
+  fileName: string;
 }
 
 export interface ServiceClusterOverrideRecord {
@@ -2232,6 +2250,7 @@ export interface ContentHealthLog {
     | 'service_publish'
     | 'service_draft'
     | 'service_csv_import'
+    | 'service_csv_rollback'
     | 'service_cluster_save'
     | 'approve_service_merge'
     | 'revert_service_merge'
@@ -2340,6 +2359,134 @@ export function upsertServiceHealthOverride(override: ServiceHealthOverride): Se
   db.serviceHealthOverrides[override.id] = merged;
   saveDb(db);
   return merged;
+}
+
+const SAFE_SVC_BACKUP_ID_RE = /^svc-csv-[0-9A-Za-z_-]{8,64}$/;
+
+function getServiceFactsBackupDir(): string {
+  const dir = path.resolve(DATA_DIR, 'service-facts-backups');
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+export function createServiceFactsBackupSnapshot(
+  actor: string,
+  reason: string,
+  importedRows = 0
+): ServiceCsvBackupMeta {
+  const db = getDb();
+  const overrides =
+    db.serviceHealthOverrides && typeof db.serviceHealthOverrides === 'object'
+      ? db.serviceHealthOverrides
+      : {};
+  const nowIso = new Date().toISOString();
+  const stamp = nowIso.replace(/[:.]/g, '-');
+  const rand = Math.random().toString(36).slice(2, 8);
+  const backupId = `svc-csv-${stamp}-${rand}`;
+  const fileName = `${backupId}.json`;
+
+  const backupDir = getServiceFactsBackupDir();
+  const targetPath = path.resolve(backupDir, fileName);
+  if (!targetPath.startsWith(backupDir + path.sep)) {
+    throw new Error('Resolved backup path escaped allowed directory.');
+  }
+
+  const snapshotPayload = {
+    backupId,
+    createdAt: nowIso,
+    actor,
+    reason,
+    overrideCount: Object.keys(overrides).length,
+    importedRows,
+    serviceHealthOverrides: overrides,
+  };
+  fs.writeFileSync(targetPath, JSON.stringify(snapshotPayload, null, 2), 'utf8');
+
+  const meta: ServiceCsvBackupMeta = {
+    backupId,
+    createdAt: nowIso,
+    actor,
+    reason,
+    overrideCount: Object.keys(overrides).length,
+    importedRows,
+    fileName,
+  };
+
+  if (!Array.isArray(db.serviceCsvBackups)) db.serviceCsvBackups = [];
+  db.serviceCsvBackups.unshift(meta);
+  if (db.serviceCsvBackups.length > 30) {
+    db.serviceCsvBackups = db.serviceCsvBackups.slice(0, 30);
+  }
+  saveDb(db);
+  return meta;
+}
+
+export function listServiceFactsBackups(): ServiceCsvBackupMeta[] {
+  const db = getDb();
+  const indexed = Array.isArray(db.serviceCsvBackups) ? db.serviceCsvBackups : [];
+  const backupDir = getServiceFactsBackupDir();
+  return indexed.filter((item) => {
+    if (!item?.backupId || !SAFE_SVC_BACKUP_ID_RE.test(item.backupId)) return false;
+    const candidate = path.resolve(backupDir, `${item.backupId}.json`);
+    return candidate.startsWith(backupDir + path.sep) && fs.existsSync(candidate);
+  });
+}
+
+export function restoreServiceFactsBackupSnapshot(
+  backupId: string,
+  actor: string
+): {
+  success: boolean;
+  error?: string;
+  safetyBackupId?: string;
+  restoredCount?: number;
+  restoredFrom?: string;
+} {
+  const cleanId = String(backupId || '').trim();
+  if (!SAFE_SVC_BACKUP_ID_RE.test(cleanId)) {
+    return { success: false, error: 'Invalid backup ID format.' };
+  }
+  const backupDir = getServiceFactsBackupDir();
+  const targetPath = path.resolve(backupDir, `${cleanId}.json`);
+  if (!targetPath.startsWith(backupDir + path.sep) || !fs.existsSync(targetPath)) {
+    return { success: false, error: 'Requested backup snapshot was not found.' };
+  }
+
+  let parsed: any;
+  try {
+    parsed = JSON.parse(fs.readFileSync(targetPath, 'utf8'));
+  } catch {
+    return { success: false, error: 'Backup snapshot file could not be parsed.' };
+  }
+
+  if (!parsed || typeof parsed.serviceHealthOverrides !== 'object' || parsed.serviceHealthOverrides === null) {
+    return { success: false, error: 'Backup snapshot does not contain valid serviceHealthOverrides data.' };
+  }
+
+  // Always preserve current state before rolling back
+  const safety = createServiceFactsBackupSnapshot(actor, `Pre-rollback safety snapshot before restoring ${cleanId}`, 0);
+
+  const db = getDb();
+  db.serviceHealthOverrides = { ...parsed.serviceHealthOverrides };
+  saveDb(db);
+
+  const restoredCount = Object.keys(db.serviceHealthOverrides).length;
+  addContentHealthLog({
+    postId: `CSV_ROLLBACK(${restoredCount})`,
+    action: 'service_csv_rollback',
+    actor,
+    timestamp: new Date().toISOString(),
+    details: `Rolled back Service Facts to snapshot ${cleanId} (${restoredCount} override(s) restored; safety backup ${safety.backupId} saved)`,
+  });
+
+  return {
+    success: true,
+    safetyBackupId: safety.backupId,
+    restoredCount,
+    restoredFrom: cleanId,
+  };
 }
 
 export function getApprovedServiceMerges(): Record<string, ApprovedServiceMerge> {

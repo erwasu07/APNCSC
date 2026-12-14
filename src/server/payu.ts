@@ -1,6 +1,8 @@
 import crypto from 'crypto';
 import { SERVICES_LIST } from '../servicesData';
 import { SARKARI_DATA } from '../data/sarkariData';
+import { computeServicePricingBreakdown } from '../utils/servicePricing';
+import type { ServiceItem } from '../data/servicesMeta';
 
 // Dynamic getters for environment variables (ensures runtime access in Vercel Serverless / Node)
 export function getPayUMerchantKey(): string {
@@ -97,12 +99,14 @@ export interface PayUInitiateResult {
 
 /**
  * Server-Side Authoritative Price Calculator.
- * Computes exact fee from the service catalogue so client-submitted values are never trusted.
+ * Computes exact fee from the merged service catalogue (including CSV overrides) so
+ * client-submitted values are never trusted and government fees are NEVER added twice.
  */
 export function calculateAuthoritativePrice(
   serviceNameOrId: string,
   userCategory?: string,
-  deliveryOption?: string
+  deliveryOption?: string,
+  mergedServicesOverride?: ServiceItem[]
 ): {
   govtFee: number;
   cscFee: number;
@@ -113,45 +117,69 @@ export function calculateAuthoritativePrice(
   const cleanTarget = (serviceNameOrId || '').toLowerCase().trim();
 
   let govtFee = 0;
-  let cscFee = 70; // Standard CSC DOST service / e-mitra portal charge
+  let cscFee = 70; // Standard fallback CSC DOST facilitation charge
   let deliveryFee = 0;
 
   if (deliveryOption === 'speed_post') {
-    deliveryFee = 50; // Speed Post delivery for PVC print
+    deliveryFee = 50; // Optional Speed Post delivery for physical/PVC print
   }
 
-  // 1. Check services catalog
-  const matchedService = SERVICES_LIST.find(
-    (s) =>
-      s.id.toLowerCase() === cleanTarget ||
-      s.name.toLowerCase() === cleanTarget ||
-      cleanTarget.includes(s.name.toLowerCase()) ||
-      s.name.toLowerCase().includes(cleanTarget)
-  );
+  const catalog = Array.isArray(mergedServicesOverride) && mergedServicesOverride.length > 0
+    ? mergedServicesOverride
+    : SERVICES_LIST;
+
+  // 1. Exact ID match first, then exact name match, then substring fallback
+  const matchedService =
+    catalog.find((s) => s.id.toLowerCase() === cleanTarget) ||
+    catalog.find((s) => s.name.toLowerCase() === cleanTarget) ||
+    catalog.find(
+      (s) =>
+        cleanTarget.includes(s.name.toLowerCase()) ||
+        s.name.toLowerCase().includes(cleanTarget)
+    );
 
   if (matchedService) {
-    const priceStr = matchedService.price || '';
-    // Parse fee strings like "₹107 (Govt Fee) + ₹70 (CSC Charge)" or "₹50 (Govt Fee) + ₹70 (CSC Charge)"
-    const numMatches = priceStr.match(/₹\s*(\d+)/g);
-    if (numMatches && numMatches.length > 0) {
-      const parsedNums = numMatches.map((m) => parseInt(m.replace(/[^\d]/g, ''), 10)).filter((n) => !isNaN(n));
-      if (parsedNums.length >= 2) {
-        govtFee = parsedNums[0];
-        cscFee = parsedNums[1];
-      } else if (parsedNums.length === 1) {
-        if (priceStr.toLowerCase().includes('govt')) {
-          govtFee = parsedNums[0];
-        } else {
-          cscFee = parsedNums[0];
-        }
-      }
+    const breakdown = computeServicePricingBreakdown(matchedService);
+
+    // Multi-rate private printing (e.g., "Black and white ₹5 | Colour ₹10"): never sum ₹5 + ₹10
+    if (breakdown.isMultiRate) {
+      const mentionsBw = /\bb\s*&\s*w\b|\bblack\b/i.test(cleanTarget);
+      const isColorOnly = /colou?r/i.test(cleanTarget) && !mentionsBw;
+      const unitRate = isColorOnly ? 10 : 5;
+      return {
+        govtFee: 0,
+        cscFee: unitRate,
+        deliveryFee,
+        totalAmount: Math.max(1, unitRate + deliveryFee),
+        description: matchedService.name,
+      };
     }
+
+    // All-inclusive Final Customer Price from CSV/catalog: NEVER add govtFee a second time
+    if (breakdown.finalCustomerPriceNumeric !== null) {
+      const finalTotal = Math.max(1, breakdown.finalCustomerPriceNumeric);
+      const knownGovt =
+        breakdown.fixedOfficialFeeRupees !== null &&
+        breakdown.fixedOfficialFeeRupees >= 0 &&
+        breakdown.fixedOfficialFeeRupees <= finalTotal
+          ? breakdown.fixedOfficialFeeRupees
+          : 0;
+      const derivedCsc = Math.max(0, finalTotal - knownGovt);
+      return {
+        govtFee: knownGovt,
+        cscFee: derivedCsc,
+        deliveryFee,
+        totalAmount: Math.max(1, finalTotal + deliveryFee),
+        description: matchedService.name,
+      };
+    }
+
     return {
-      govtFee,
+      govtFee: 0,
       cscFee,
       deliveryFee,
-      totalAmount: Math.max(1, govtFee + cscFee + deliveryFee),
-      description: matchedService.name
+      totalAmount: Math.max(1, cscFee + deliveryFee),
+      description: matchedService.name,
     };
   }
 

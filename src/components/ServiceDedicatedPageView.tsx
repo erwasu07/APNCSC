@@ -257,16 +257,21 @@ export default function ServiceDedicatedPageView({
                 <div className="rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-3.5">
                   <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
                     <Banknote className="w-4 h-4 text-[#1F9D6B] shrink-0" aria-hidden="true" />
-                    <span>{t.servicesFeeLabel}</span>
+                    <span>Government Fees &amp; Final Price</span>
                   </div>
                   {facts.feeLines.length > 0 ? (
                     <div className="text-sm sm:text-base font-bold text-[var(--text-primary)] mt-1 leading-snug space-y-1">
                       {facts.feeLines.map((line, idx) => (
-                        <div key={`${service.id}-summary-fee-${idx}`}>{line}</div>
+                        <div
+                          key={`${service.id}-summary-fee-${idx}`}
+                          className={idx === 0 ? 'text-[#1F9D6B]' : 'text-xs sm:text-sm font-semibold text-[var(--text-secondary)]'}
+                        >
+                          {line}
+                        </div>
                       ))}
                     </div>
                   ) : (
-                    <div className="text-sm sm:text-base font-bold text-[var(--text-primary)] mt-1 leading-snug">
+                    <div className="text-sm sm:text-base font-bold text-[#1F9D6B] mt-1 leading-snug">
                       {facts.feesText}
                     </div>
                   )}
@@ -451,6 +456,45 @@ export default function ServiceDedicatedPageView({
                     </li>
                   ))}
                 </ul>
+              </Card>
+            )}
+
+            {(facts.isFreeOfficialPortal || facts.complianceReviewRequired) && (
+              <div
+                className={`rounded-2xl border p-4 text-start space-y-1.5 ${
+                  facts.complianceReviewRequired
+                    ? 'border-amber-500/40 bg-amber-500/10'
+                    : 'border-sky-500/40 bg-sky-500/10'
+                }`}
+              >
+                <div className="flex items-center gap-2 text-xs sm:text-sm font-extrabold text-[var(--text-primary)]">
+                  <Info className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {facts.complianceReviewRequired
+                      ? 'Independent Assistance & Official Policy Notice'
+                      : 'Official Free Self-Service Portal Notice (₹0 Government Fee)'}
+                  </span>
+                </div>
+                <p className="text-xs sm:text-sm text-[var(--text-secondary)] leading-relaxed m-0">
+                  {facts.complianceReviewRequired
+                    ? facts.complianceNote ||
+                      'CSC Dost is an independent private assistance provider, not a government department. Official issuance, biometric updates, and OTP authentication follow strict government portal rules.'
+                    : `Official self-service registration or download is free (₹0) directly on the government portal. CSC Dost is an independent private facilitation provider charging ${facts.finalCustomerPrice || 'an optional facilitation charge'} only if you choose assisted filing, document preparation, or printing.`}
+                </p>
+              </div>
+            )}
+
+            {facts.howCscDostAssists && (
+              <Card className="p-4 sm:p-5 space-y-2.5 text-start">
+                <div className="flex items-center gap-2">
+                  <Building2 className="w-4 h-4 text-[#1F9D6B] shrink-0" aria-hidden="true" />
+                  <h2 className="text-lg font-bold text-[var(--text-primary)] m-0">
+                    How CSC Dost Can Assist — {service.name}
+                  </h2>
+                </div>
+                <p className="text-sm text-[var(--text-secondary)] leading-relaxed m-0">
+                  {facts.howCscDostAssists}
+                </p>
               </Card>
             )}
 

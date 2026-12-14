@@ -1,4 +1,5 @@
 import type { ServiceItem, ServiceFaqItem } from '../data/servicesMeta';
+import { computeServicePricingBreakdown, type ServicePricingBreakdown } from './servicePricing';
 
 export interface DerivedServiceFacts {
   issuingAuthority: string;
@@ -7,6 +8,9 @@ export interface DerivedServiceFacts {
   officialFeeFromStoredData: boolean;
   cscCharge: string;
   cscChargeFromStoredData: boolean;
+  finalCustomerPrice: string;
+  finalCustomerPriceFromStoredData: boolean;
+  pricingBreakdown: ServicePricingBreakdown;
   eligibility: string;
   eligibilityFromStoredData: boolean;
   requirements: string[];
@@ -27,6 +31,13 @@ export interface DerivedServiceFacts {
   faqs: ServiceFaqItem[];
   faqsFromStoredData: boolean;
   relatedServiceIds: string[];
+  howCscDostAssists: string;
+  isFreeOfficialPortal: boolean;
+  isPrivateLocalService: boolean;
+  complianceReviewRequired: boolean;
+  complianceNote: string;
+  officialVerificationPending: boolean;
+  officialVerificationNote: string;
   officialPortalUrl: string;
   officialPortalLabel: string;
   officialUrlFromStoredData: boolean;
@@ -213,17 +224,32 @@ export function resolveServiceOfficialPortal(service: ServiceItem): { label: str
 }
 
 export function deriveStoredServiceFacts(service: ServiceItem): DerivedServiceFacts {
+  const pricingBreakdown = computeServicePricingBreakdown(service);
+
   const authorityFromStoredData = hasExplicitContent(service.issuingAuthority);
   const issuingAuthority = authorityFromStoredData ? service.issuingAuthority!.trim() : '';
 
-  const officialFeeFromStoredData = hasExplicitContent(service.officialFee);
-  const officialFee = officialFeeFromStoredData ? service.officialFee!.trim() : '';
+  const officialFeeFromStoredData =
+    pricingBreakdown.isPrivateLocalService || hasExplicitContent(service.officialFee);
+  const officialFee = pricingBreakdown.isPrivateLocalService
+    ? service.officialFee?.trim() || 'Not applicable to a private service'
+    : hasExplicitContent(service.officialFee)
+      ? service.officialFee!.trim()
+      : '';
 
-  const cscChargeFromStoredData = hasExplicitContent(service.cscCharge);
-  const cscCharge = cscChargeFromStoredData ? service.cscCharge!.trim() : '';
+  const finalCustomerPriceFromStoredData = pricingBreakdown.hasFinalPrice;
+  const finalCustomerPrice = finalCustomerPriceFromStoredData ? pricingBreakdown.finalCustomerPriceDisplay : '';
+
+  const cscChargeFromStoredData =
+    hasExplicitContent(service.cscCharge) ||
+    finalCustomerPriceFromStoredData;
+  const cscCharge = hasExplicitContent(service.cscCharge)
+    ? service.cscCharge!.trim()
+    : pricingBreakdown.derivedAssistanceDisplay;
 
   const portal = resolveServiceOfficialPortal(service);
-  const officialUrlFromStoredData = isValidHttpUrl(service.officialUrl);
+  const officialUrlFromStoredData =
+    pricingBreakdown.isPrivateLocalService || isValidHttpUrl(service.officialUrl);
 
   const eligibilityFromStoredData = hasExplicitContent(service.eligibility);
   const eligibility = eligibilityFromStoredData ? service.eligibility!.trim() : '';
@@ -233,30 +259,9 @@ export function deriveStoredServiceFacts(service: ServiceItem): DerivedServiceFa
     : [];
   const requirementsFromStoredData = hasExplicitList(service.requirements);
 
-  const storedFeeLines = Array.isArray(service.feeLines)
-    ? service.feeLines.map((l) => String(l || '').trim()).filter((l) => isNonPlaceholderFeeNote(l))
-    : [];
-
-  let computedFeeLines: string[] = [];
-  if (officialFeeFromStoredData || cscChargeFromStoredData) {
-    if (officialFeeFromStoredData) computedFeeLines.push(`Official Government Fee: ${officialFee}`);
-    if (cscChargeFromStoredData) computedFeeLines.push(`CSC DOST Service Charge: ${cscCharge}`);
-  } else if (storedFeeLines.length > 0) {
-    computedFeeLines = storedFeeLines;
-  }
-
-  const rawPrice = String(service.price || '').trim();
-  const hasDisplayFeeNote =
-    computedFeeLines.length > 0 || isNonPlaceholderFeeNote(rawPrice);
-
-  let feesText = '';
-  if (officialFeeFromStoredData && cscChargeFromStoredData) {
-    feesText = `${officialFee} (Official Fee) + ${cscCharge} (CSC DOST Charge)`;
-  } else if (computedFeeLines.length > 0) {
-    feesText = computedFeeLines.join(' · ');
-  } else if (isNonPlaceholderFeeNote(rawPrice)) {
-    feesText = rawPrice;
-  }
+  const computedFeeLines = pricingBreakdown.feeLines;
+  const hasDisplayFeeNote = computedFeeLines.length > 0 || finalCustomerPriceFromStoredData;
+  const feesText = pricingBreakdown.summaryText;
 
   const rawTime = String(service.estimatedTime || '').trim();
   const timeFromStoredData = hasExplicitContent(rawTime);
@@ -292,6 +297,15 @@ export function deriveStoredServiceFacts(service: ServiceItem): DerivedServiceFa
     ? service.relatedServiceIds.map((id) => String(id || '').trim()).filter(Boolean)
     : [];
 
+  const howCscDostAssists = hasExplicitContent(service.howCscDostAssists)
+    ? service.howCscDostAssists!.trim()
+    : '';
+
+  const complianceReviewRequired = Boolean(service.complianceReviewRequired);
+  const complianceNote = String(service.complianceNote || '').trim();
+  const officialVerificationPending = Boolean(service.officialVerificationPending);
+  const officialVerificationNote = String(service.officialVerificationNote || '').trim();
+
   const rawLastVerified = String(service.lastVerifiedDate || service.updatedAt || '').trim();
   const lastVerifiedFromStoredData = hasExplicitContent(rawLastVerified);
   const lastVerifiedDate = lastVerifiedFromStoredData ? rawLastVerified : '';
@@ -299,7 +313,7 @@ export function deriveStoredServiceFacts(service: ServiceItem): DerivedServiceFa
   const missingVerifyFields: string[] = [];
   if (!authorityFromStoredData) missingVerifyFields.push('issuingAuthority');
   if (!officialFeeFromStoredData) missingVerifyFields.push('officialFee');
-  if (!cscChargeFromStoredData) missingVerifyFields.push('cscCharge');
+  if (!finalCustomerPriceFromStoredData) missingVerifyFields.push('price');
   if (!timeFromStoredData) missingVerifyFields.push('estimatedTime');
   if (!eligibilityFromStoredData) missingVerifyFields.push('eligibility');
   if (!requirementsFromStoredData) missingVerifyFields.push('requirements');
@@ -308,6 +322,8 @@ export function deriveStoredServiceFacts(service: ServiceItem): DerivedServiceFa
   if (!staffChecksFromStoredData) missingVerifyFields.push('staffChecks');
   if (!officialUrlFromStoredData) missingVerifyFields.push('officialUrl');
   if (!lastVerifiedFromStoredData) missingVerifyFields.push('lastVerifiedDate');
+  if (complianceReviewRequired) missingVerifyFields.push('complianceReview');
+  if (officialVerificationPending) missingVerifyFields.push('officialVerification');
 
   return {
     issuingAuthority,
@@ -316,6 +332,9 @@ export function deriveStoredServiceFacts(service: ServiceItem): DerivedServiceFa
     officialFeeFromStoredData,
     cscCharge,
     cscChargeFromStoredData,
+    finalCustomerPrice,
+    finalCustomerPriceFromStoredData,
+    pricingBreakdown,
     eligibility,
     eligibilityFromStoredData,
     requirements: reqList,
@@ -336,6 +355,13 @@ export function deriveStoredServiceFacts(service: ServiceItem): DerivedServiceFa
     faqs,
     faqsFromStoredData,
     relatedServiceIds,
+    howCscDostAssists,
+    isFreeOfficialPortal: pricingBreakdown.isFreeOfficialPortal,
+    isPrivateLocalService: pricingBreakdown.isPrivateLocalService,
+    complianceReviewRequired,
+    complianceNote,
+    officialVerificationPending,
+    officialVerificationNote,
     officialPortalUrl: portal.url,
     officialPortalLabel: portal.label,
     officialUrlFromStoredData,
@@ -361,10 +387,10 @@ export function validateServiceReadyToPublish(
     errors.push('Issuing Authority is missing or marked [VERIFY].');
   }
   if (!facts.officialFeeFromStoredData) {
-    errors.push('Official Fee is missing or marked [VERIFY] / Ask us.');
+    errors.push('Official Government Fee is missing or marked [VERIFY] / Ask us.');
   }
-  if (!facts.cscChargeFromStoredData) {
-    errors.push('CSC DOST Service Charge is missing or marked [VERIFY].');
+  if (!facts.finalCustomerPriceFromStoredData) {
+    errors.push('Final Customer Price is missing or marked [VERIFY].');
   }
   if (!facts.timeFromStoredData) {
     errors.push('Real Processing Time is missing or marked [VERIFY].');
@@ -390,8 +416,20 @@ export function validateServiceReadyToPublish(
   if (!facts.lastVerifiedFromStoredData) {
     errors.push('Last Verified Date is missing.');
   }
-  if (typeof renderedWordCount === 'number' && renderedWordCount < 300) {
-    errors.push(`Original main content is ${renderedWordCount} words (requires 300+ substantive words before indexing).`);
+  if (facts.complianceReviewRequired) {
+    errors.push(
+      facts.complianceNote ||
+        'Flagged for compliance review (paid assistance restriction or sensitive identity claim) — remains noindex until cleared.'
+    );
+  }
+  if (facts.officialVerificationPending) {
+    errors.push(
+      facts.officialVerificationNote ||
+        'Official fee, timeline, or portal scope varies and requires manual admin verification before indexing.'
+    );
+  }
+  if (typeof renderedWordCount === 'number' && renderedWordCount < 400) {
+    errors.push(`Original main content is ${renderedWordCount} words (requires 400+ substantive words before indexing).`);
   }
 
   return {

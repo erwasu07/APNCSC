@@ -7,12 +7,16 @@ import {
   Download,
   ExternalLink,
   FileSpreadsheet,
+  History,
   Layers,
   ListChecks,
   RefreshCw,
+  RotateCcw,
   Save,
   Search,
+  ShieldAlert,
   Upload,
+  X,
 } from 'lucide-react';
 
 interface AdminServiceFactsTabProps {
@@ -28,6 +32,7 @@ interface ServiceFactEntry {
   category: string;
   description: string;
   legacyPriceNote: string;
+  price?: string;
   issuingAuthority: string;
   officialFee: string;
   cscCharge: string;
@@ -39,14 +44,65 @@ interface ServiceFactEntry {
   staffChecks: string[];
   officialUrl: string;
   lastVerifiedDate: string;
+  isFreeOfficialPortal?: boolean;
+  complianceReviewRequired?: boolean;
+  complianceNote?: string;
+  officialVerificationPending?: boolean;
+  officialVerificationNote?: string;
   wordCount: number;
   missingFields: string[];
   validationErrors: string[];
   isComplete: boolean;
+  eligibleForIndexing?: boolean;
   isIndexable: boolean;
   robotsNoindex: boolean;
   duplicateOfId: string;
   clusterId: string;
+}
+
+interface ServiceCsvBackupMeta {
+  backupId: string;
+  createdAt: string;
+  actor: string;
+  reason: string;
+  overrideCount: number;
+  importedRows: number;
+  fileName: string;
+}
+
+interface CsvPreviewRow {
+  id: string;
+  name: string;
+  oldPrice: string;
+  newPrice: string;
+  priceChanged: boolean;
+  wordCount: number;
+  isComplete: boolean;
+  missingFields: string[];
+  isFreeOfficialPortal: boolean;
+  complianceReviewRequired: boolean;
+  officialVerificationPending: boolean;
+  changedFields: string[];
+  warnings: string[];
+}
+
+interface CsvPreviewPayload {
+  fileName: string;
+  rawRows: Array<Record<string, string>>;
+  summary: {
+    totalCsvRows: number;
+    matchedCount: number;
+    priceChangedCount: number;
+    skippedCount: number;
+    duplicateIdsInCsv: string[];
+    unknownIds: string[];
+    projectedCompleteCount: number;
+    projectedIncompleteCount: number;
+    complianceHeldCount: number;
+    officialPendingCount: number;
+    warningCount: number;
+  };
+  previewRows: CsvPreviewRow[];
 }
 
 interface ClusterMemberSummary {
@@ -185,10 +241,17 @@ export default function AdminServiceFactsTab({ adminToken }: AdminServiceFactsTa
   const [statusBanner, setStatusBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Single-service form state (11 fields, never prefilled with invented text)
+  // CSV preview & automatic backup rollback state
+  const [csvPreview, setCsvPreview] = useState<CsvPreviewPayload | null>(null);
+  const [backups, setBackups] = useState<ServiceCsvBackupMeta[]>([]);
+  const [showBackupsPanel, setShowBackupsPanel] = useState(false);
+  const [pendingRollbackId, setPendingRollbackId] = useState<string | null>(null);
+
+  // Single-service form state
   const [issuingAuthority, setIssuingAuthority] = useState('');
   const [officialFee, setOfficialFee] = useState('');
   const [cscCharge, setCscCharge] = useState('');
+  const [finalPrice, setFinalPrice] = useState('');
   const [estimatedTime, setEstimatedTime] = useState('');
   const [eligibility, setEligibility] = useState('');
   const [requirements, setRequirements] = useState('');
@@ -215,6 +278,7 @@ export default function AdminServiceFactsTab({ adminToken }: AdminServiceFactsTa
     setIssuingAuthority(svc.issuingAuthority || '');
     setOfficialFee(svc.officialFee || '');
     setCscCharge(svc.cscCharge || '');
+    setFinalPrice(svc.price || svc.legacyPriceNote || '');
     setEstimatedTime(svc.estimatedTime || '');
     setEligibility(svc.eligibility || '');
     setRequirements((svc.requirements || []).join('\n'));
@@ -255,6 +319,7 @@ export default function AdminServiceFactsTab({ adminToken }: AdminServiceFactsTa
       const clusterList: ClusterHubEntry[] = Array.isArray(data.clusters) ? data.clusters : [];
       setServices(list);
       setClusters(clusterList);
+      setBackups(Array.isArray(data.backups) ? data.backups : []);
       setTotalServices(data.totalServices || list.length);
       setCompleteCount(data.completeCount || 0);
       setIndexableCount(data.indexableCount || 0);
@@ -323,6 +388,7 @@ export default function AdminServiceFactsTab({ adminToken }: AdminServiceFactsTa
           issuingAuthority: issuingAuthority.trim(),
           officialFee: officialFee.trim(),
           cscCharge: cscCharge.trim(),
+          price: finalPrice.trim(),
           estimatedTime: estimatedTime.trim(),
           eligibility: eligibility.trim(),
           requirements: requirements.split('\n').map((s) => s.trim()).filter(Boolean),
@@ -395,6 +461,7 @@ export default function AdminServiceFactsTab({ adminToken }: AdminServiceFactsTa
     if (!file) return;
     setSaving(true);
     setStatusBanner(null);
+    setCsvPreview(null);
     try {
       const text = await file.text();
       const rows = parseCsvText(text);
@@ -402,7 +469,8 @@ export default function AdminServiceFactsTab({ adminToken }: AdminServiceFactsTa
         setStatusBanner({ type: 'err', text: 'CSV had no valid data rows (requires "id" header column).' });
         return;
       }
-      const res = await fetch('/api/staff/service-facts/import', {
+      // Step 1: Run dry-run server validation & preview before applying any write
+      const res = await fetch('/api/staff/service-facts/import/preview', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -412,18 +480,80 @@ export default function AdminServiceFactsTab({ adminToken }: AdminServiceFactsTa
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
+        setStatusBanner({ type: 'err', text: data.error || 'CSV preview validation failed.' });
+      } else {
+        setCsvPreview({
+          fileName: file.name,
+          rawRows: rows,
+          summary: data.summary,
+          previewRows: Array.isArray(data.previewRows) ? data.previewRows : [],
+        });
+      }
+    } catch {
+      setStatusBanner({ type: 'err', text: 'Failed to parse or preview CSV file.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleConfirmCsvImport = async () => {
+    if (!csvPreview || csvPreview.rawRows.length === 0) return;
+    setSaving(true);
+    setStatusBanner(null);
+    try {
+      const res = await fetch('/api/staff/service-facts/import', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${getToken()}`,
+        },
+        body: JSON.stringify({ rows: csvPreview.rawRows }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
         setStatusBanner({ type: 'err', text: data.error || 'CSV import failed.' });
       } else {
+        setCsvPreview(null);
+        if (Array.isArray(data.backups)) setBackups(data.backups);
         setStatusBanner({
           type: 'ok',
-          text: `CSV import complete: ${data.updatedCount} service(s) updated, ${data.skippedCount} empty row(s) skipped${
-            data.unknownIds?.length ? ` (${data.unknownIds.length} unknown id(s))` : ''
-          }.`,
+          text: `CSV imported safely (${data.updatedCount} updated, ${data.completeCount} complete/eligible, ${data.incompleteCount} noindex; auto-backup saved: ${data.backupId}).`,
         });
         await fetchFacts(selectedServiceId);
       }
     } catch {
-      setStatusBanner({ type: 'err', text: 'Failed to parse or upload CSV file.' });
+      setStatusBanner({ type: 'err', text: 'Network error while applying CSV import.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRollbackBackup = async (backupId: string) => {
+    setSaving(true);
+    setStatusBanner(null);
+    try {
+      const res = await fetch('/api/staff/service-facts/rollback', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${getToken()}`,
+        },
+        body: JSON.stringify({ backupId }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setStatusBanner({ type: 'err', text: data.error || 'Rollback failed.' });
+      } else {
+        setPendingRollbackId(null);
+        if (Array.isArray(data.backups)) setBackups(data.backups);
+        setStatusBanner({
+          type: 'ok',
+          text: `Rolled back to backup ${backupId} (${data.restoredCount} override(s) restored; safety copy ${data.safetyBackupId} saved).`,
+        });
+        await fetchFacts(selectedServiceId);
+      }
+    } catch {
+      setStatusBanner({ type: 'err', text: 'Network error during rollback.' });
     } finally {
       setSaving(false);
     }
@@ -513,7 +643,16 @@ export default function AdminServiceFactsTab({ adminToken }: AdminServiceFactsTa
               className="px-3 py-2 rounded-xl border border-[#1F9D6B]/40 bg-emerald-50 hover:bg-emerald-100 text-[#1F9D6B] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>Import CSV</span>
+              <span>Preview &amp; Import CSV</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowBackupsPanel((prev) => !prev)}
+              className="px-3 py-2 rounded-xl border border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Backups &amp; Rollback ({backups.length})</span>
             </button>
 
             <button
@@ -595,6 +734,221 @@ export default function AdminServiceFactsTab({ adminToken }: AdminServiceFactsTa
         </div>
       )}
 
+      {/* CSV Dry-Run Preview & Validation Panel */}
+      {csvPreview && (
+        <div className="bg-white border-2 border-[#1F9D6B] rounded-2xl p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="text-sm sm:text-base font-extrabold text-[#111827] m-0">
+                CSV Import Preview &amp; Validation — {csvPreview.fileName}
+              </h3>
+              <p className="text-xs text-[#64748B] m-0 mt-1">
+                No database changes have been written yet. All CSV <code className="font-mono">price</code> values are treated as <strong>Final Customer Prices</strong> (government fees are never added twice). An automatic rollback backup is saved before applying.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCsvPreview(null)}
+              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 cursor-pointer"
+              aria-label="Close CSV preview"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-xs">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+              <div className="text-[10px] font-semibold uppercase text-slate-500">Matched IDs</div>
+              <div className="text-base font-extrabold text-[#111827]">{csvPreview.summary.matchedCount}</div>
+            </div>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5">
+              <div className="text-[10px] font-semibold uppercase text-emerald-700">Price Updates</div>
+              <div className="text-base font-extrabold text-emerald-800">{csvPreview.summary.priceChangedCount}</div>
+            </div>
+            <div className="rounded-xl border border-sky-200 bg-sky-50 p-2.5">
+              <div className="text-[10px] font-semibold uppercase text-sky-700">Complete / Eligible</div>
+              <div className="text-base font-extrabold text-sky-800">{csvPreview.summary.projectedCompleteCount}</div>
+            </div>
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5">
+              <div className="text-[10px] font-semibold uppercase text-amber-700">Held Noindex</div>
+              <div className="text-base font-extrabold text-amber-800">{csvPreview.summary.projectedIncompleteCount}</div>
+            </div>
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-2.5">
+              <div className="text-[10px] font-semibold uppercase text-rose-700">Duplicate IDs Blocked</div>
+              <div className="text-base font-extrabold text-rose-800">{csvPreview.summary.duplicateIdsInCsv.length}</div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+              <div className="text-[10px] font-semibold uppercase text-slate-500">Unknown IDs Skipped</div>
+              <div className="text-base font-extrabold text-slate-800">{csvPreview.summary.unknownIds.length}</div>
+            </div>
+          </div>
+
+          {(csvPreview.summary.duplicateIdsInCsv.length > 0 || csvPreview.summary.unknownIds.length > 0) && (
+            <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900 space-y-1">
+              {csvPreview.summary.duplicateIdsInCsv.length > 0 && (
+                <div>
+                  <strong>Duplicate IDs ignored (first row kept):</strong> {csvPreview.summary.duplicateIdsInCsv.join(', ')}
+                </div>
+              )}
+              {csvPreview.summary.unknownIds.length > 0 && (
+                <div>
+                  <strong>Unknown IDs skipped (no duplicate services created):</strong> {csvPreview.summary.unknownIds.join(', ')}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="max-h-[320px] overflow-auto border border-slate-200 rounded-xl">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-slate-50 sticky top-0 border-b border-slate-200">
+                <tr>
+                  <th className="p-2 font-bold">Service ID &amp; Name</th>
+                  <th className="p-2 font-bold">Old Price</th>
+                  <th className="p-2 font-bold">New Final Price</th>
+                  <th className="p-2 font-bold">Words</th>
+                  <th className="p-2 font-bold">Status &amp; Warnings</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {csvPreview.previewRows.map((row) => (
+                  <tr key={row.id} className="hover:bg-slate-50">
+                    <td className="p-2">
+                      <div className="font-bold text-[#111827]">{row.name}</div>
+                      <div className="text-[10px] font-mono text-slate-500">{row.id}</div>
+                    </td>
+                    <td className="p-2 text-slate-500">{row.oldPrice || '—'}</td>
+                    <td className="p-2 font-bold text-[#1F9D6B]">
+                      {row.newPrice || '—'}
+                      {row.priceChanged && (
+                        <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
+                          UPDATED
+                        </span>
+                      )}
+                    </td>
+                    <td className="p-2 font-mono">{row.wordCount}w</td>
+                    <td className="p-2 space-y-0.5">
+                      {row.isComplete ? (
+                        <span className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">
+                          COMPLETE · ELIGIBLE
+                        </span>
+                      ) : row.complianceReviewRequired ? (
+                        <span className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-800">
+                          COMPLIANCE HOLD (NOINDEX)
+                        </span>
+                      ) : row.officialVerificationPending ? (
+                        <span className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                          VERIFY FEE/SCOPE (NOINDEX)
+                        </span>
+                      ) : (
+                        <span className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                          INCOMPLETE (NOINDEX)
+                        </span>
+                      )}
+                      {row.warnings.map((w, i) => (
+                        <div key={i} className="text-[10px] text-amber-800">
+                          {w}
+                        </div>
+                      ))}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setCsvPreview(null)}
+              disabled={saving}
+              className="px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold cursor-pointer hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={saving || csvPreview.summary.matchedCount === 0}
+              onClick={handleConfirmCsvImport}
+              className="px-4 py-2 rounded-xl bg-[#1F9D6B] hover:bg-[#178257] disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>Create Auto-Backup &amp; Apply {csvPreview.summary.matchedCount} Services</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Automatic Backups & One-Click Rollback Drawer */}
+      {showBackupsPanel && (
+        <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-extrabold text-[#111827] m-0 flex items-center gap-1.5">
+              <History className="w-4 h-4 text-[#101A36]" />
+              <span>Automatic CSV Backups &amp; Rollback</span>
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowBackupsPanel(false)}
+              className="p-1 rounded-lg hover:bg-slate-100 cursor-pointer"
+              aria-label="Close backups panel"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          {backups.length === 0 ? (
+            <p className="text-xs text-[#64748B] m-0">
+              No CSV backup snapshots saved yet. Every CSV import automatically creates a timestamped rollback snapshot here before applying updates.
+            </p>
+          ) : (
+            <div className="space-y-2 max-h-[240px] overflow-auto">
+              {backups.map((b) => (
+                <div
+                  key={b.backupId}
+                  className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <div className="font-bold text-[#111827]">{b.reason}</div>
+                    <div className="text-[11px] text-[#64748B] font-mono">
+                      {b.backupId} · {new Date(b.createdAt).toLocaleString()} · by {b.actor} · {b.overrideCount} stored overrides
+                    </div>
+                  </div>
+                  {pendingRollbackId === b.backupId ? (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => handleRollbackBackup(b.backupId)}
+                        className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        Confirm Rollback
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => setPendingRollbackId(null)}
+                        className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setPendingRollbackId(b.backupId)}
+                      className="px-3 py-1.5 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Rollback</span>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {subMode === 'services' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* Priority Queue Column */}
@@ -656,20 +1010,29 @@ export default function AdminServiceFactsTab({ adminToken }: AdminServiceFactsTa
                         #{svc.priorityRank}
                         {svc.demandScore > 0 ? ` · score ${svc.demandScore}` : ''}
                       </span>
-                      {svc.isComplete ? (
+                      {svc.isIndexable ? (
                         <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-700">
-                          INDEXABLE
+                          INDEXED
+                        </span>
+                      ) : svc.isComplete ? (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-teal-100 text-teal-800">
+                          READY TO INDEX
+                        </span>
+                      ) : svc.complianceReviewRequired ? (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 inline-flex items-center gap-0.5">
+                          <ShieldAlert className="w-2.5 h-2.5" />
+                          COMPLIANCE
                         </span>
                       ) : (
                         <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
-                          [VERIFY] {svc.missingFields.length}
+                          REVIEW {svc.missingFields.length}
                         </span>
                       )}
                     </div>
                     <div className="text-xs font-bold text-[#111827] mt-1 truncate">{svc.name}</div>
                     <div className="text-[10px] font-mono text-[#64748B] flex items-center justify-between mt-0.5">
-                      <span className="truncate">{svc.id}</span>
-                      <span>{svc.wordCount} / 400w</span>
+                      <span className="truncate">{svc.price || svc.id}</span>
+                      <span>{svc.wordCount}w</span>
                     </div>
                   </button>
                 );
@@ -773,7 +1136,23 @@ export default function AdminServiceFactsTab({ adminToken }: AdminServiceFactsTa
 
                   <div>
                     <label className="block font-bold mb-1">
-                      3. Official Government Fee{' '}
+                      3. Final Customer Price (All-Inclusive){' '}
+                      {isMissingStaffVal(finalPrice) && (
+                        <span className="text-amber-700 font-mono">[VERIFY]</span>
+                      )}
+                    </label>
+                    <input
+                      type="text"
+                      value={finalPrice}
+                      onChange={(e) => setFinalPrice(e.target.value)}
+                      placeholder="e.g. ₹150 or Black and white ₹5 | Colour ₹10"
+                      className="w-full px-3 py-2 rounded-lg border border-[#CBD5E1] font-bold text-[#1F9D6B]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold mb-1">
+                      4. Official Government Fee{' '}
                       {isMissingStaffVal(officialFee) && (
                         <span className="text-amber-700 font-mono">[VERIFY]</span>
                       )}

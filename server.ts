@@ -31,6 +31,10 @@ import {
   ServiceClusterHubOverride,
 } from './src/utils/serviceMetadata';
 import {
+  computeServicePricingBreakdown,
+  parseFinalCustomerPrice,
+} from './src/utils/servicePricing';
+import {
   GUIDE_ARTICLES as ALL_GUIDE_ARTICLES,
   PUBLISHED_GUIDE_ARTICLES as STATIC_PUBLISHED_GUIDES,
   GuideArticle,
@@ -172,6 +176,9 @@ import {
   bulkNoindexPostIds,
   getServiceHealthOverrides,
   upsertServiceHealthOverride,
+  createServiceFactsBackupSnapshot,
+  listServiceFactsBackups,
+  restoreServiceFactsBackupSnapshot,
   getApprovedServiceMerges,
   approveServiceMergeGroup,
   revertServiceMergeGroup,
@@ -1119,8 +1126,8 @@ app.post('/api/payu/initiate', async (req: Request, res: Response) => {
       });
     }
 
-    // 1. Authoritative Server-Side Price Calculation (Never trust client-submitted amount)
-    const priceInfo = calculateAuthoritativePrice(cleanService, userCategory, deliveryOption);
+    // 1. Authoritative Server-Side Price Calculation (Never trust client-submitted amount; uses live merged CSV prices)
+    const priceInfo = calculateAuthoritativePrice(cleanService, userCategory, deliveryOption, getAllMergedServices());
     const amountFormatted = priceInfo.totalAmount.toFixed(2);
 
     // 2. Resolve or generate valid application reference
@@ -6270,15 +6277,42 @@ function getAllMergedServices(): ServiceItem[] {
         requirements: Array.isArray(ov.requirements) ? ov.requirements : next.requirements,
         estimatedTime: ov.estimatedTime !== undefined ? ov.estimatedTime : next.estimatedTime,
         price: ov.price !== undefined ? ov.price : next.price,
+        totalCustomerPrice:
+          ov.totalCustomerPrice !== undefined
+            ? ov.totalCustomerPrice
+            : ov.price !== undefined
+              ? ov.price
+              : next.totalCustomerPrice,
         feeLines: Array.isArray(ov.feeLines) ? ov.feeLines : next.feeLines,
         officialUrl: ov.officialUrl !== undefined ? ov.officialUrl : next.officialUrl,
         stepFlow: Array.isArray(ov.stepFlow) ? ov.stepFlow : next.stepFlow,
         staffChecks: Array.isArray(ov.staffChecks) ? ov.staffChecks : next.staffChecks,
         rejectionReasons: Array.isArray(ov.rejectionReasons) ? ov.rejectionReasons : next.rejectionReasons,
+        isFreeOfficialPortal:
+          ov.isFreeOfficialPortal !== undefined ? ov.isFreeOfficialPortal : next.isFreeOfficialPortal,
+        complianceReviewRequired:
+          ov.complianceReviewRequired !== undefined
+            ? ov.complianceReviewRequired
+            : next.complianceReviewRequired,
+        complianceNote: ov.complianceNote !== undefined ? ov.complianceNote : next.complianceNote,
+        officialVerificationPending:
+          ov.officialVerificationPending !== undefined
+            ? ov.officialVerificationPending
+            : next.officialVerificationPending,
+        officialVerificationNote:
+          ov.officialVerificationNote !== undefined
+            ? ov.officialVerificationNote
+            : next.officialVerificationNote,
+        howCscDostAssists:
+          ov.howCscDostAssists !== undefined ? ov.howCscDostAssists : next.howCscDostAssists,
         verifiedBy: ov.verifiedBy || next.verifiedBy,
         lastVerifiedDate: ov.lastVerifiedDate !== undefined ? ov.lastVerifiedDate : next.lastVerifiedDate,
         updatedAt: ov.updatedAt || next.updatedAt,
       };
+      if (ov.price !== undefined || ov.totalCustomerPrice !== undefined || ov.officialFee !== undefined) {
+        const refreshedPricing = computeServicePricingBreakdown(next);
+        next.feeLines = refreshedPricing.feeLines;
+      }
     }
     if (clusterTarget && !next.duplicateOfId) {
       next.duplicateOfId = clusterTarget;
@@ -7456,6 +7490,7 @@ app.get('/api/staff/service-facts', authenticateAdmin, (_req: Request, res: Resp
       category: svc.category,
       description: svc.description,
       legacyPriceNote: svc.price || '',
+      price: facts.finalCustomerPrice || svc.price || '',
       issuingAuthority: facts.authorityFromStoredData ? facts.issuingAuthority : '',
       officialFee: facts.officialFeeFromStoredData ? facts.officialFee : '',
       cscCharge: facts.cscChargeFromStoredData ? facts.cscCharge : '',
@@ -7467,12 +7502,24 @@ app.get('/api/staff/service-facts', authenticateAdmin, (_req: Request, res: Resp
       staffChecks: facts.staffChecks,
       officialUrl: facts.officialUrlFromStoredData ? facts.officialPortalUrl : '',
       lastVerifiedDate: facts.lastVerifiedFromStoredData ? facts.lastVerifiedDate : '',
+      isFreeOfficialPortal: facts.isFreeOfficialPortal,
+      complianceReviewRequired: facts.complianceReviewRequired,
+      complianceNote: facts.complianceNote,
+      officialVerificationPending: facts.officialVerificationPending,
+      officialVerificationNote: facts.officialVerificationNote,
       wordCount,
       missingFields: validation.missingFields,
       validationErrors: validation.errors,
       isComplete: validation.canPublish,
-      isIndexable: validation.canPublish && !svc.robotsNoindex && !svc.duplicateOfId,
-      robotsNoindex: Boolean(svc.robotsNoindex || !validation.canPublish),
+      eligibleForIndexing: validation.canPublish && !svc.duplicateOfId,
+      isIndexable:
+        validation.canPublish &&
+        svc.indexingApproved === true &&
+        !svc.robotsNoindex &&
+        !svc.duplicateOfId,
+      robotsNoindex: Boolean(
+        svc.robotsNoindex || !validation.canPublish || svc.indexingApproved !== true
+      ),
       duplicateOfId: svc.duplicateOfId || '',
       clusterId: getClusterForServiceId(svc.id)?.clusterId || '',
     };
@@ -7508,9 +7555,14 @@ app.get('/api/staff/service-facts', authenticateAdmin, (_req: Request, res: Resp
     success: true,
     totalServices: enriched.length,
     completeCount: enriched.filter((s) => s.isComplete).length,
+    incompleteCount: enriched.filter((s) => !s.isComplete).length,
+    complianceHeldCount: enriched.filter((s) => s.complianceReviewRequired).length,
+    officialPendingCount: enriched.filter((s) => s.officialVerificationPending).length,
+    eligibleForIndexingCount: enriched.filter((s) => s.eligibleForIndexing).length,
     indexableCount: enriched.filter((s) => s.isIndexable).length,
     services: enriched,
     clusters,
+    backups: listServiceFactsBackups(),
     logs: getContentHealthLogs(40),
   });
 });
@@ -7535,10 +7587,10 @@ app.post('/api/staff/service-facts/save', authenticateAdmin, (req: Request, res:
     body.officialFee !== undefined ? sanitizeStaffCsvText(body.officialFee) : (target.officialFee || '');
   const nextCscCharge =
     body.cscCharge !== undefined ? sanitizeStaffCsvText(body.cscCharge) : (target.cscCharge || '');
-
-  const computedFeeLines: string[] = [];
-  if (nextOfficialFee) computedFeeLines.push(`Official Fee: ${nextOfficialFee}`);
-  if (nextCscCharge) computedFeeLines.push(`CSC DOST Charge: ${nextCscCharge}`);
+  const rawPriceInput =
+    body.price !== undefined ? sanitizeStaffCsvText(body.price) : (target.totalCustomerPrice || target.price || '');
+  const parsedPrice = parseFinalCustomerPrice(rawPriceInput);
+  const nextPrice = parsedPrice.isValid ? parsedPrice.display : (target.price || '');
 
   const candidateService: ServiceItem = {
     ...target,
@@ -7547,7 +7599,8 @@ app.post('/api/staff/service-facts/save', authenticateAdmin, (req: Request, res:
     issuingAuthority: body.issuingAuthority !== undefined ? sanitizeStaffCsvText(body.issuingAuthority) : target.issuingAuthority,
     officialFee: nextOfficialFee,
     cscCharge: nextCscCharge,
-    feeLines: computedFeeLines.length > 0 ? computedFeeLines : target.feeLines,
+    price: nextPrice,
+    totalCustomerPrice: nextPrice,
     estimatedTime: body.estimatedTime !== undefined ? sanitizeStaffCsvText(body.estimatedTime) : target.estimatedTime,
     eligibility: body.eligibility !== undefined ? sanitizeStaffCsvText(body.eligibility) : target.eligibility,
     requirements: body.requirements !== undefined ? splitStaffListInput(body.requirements) : target.requirements,
@@ -7559,6 +7612,7 @@ app.post('/api/staff/service-facts/save', authenticateAdmin, (req: Request, res:
     verifiedBy: actor,
     updatedAt: nowDate,
   };
+  candidateService.feeLines = computeServicePricingBreakdown(candidateService).feeLines;
 
   const wordCount = extractMainTextWordCount(renderServiceSubstantiveHtml(candidateService)).wordCount;
   const check = validateServiceReadyToPublish(candidateService, wordCount);
@@ -7566,22 +7620,32 @@ app.post('/api/staff/service-facts/save', authenticateAdmin, (req: Request, res:
   if (requireComplete && !check.canPublish) {
     return res.status(400).json({
       success: false,
-      error: check.errors[0] || 'Complete all 11 fields and reach 400+ words before marking indexable.',
+      error: check.errors[0] || 'Complete all verified fields and reach 400+ words before marking indexable.',
       errors: check.errors,
       missingFields: check.missingFields,
       wordCount,
     });
   }
 
+  const nextIndexingApproved =
+    check.canPublish && !target.duplicateOfId
+      ? requireComplete
+        ? true
+        : target.indexingApproved === true
+      : false;
+
   const saved = upsertServiceHealthOverride({
     id: serviceId,
     publicationStatus: 'published',
-    robotsNoindex: target.duplicateOfId ? true : !check.canPublish,
+    robotsNoindex: target.duplicateOfId ? true : !nextIndexingApproved,
+    indexingApproved: nextIndexingApproved,
     name: candidateService.name,
     description: candidateService.description,
     issuingAuthority: candidateService.issuingAuthority,
     officialFee: candidateService.officialFee,
     cscCharge: candidateService.cscCharge,
+    price: candidateService.price,
+    totalCustomerPrice: candidateService.totalCustomerPrice,
     feeLines: candidateService.feeLines,
     estimatedTime: candidateService.estimatedTime,
     eligibility: candidateService.eligibility,
@@ -7602,8 +7666,8 @@ app.post('/api/staff/service-facts/save', authenticateAdmin, (req: Request, res:
     actor,
     timestamp: new Date().toISOString(),
     details: check.canPublish
-      ? `Service Facts complete (${wordCount} words) — /service/${serviceId} now indexable`
-      : `Saved Service Facts draft (${wordCount} words, ${check.missingFields.length} field(s) remaining)`,
+      ? `Service Facts complete (${wordCount} words, price: ${candidateService.price}) — ${nextIndexingApproved ? 'indexable' : 'eligible for indexing review'}`
+      : `Saved Service Facts draft (${wordCount} words, ${check.missingFields.length} item(s) pending)`,
   });
 
   res.json({
@@ -7611,6 +7675,7 @@ app.post('/api/staff/service-facts/save', authenticateAdmin, (req: Request, res:
     override: saved,
     wordCount,
     isComplete: check.canPublish,
+    isIndexable: nextIndexingApproved,
     missingFields: check.missingFields,
     errors: check.errors,
   });
@@ -7652,6 +7717,7 @@ app.get('/api/staff/service-facts/export.csv', authenticateAdmin, (_req: Request
     'lastVerifiedDate',
     'wordCount',
     'isComplete',
+    'price',
   ];
 
   const rows = [headers.join(',')];
@@ -7659,6 +7725,11 @@ app.get('/api/staff/service-facts/export.csv', authenticateAdmin, (_req: Request
     const facts = deriveStoredServiceFacts(svc);
     const wordCount = extractMainTextWordCount(renderServiceSubstantiveHtml(svc)).wordCount;
     const ready = validateServiceReadyToPublish(svc, wordCount).canPublish;
+    const exportPrice = facts.pricingBreakdown.isMultiRate
+      ? facts.pricingBreakdown.finalCustomerPriceDisplay
+      : facts.pricingBreakdown.finalCustomerPriceNumeric !== null
+        ? String(facts.pricingBreakdown.finalCustomerPriceNumeric)
+        : facts.finalCustomerPrice || svc.price || '';
     const row = [
       svc.id,
       svc.name,
@@ -7678,6 +7749,7 @@ app.get('/api/staff/service-facts/export.csv', authenticateAdmin, (_req: Request
       facts.lastVerifiedFromStoredData ? facts.lastVerifiedDate : '',
       wordCount,
       ready ? 'YES' : 'NO',
+      exportPrice,
     ];
     rows.push(row.map(csvCell).join(','));
   });
@@ -7687,20 +7759,34 @@ app.get('/api/staff/service-facts/export.csv', authenticateAdmin, (_req: Request
   res.send(rows.join('\n'));
 });
 
-app.post('/api/staff/service-facts/import', authenticateAdmin, (req: Request, res: Response) => {
-  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
-  if (rows.length === 0) {
-    return res.status(400).json({ success: false, error: 'No CSV rows supplied.' });
-  }
-
-  const allServices = getAllMergedServices();
+function buildServiceCsvImportPlan(
+  rows: Array<Record<string, unknown>>,
+  allServices: ServiceItem[],
+  actor: string,
+  nowDate: string
+) {
   const byId = new Map(allServices.map((s) => [s.id, s]));
-  const actor = (req as any).adminUser?.email || (req as any).adminUser?.username || 'Staff Admin';
-  const nowDate = new Date().toISOString().slice(0, 10);
-
-  let updatedCount = 0;
-  let skippedCount = 0;
+  const seenIds = new Set<string>();
+  const duplicateIdsInCsv: string[] = [];
   const unknownIds: string[] = [];
+  let skippedCount = 0;
+
+  const planned: Array<{
+    id: string;
+    name: string;
+    existing: ServiceItem;
+    candidate: ServiceItem;
+    wordCount: number;
+    check: ReturnType<typeof validateServiceReadyToPublish>;
+    oldPrice: string;
+    newPrice: string;
+    priceChanged: boolean;
+    warnings: string[];
+    isFreeOfficialPortal: boolean;
+    complianceReviewRequired: boolean;
+    officialVerificationPending: boolean;
+    changedFields: string[];
+  }> = [];
 
   for (const row of rows) {
     const id = String(row?.id || '').trim();
@@ -7708,6 +7794,12 @@ app.post('/api/staff/service-facts/import', authenticateAdmin, (req: Request, re
       skippedCount++;
       continue;
     }
+    if (seenIds.has(id)) {
+      if (!duplicateIdsInCsv.includes(id)) duplicateIdsInCsv.push(id);
+      continue;
+    }
+    seenIds.add(id);
+
     const existing = byId.get(id);
     if (!existing) {
       unknownIds.push(id);
@@ -7717,6 +7809,7 @@ app.post('/api/staff/service-facts/import', authenticateAdmin, (req: Request, re
     const issuingAuthority = sanitizeStaffCsvText(row.issuingAuthority);
     const officialFee = sanitizeStaffCsvText(row.officialFee);
     const cscCharge = sanitizeStaffCsvText(row.cscCharge);
+    const rawPriceCell = sanitizeStaffCsvText(row.price ?? row.totalCustomerPrice ?? row.finalPrice);
     const estimatedTime = sanitizeStaffCsvText(row.estimatedTime);
     const eligibility = sanitizeStaffCsvText(row.eligibility);
     const requirements = splitStaffListInput(row.requirements);
@@ -7730,6 +7823,7 @@ app.post('/api/staff/service-facts/import', authenticateAdmin, (req: Request, re
       issuingAuthority ||
         officialFee ||
         cscCharge ||
+        rawPriceCell ||
         estimatedTime ||
         eligibility ||
         requirements.length ||
@@ -7744,40 +7838,234 @@ app.post('/api/staff/service-facts/import', authenticateAdmin, (req: Request, re
       continue;
     }
 
+    const parsedIncomingPrice = parseFinalCustomerPrice(rawPriceCell);
+    const oldPricing = computeServicePricingBreakdown(existing);
+    const oldPrice = oldPricing.finalCustomerPriceDisplay || existing.price || '';
+    const nextPrice = parsedIncomingPrice.isValid
+      ? parsedIncomingPrice.display
+      : oldPrice;
+
+    // Merge non-blank CSV facts with existing verified data (blank CSV cells never wipe verified facts)
     const nextOfficialFee = officialFee || existing.officialFee || '';
-    const nextCscCharge = cscCharge || existing.cscCharge || '';
-    const nextFeeLines: string[] = [];
-    if (nextOfficialFee) nextFeeLines.push(`Official Fee: ${nextOfficialFee}`);
-    if (nextCscCharge) nextFeeLines.push(`CSC DOST Charge: ${nextCscCharge}`);
+    const nextEstimatedTime = estimatedTime || existing.estimatedTime || '';
+    const nextOfficialUrl =
+      officialUrl && /^https?:\/\//i.test(officialUrl)
+        ? officialUrl
+        : existing.officialUrl || '';
+    // Keep existing verified requirements/steps/rejectionReasons/staffChecks if they are already richer,
+    // while accepting explicit CSV edits when existing is blank.
+    const nextRequirements =
+      existing.requirements && existing.requirements.length >= requirements.length && existing.requirements.length > 0
+        ? existing.requirements
+        : requirements.length > 0
+          ? requirements
+          : existing.requirements;
+    const nextStepFlow =
+      existing.stepFlow && existing.stepFlow.length >= stepFlow.length && existing.stepFlow.length > 0
+        ? existing.stepFlow
+        : stepFlow.length > 0
+          ? stepFlow
+          : existing.stepFlow;
+    const nextRejectionReasons =
+      existing.rejectionReasons && existing.rejectionReasons.length >= rejectionReasons.length && existing.rejectionReasons.length > 0
+        ? existing.rejectionReasons
+        : rejectionReasons.length > 0
+          ? rejectionReasons
+          : existing.rejectionReasons;
+    const nextStaffChecks =
+      existing.staffChecks && existing.staffChecks.length >= staffChecks.length && existing.staffChecks.length > 0
+        ? existing.staffChecks
+        : staffChecks.length > 0
+          ? staffChecks
+          : existing.staffChecks;
 
     const candidate: ServiceItem = {
       ...existing,
-      issuingAuthority: issuingAuthority || existing.issuingAuthority,
+      issuingAuthority: existing.issuingAuthority || issuingAuthority,
       officialFee: nextOfficialFee || undefined,
-      cscCharge: nextCscCharge || undefined,
-      feeLines: nextFeeLines.length > 0 ? nextFeeLines : existing.feeLines,
-      estimatedTime: estimatedTime || existing.estimatedTime,
-      eligibility: eligibility || existing.eligibility,
-      requirements: requirements.length > 0 ? requirements : existing.requirements,
-      stepFlow: stepFlow.length > 0 ? stepFlow : existing.stepFlow,
-      rejectionReasons: rejectionReasons.length > 0 ? rejectionReasons : existing.rejectionReasons,
-      staffChecks: staffChecks.length > 0 ? staffChecks : existing.staffChecks,
-      officialUrl: officialUrl || existing.officialUrl,
-      lastVerifiedDate: lastVerifiedDate || existing.lastVerifiedDate,
+      cscCharge: cscCharge || existing.cscCharge || undefined,
+      price: nextPrice,
+      totalCustomerPrice: nextPrice,
+      estimatedTime: nextEstimatedTime,
+      eligibility: existing.eligibility || eligibility,
+      requirements: nextRequirements,
+      stepFlow: nextStepFlow,
+      rejectionReasons: nextRejectionReasons,
+      staffChecks: nextStaffChecks,
+      officialUrl: nextOfficialUrl || undefined,
+      // Never artificially invent a verification date if neither CSV nor existing record has one
+      lastVerifiedDate: lastVerifiedDate || existing.lastVerifiedDate || undefined,
       verifiedBy: actor,
       updatedAt: nowDate,
     };
 
+    const pricing = computeServicePricingBreakdown(candidate);
+    candidate.feeLines = pricing.feeLines;
+    if (!cscCharge && pricing.derivedAssistanceDisplay) {
+      candidate.cscCharge = pricing.derivedAssistanceDisplay;
+    }
+
     const wordCount = extractMainTextWordCount(renderServiceSubstantiveHtml(candidate)).wordCount;
     const check = validateServiceReadyToPublish(candidate, wordCount);
+
+    const warnings: string[] = [];
+    if (rawPriceCell && !parsedIncomingPrice.isValid) {
+      warnings.push(`Unrecognized price value "${rawPriceCell}" — kept existing price.`);
+    }
+    if (
+      pricing.finalCustomerPriceNumeric !== null &&
+      pricing.fixedOfficialFeeRupees !== null &&
+      pricing.finalCustomerPriceNumeric < pricing.fixedOfficialFeeRupees
+    ) {
+      warnings.push(
+        `Final price (${pricing.finalCustomerPriceDisplay}) is lower than fixed official fee (₹${pricing.fixedOfficialFeeRupees}). Verify tariff.`
+      );
+    }
+    if (candidate.complianceReviewRequired) {
+      warnings.push('Compliance review hold — remains noindex until manually cleared.');
+    }
+    if (candidate.officialVerificationPending) {
+      warnings.push('Official fee/scope varies by authority — remains noindex until verified.');
+    }
+    if (!check.canPublish && !candidate.complianceReviewRequired && !candidate.officialVerificationPending) {
+      warnings.push(`Incomplete (${check.missingFields.join(', ') || `${wordCount}w`}) — remains noindex.`);
+    }
+
+    const changedFields: string[] = [];
+    if (oldPrice !== nextPrice) changedFields.push('price');
+    if (officialFee && officialFee !== (existing.officialFee || '')) changedFields.push('officialFee');
+    if (cscCharge && cscCharge !== (existing.cscCharge || '')) changedFields.push('cscCharge');
+    if (estimatedTime && estimatedTime !== (existing.estimatedTime || '')) changedFields.push('estimatedTime');
+    if (officialUrl && officialUrl !== (existing.officialUrl || '')) changedFields.push('officialUrl');
+    if (lastVerifiedDate && lastVerifiedDate !== (existing.lastVerifiedDate || '')) changedFields.push('lastVerifiedDate');
+
+    planned.push({
+      id,
+      name: candidate.name,
+      existing,
+      candidate,
+      wordCount,
+      check,
+      oldPrice,
+      newPrice: nextPrice,
+      priceChanged: oldPrice !== nextPrice,
+      warnings,
+      isFreeOfficialPortal: pricing.isFreeOfficialPortal,
+      complianceReviewRequired: Boolean(candidate.complianceReviewRequired),
+      officialVerificationPending: Boolean(candidate.officialVerificationPending),
+      changedFields,
+    });
+  }
+
+  return { planned, skippedCount, duplicateIdsInCsv, unknownIds };
+}
+
+app.post('/api/staff/service-facts/import/preview', authenticateAdmin, (req: Request, res: Response) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  if (rows.length === 0) {
+    return res.status(400).json({ success: false, error: 'No CSV rows supplied for preview.' });
+  }
+  if (rows.length > 500) {
+    return res.status(400).json({ success: false, error: 'CSV exceeds maximum supported row limit (500).' });
+  }
+
+  const allServices = getAllMergedServices();
+  const actor = (req as any).adminUser?.email || (req as any).adminUser?.username || 'Staff Admin';
+  const nowDate = new Date().toISOString().slice(0, 10);
+  const { planned, skippedCount, duplicateIdsInCsv, unknownIds } = buildServiceCsvImportPlan(
+    rows,
+    allServices,
+    actor,
+    nowDate
+  );
+
+  res.json({
+    success: true,
+    summary: {
+      totalCsvRows: rows.length,
+      matchedCount: planned.length,
+      priceChangedCount: planned.filter((p) => p.priceChanged).length,
+      skippedCount,
+      duplicateIdsInCsv,
+      unknownIds,
+      projectedCompleteCount: planned.filter((p) => p.check.canPublish).length,
+      projectedIncompleteCount: planned.filter((p) => !p.check.canPublish).length,
+      complianceHeldCount: planned.filter((p) => p.complianceReviewRequired).length,
+      officialPendingCount: planned.filter((p) => p.officialVerificationPending).length,
+      warningCount: planned.filter((p) => p.warnings.length > 0).length,
+    },
+    previewRows: planned.map((p) => ({
+      id: p.id,
+      name: p.name,
+      oldPrice: p.oldPrice,
+      newPrice: p.newPrice,
+      priceChanged: p.priceChanged,
+      wordCount: p.wordCount,
+      isComplete: p.check.canPublish,
+      missingFields: p.check.missingFields,
+      isFreeOfficialPortal: p.isFreeOfficialPortal,
+      complianceReviewRequired: p.complianceReviewRequired,
+      officialVerificationPending: p.officialVerificationPending,
+      changedFields: p.changedFields,
+      warnings: p.warnings,
+    })),
+  });
+});
+
+app.post('/api/staff/service-facts/import', authenticateAdmin, (req: Request, res: Response) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  if (rows.length === 0) {
+    return res.status(400).json({ success: false, error: 'No CSV rows supplied.' });
+  }
+  if (rows.length > 500) {
+    return res.status(400).json({ success: false, error: 'CSV exceeds maximum supported row limit (500).' });
+  }
+
+  const allServices = getAllMergedServices();
+  const actor = (req as any).adminUser?.email || (req as any).adminUser?.username || 'Staff Admin';
+  const nowDate = new Date().toISOString().slice(0, 10);
+
+  const { planned, skippedCount, duplicateIdsInCsv, unknownIds } = buildServiceCsvImportPlan(
+    rows,
+    allServices,
+    actor,
+    nowDate
+  );
+
+  if (planned.length === 0) {
+    return res.status(400).json({
+      success: false,
+      error: 'No valid existing service IDs matched in uploaded CSV.',
+      unknownIds,
+      duplicateIdsInCsv,
+      skippedCount,
+    });
+  }
+
+  // Mandatory automatic pre-import backup snapshot for safe one-click rollback
+  const backup = createServiceFactsBackupSnapshot(
+    actor,
+    `Automatic pre-import backup before applying ${planned.length} CSV row(s)`,
+    planned.length
+  );
+
+  let updatedCount = 0;
+  for (const item of planned) {
+    const { id, existing, candidate, check } = item;
+    // Never auto-flip live indexing during CSV import; preserve prior admin approval ONLY if still complete & compliant
+    const preserveApproved =
+      existing.indexingApproved === true && check.canPublish && !existing.duplicateOfId;
 
     upsertServiceHealthOverride({
       id,
       publicationStatus: 'published',
-      robotsNoindex: existing.duplicateOfId ? true : !check.canPublish,
+      robotsNoindex: existing.duplicateOfId ? true : !preserveApproved,
+      indexingApproved: preserveApproved,
       issuingAuthority: candidate.issuingAuthority,
       officialFee: candidate.officialFee,
       cscCharge: candidate.cscCharge,
+      price: candidate.price,
+      totalCustomerPrice: candidate.totalCustomerPrice,
       feeLines: candidate.feeLines,
       estimatedTime: candidate.estimatedTime,
       eligibility: candidate.eligibility,
@@ -7786,6 +8074,12 @@ app.post('/api/staff/service-facts/import', authenticateAdmin, (req: Request, re
       rejectionReasons: candidate.rejectionReasons,
       staffChecks: candidate.staffChecks,
       officialUrl: candidate.officialUrl,
+      isFreeOfficialPortal: candidate.isFreeOfficialPortal,
+      complianceReviewRequired: candidate.complianceReviewRequired,
+      complianceNote: candidate.complianceNote,
+      officialVerificationPending: candidate.officialVerificationPending,
+      officialVerificationNote: candidate.officialVerificationNote,
+      howCscDostAssists: candidate.howCscDostAssists,
       lastVerifiedDate: candidate.lastVerifiedDate,
       verifiedBy: actor,
       updatedAt: nowDate,
@@ -7800,15 +8094,66 @@ app.post('/api/staff/service-facts/import', authenticateAdmin, (req: Request, re
       action: 'service_csv_import',
       actor,
       timestamp: new Date().toISOString(),
-      details: `Imported verified service facts via CSV (${updatedCount} updated, ${skippedCount} skipped)`,
+      details: `Imported service facts & final prices via CSV (${updatedCount} updated, ${skippedCount} skipped, ${duplicateIdsInCsv.length} dup ID(s) blocked; backup: ${backup.backupId})`,
     });
+  }
+
+  // Recalculate live totals across all 76 services after import
+  const refreshed = getAllMergedServices();
+  let completeCount = 0;
+  let incompleteCount = 0;
+  let complianceHeldCount = 0;
+  let officialPendingCount = 0;
+  let eligibleForIndexingCount = 0;
+  for (const svc of refreshed) {
+    const wc = extractMainTextWordCount(renderServiceSubstantiveHtml(svc)).wordCount;
+    const v = validateServiceReadyToPublish(svc, wc);
+    if (v.canPublish) {
+      completeCount++;
+      if (!svc.duplicateOfId) eligibleForIndexingCount++;
+    } else {
+      incompleteCount++;
+    }
+    if (svc.complianceReviewRequired) complianceHeldCount++;
+    if (svc.officialVerificationPending) officialPendingCount++;
   }
 
   res.json({
     success: true,
+    backupId: backup.backupId,
     updatedCount,
     skippedCount,
+    duplicateIdsInCsv,
     unknownIds,
+    completeCount,
+    incompleteCount,
+    complianceHeldCount,
+    officialPendingCount,
+    eligibleForIndexingCount,
+    backups: listServiceFactsBackups(),
+  });
+});
+
+app.get('/api/staff/service-facts/backups', authenticateAdmin, (_req: Request, res: Response) => {
+  res.json({
+    success: true,
+    backups: listServiceFactsBackups(),
+  });
+});
+
+app.post('/api/staff/service-facts/rollback', authenticateAdmin, (req: Request, res: Response) => {
+  const backupId = String(req.body?.backupId || '').trim();
+  if (!backupId) {
+    return res.status(400).json({ success: false, error: 'Missing backupId.' });
+  }
+  const actor = (req as any).adminUser?.email || (req as any).adminUser?.username || 'Staff Admin';
+  const result = restoreServiceFactsBackupSnapshot(backupId, actor);
+  if (!result.success) {
+    return res.status(400).json(result);
+  }
+  res.json({
+    ...result,
+    backups: listServiceFactsBackups(),
   });
 });
 

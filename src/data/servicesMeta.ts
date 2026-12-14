@@ -11,6 +11,7 @@ export interface ServiceItem {
   requirements: string[];
   estimatedTime: string;
   price: string;
+  totalCustomerPrice?: string;
   feeLines?: string[];
   officialUrl?: string;
   popular?: boolean;
@@ -24,6 +25,12 @@ export interface ServiceItem {
   importantInstructions?: string[];
   faqs?: ServiceFaqItem[];
   relatedServiceIds?: string[];
+  isFreeOfficialPortal?: boolean;
+  complianceReviewRequired?: boolean;
+  complianceNote?: string;
+  officialVerificationPending?: boolean;
+  officialVerificationNote?: string;
+  howCscDostAssists?: string;
   publicationStatus?: 'published' | 'draft' | 'archived';
   robotsNoindex?: boolean;
   indexingApproved?: boolean;

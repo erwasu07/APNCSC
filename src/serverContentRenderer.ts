@@ -698,7 +698,7 @@ export function renderServiceSubstantiveHtml(service: ServiceItem): string {
   if (facts.feesFromStoredData && safeFeeHtml) {
     summaryCards.push(`
         <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; padding:14px;">
-          <h2 style="font-size:12px; font-weight:700; color:#475569; margin:0 0 4px 0;">Fees &amp; Charges</h2>
+          <h2 style="font-size:12px; font-weight:700; color:#475569; margin:0 0 4px 0;">Government Fees &amp; Final Customer Price</h2>
           <div style="font-size:14px; font-weight:700; color:#1F9D6B;">${safeFeeHtml}</div>
         </div>`);
   }
@@ -818,6 +818,31 @@ export function renderServiceSubstantiveHtml(service: ServiceItem): string {
       }
 
       ${
+        facts.isFreeOfficialPortal || facts.complianceReviewRequired
+          ? `<section data-audit-boilerplate="true" style="margin-bottom:16px; padding:12px 14px; border-radius:10px; border:1px solid ${facts.complianceReviewRequired ? '#F59E0B' : '#93C5FD'}; background:${facts.complianceReviewRequired ? '#FFFBEB' : '#EFF6FF'}; font-size:13px; color:#1E293B;">
+        <strong>${facts.complianceReviewRequired ? 'Independent Assistance &amp; Official Policy Notice:' : 'Free Official Self-Service Notice:'}</strong>
+        ${
+          facts.complianceReviewRequired
+            ? escapeHtml(
+                facts.complianceNote ||
+                  'CSC Dost is an independent private assistance centre, not a government authority. Official issuance and biometric/OTP rules are strictly governed by the official portal.'
+              )
+            : `Official registration or download on the government portal is free (₹0). CSC Dost is an independent private facilitation provider charging ${escapeHtml(facts.finalCustomerPrice || 'an optional facilitation fee')} only if you request assisted filing or printing.`
+        }
+      </section>`
+          : ''
+      }
+
+      ${
+        facts.howCscDostAssists
+          ? `<section style="margin-bottom:16px;">
+        <h2 style="font-size:17px; font-weight:700; color:#101A36; margin:0 0 6px 0;">How CSC Dost Can Assist — ${safeName}</h2>
+        <p style="font-size:14px; color:#334155; margin:0;">${escapeHtml(facts.howCscDostAssists)}</p>
+      </section>`
+          : ''
+      }
+
+      ${
         facts.faqs.length > 0
           ? `<section style="margin-bottom:16px;">
         <h2 style="font-size:17px; font-weight:700; color:#101A36; margin:0 0 8px 0;">Frequently Asked Questions — ${safeName}</h2>
@@ -852,8 +877,8 @@ export function renderServiceSubstantiveHtml(service: ServiceItem): string {
       }
 
       <details data-audit-boilerplate="true" style="border:1px solid #E2E8F0; border-radius:8px; padding:10px 12px; margin-bottom:16px; background:#F8FAFC; font-size:13px;">
-        <summary style="font-weight:700; color:#101A36; cursor:pointer;">Disclaimer &amp; FAQ</summary>
-        <p style="margin:6px 0 0 0; color:#475569;">Independent CSC desk (VLE 212515670018, Qazigund). Confirm charges (+91 70068 33767) before applying.</p>
+        <summary style="font-weight:700; color:#101A36; cursor:pointer;">Independent Provider Disclaimer</summary>
+        <p style="margin:6px 0 0 0; color:#475569;">CSC DOST is an independent private assistance provider (VLE 212515670018, Sangran Qazigund, Anantnag, J&amp;K), not a government agency. All displayed prices are final customer prices inclusive of applicable standard government fees where fixed. Confirm details (+91 70068 33767) before payment.</p>
       </details>
 
       <div data-audit-boilerplate="true" style="display:flex; gap:10px; flex-wrap:wrap; padding-top:8px; border-top:1px solid #E2E8F0;">

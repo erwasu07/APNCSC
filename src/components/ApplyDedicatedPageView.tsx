@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { SARKARI_DATA, SarkariItem } from '../data/sarkariData';
 import { SERVICES_LIST, ServiceItem } from '../servicesData';
+import { computeServicePricingBreakdown } from '../utils/servicePricing';
 import { UploadedDocument } from '../types';
 import { db } from '../lib/firebase';
 import { submitApplicationToSupabase } from '../lib/supabase';
@@ -1115,29 +1116,32 @@ export default function ApplyDedicatedPageView({
       if (String(feeText || '').toLowerCase().includes('free') || feeText === '0' || feeText === '₹0') {
         govtFee = 0;
       }
-    } else if (currentServiceItem && currentServiceItem.price) {
-      const priceLower = currentServiceItem.price.toLowerCase();
-      if (priceLower.includes('free') && !priceLower.includes('+')) {
-        isFree = true;
-        cscFee = 0;
+      const totalAmount = isFree ? 0 : Math.max(0, govtFee + cscFee);
+      return { govtFee, cscFee, totalAmount, isFree };
+    } else if (currentServiceItem) {
+      const breakdown = computeServicePricingBreakdown(currentServiceItem);
+      if (breakdown.isMultiRate) {
+        const isColor = /colou?r/i.test(formData.selectedService || '');
+        const unitRate = isColor ? 10 : 5;
+        return { govtFee: 0, cscFee: unitRate, totalAmount: unitRate, isFree: false };
       }
-      const numMatches = currentServiceItem.price.match(/₹\s*(\d+)/g);
-      if (numMatches && numMatches.length >= 2) {
-        govtFee = parseInt(numMatches[0].replace(/[^\d]/g, ''), 10) || 0;
-        cscFee = parseInt(numMatches[1].replace(/[^\d]/g, ''), 10) || 70;
-      } else if (numMatches && numMatches.length === 1) {
-        const val = parseInt(numMatches[0].replace(/[^\d]/g, ''), 10) || 70;
-        if (priceLower.includes('govt')) {
-          govtFee = val;
-        } else {
-          cscFee = val;
-        }
+      if (breakdown.finalCustomerPriceNumeric !== null) {
+        // Authoritative Final Customer Price (all-inclusive): NEVER add govtFee twice
+        const finalTotal = Math.max(0, breakdown.finalCustomerPriceNumeric);
+        const knownGovt =
+          breakdown.fixedOfficialFeeRupees !== null &&
+          breakdown.fixedOfficialFeeRupees >= 0 &&
+          breakdown.fixedOfficialFeeRupees <= finalTotal
+            ? breakdown.fixedOfficialFeeRupees
+            : 0;
+        const derivedCsc = Math.max(0, finalTotal - knownGovt);
+        return { govtFee: knownGovt, cscFee: derivedCsc, totalAmount: finalTotal, isFree: finalTotal === 0 };
       }
     }
 
     const totalAmount = isFree ? 0 : Math.max(0, govtFee + cscFee);
     return { govtFee, cscFee, totalAmount, isFree };
-  }, [currentSarkariItem, currentServiceItem, formData.userCategory]);
+  }, [currentSarkariItem, currentServiceItem, formData.userCategory, formData.selectedService]);
 
   return (
     <div className="min-h-screen bg-white text-[#102A43] font-sans w-full overflow-x-hidden">
