@@ -44,6 +44,7 @@ import type { SarkariItem, PostStructuredType, TimelineStep, PostFaqItem } from 
 import {
   classifySarkariNotice,
   auditAndNormalizePostCategory,
+  detectProcurementOrVendorNotice,
 } from '../utils/noticeClassification';
 import {
   getAllVerifiedPortalSources,
@@ -75,6 +76,7 @@ import {
   loadFullExistingCorpus,
   evaluateCandidateAgainstDatabase,
   normalizeOfficialUrl,
+  hashNormalizedUrl,
   computeTitleSimilarity,
   type ExistingCorpusSnapshot,
   type DedupEvaluationResult,
@@ -1087,7 +1089,11 @@ const BOILERPLATE_LINK_REGEX =
  * Checks whether a raw title/URL pair is a Phase 2 false positive (generic navigation button,
  * login shell, admission policy, result portal shortcut, or broken HTML attribute fragment).
  */
-export function isFalsePositivePortalLink(title: string, url: string): { reject: boolean; reason?: string } {
+export function isFalsePositivePortalLink(
+  title: string,
+  url: string,
+  snippet?: string
+): { reject: boolean; reason?: string; isProcurement?: boolean } {
   const cleanTitle = sanitizeExtractedNoticeTitle(title || '');
   if (!cleanTitle || cleanTitle.length < 14) {
     return { reject: true, reason: 'Title too short or generic' };
@@ -1096,6 +1102,18 @@ export function isFalsePositivePortalLink(title: string, url: string): { reject:
     if (cleanTitle.length < 18) {
       return { reject: true, reason: 'Malformed HTML attribute fragment in anchor text' };
     }
+  }
+  const procCheck = detectProcurementOrVendorNotice({
+    title: cleanTitle,
+    officialNotificationUrl: url,
+    shortInfo: snippet,
+  });
+  if (procCheck.isProcurement) {
+    return {
+      reject: true,
+      isProcurement: true,
+      reason: procCheck.reason || 'Excluded procurement / tender / vendor / software licence notice',
+    };
   }
   if (NOISE_ANCHOR_REGEX.test(cleanTitle) || FALSE_POSITIVE_GENERIC_TITLE_REGEX.test(cleanTitle)) {
     return { reject: true, reason: 'Generic portal button, login link, or result shortcut (not an official notice)' };
@@ -1794,11 +1812,14 @@ export function extractNoticesFromWpJson(
       if (!/^https?:\/\//i.test(absUrl) || seenUrls.has(absUrl)) continue;
       seenUrls.add(absUrl);
 
+      const excerpt = stripHtmlToCleanText(String(post?.excerpt?.rendered || '')).slice(0, 320);
+      const fpCheck = isFalsePositivePortalLink(title, absUrl, excerpt);
+      if (fpCheck.reject) continue;
+
       const rawDate = String(post?.date_gmt || post?.date || post?.modified_gmt || '').trim();
       const parsedDate =
         parseIndianDateString(rawDate) ||
         (rawDate && !Number.isNaN(Date.parse(rawDate)) ? getTodayIstDdMmYyyy(new Date(rawDate)) : undefined);
-      const excerpt = stripHtmlToCleanText(String(post?.excerpt?.rendered || '')).slice(0, 320);
 
       out.push({
         sourceId: source.id,
@@ -2473,8 +2494,22 @@ export function evaluateSmartAutoPublishEligibility(params: {
     failedChecks.push('Official notification URL failed live verification or is listed in broken links');
   }
 
-  // 5. Confirmed category, strict Admit Card / Results separation & non-false-positive
-  const fpCheck = isFalsePositivePortalLink(candidate.title, candidate.officialNotificationUrl);
+  // 5. Confirmed category, strict Admit Card / Results separation, procurement exclusion & non-false-positive
+  //    CRITICAL: Reject procurement notices, ambiguous classifications, repeated amendments,
+  //    unverified dates, and broken links unconditionally REGARDLESS of confidence score!
+  const procurementCheck = detectProcurementOrVendorNotice({
+    title: candidate.title,
+    shortInfo: candidate.shortInfo,
+    summary: candidate.summary,
+    sourceExcerpt: candidate.sourceExcerpt,
+    officialNotificationUrl: candidate.officialNotificationUrl,
+    officialLink: candidate.officialLink,
+  });
+  const fpCheck = isFalsePositivePortalLink(
+    candidate.title,
+    candidate.officialNotificationUrl,
+    candidate.shortInfo
+  );
   const strictCls = classifySarkariNotice({
     title: candidate.title,
     shortInfo: candidate.shortInfo,
@@ -2482,6 +2517,7 @@ export function evaluateSmartAutoPublishEligibility(params: {
     sourceExcerpt: candidate.sourceExcerpt,
     org: candidate.org,
     defaultCategory: candidate.category,
+    officialNotificationUrl: candidate.officialNotificationUrl,
   });
   const admitCategoryMismatch =
     (candidate.category === 'admit_cards' || candidate.stage === 'admit_card') &&
@@ -2490,7 +2526,13 @@ export function evaluateSmartAutoPublishEligibility(params: {
     (candidate.category === 'results' || candidate.stage === 'result') &&
     !strictCls.isGenuineResult;
 
-  if (fpCheck.reject) {
+  if (candidate.isProcurementOrVendor || procurementCheck.isProcurement || strictCls.isProcurementOrVendor) {
+    failedChecks.push(
+      procurementCheck.reason ||
+        candidate.procurementReason ||
+        'Procurement / tender / vendor notice permanently blocked from Smart Auto-Publish regardless of confidence'
+    );
+  } else if (fpCheck.reject) {
     failedChecks.push(fpCheck.reason || 'Generic or false-positive portal link');
   } else if (strictCls.isAmbiguous || candidate.isAmbiguous) {
     failedChecks.push(
@@ -2514,14 +2556,18 @@ export function evaluateSmartAutoPublishEligibility(params: {
     failedChecks.push('Unconfirmed notice category or generic link');
   }
 
-  // 6. Clean duplicate verification
-  if (!evalRes.manualDedupReviewFlag && evalRes.decision !== 'duplicate_skip') {
-    passedChecks.push('Passed multi-signal duplicate verification with zero conflicts');
+  // 6. Clean duplicate & repeated-amendment verification
+  if (evalRes.isRepeatedAmendment) {
+    failedChecks.push(
+      evalRes.reason || 'Repeated amendment with identical PDF/URL blocked from Smart Auto-Publish'
+    );
+  } else if (!evalRes.manualDedupReviewFlag && evalRes.decision !== 'duplicate_skip') {
+    passedChecks.push('Passed multi-signal duplicate & amendment verification with zero conflicts');
   } else {
     failedChecks.push(
       evalRes.suspectedSimilarPostId
         ? `Manual similarity review required against "${evalRes.suspectedSimilarPostId}"`
-        : 'Duplicate check requires manual verification'
+        : 'Duplicate or repeated amendment check requires manual verification'
     );
   }
 
@@ -2585,6 +2631,8 @@ export interface DraftAuditFinding {
   duplicateOfId?: string;
   duplicateReason?: string;
   isFalsePositive: boolean;
+  isProcurementNotice?: boolean;
+  procurementReason?: string;
   isPreCutoffOrUndated: boolean;
   recommendation:
     | 'ready_to_publish'
@@ -2604,6 +2652,7 @@ export interface DraftAuditReport {
     discardFalsePositive: number;
     discardOutdatedOrDuplicate: number;
     categoryMismatches: number;
+    procurementNoticesCount: number;
     brokenOrInvalidLinks: number;
   };
   drafts: DraftAuditFinding[];
@@ -2641,11 +2690,23 @@ export async function auditExistingAutoSyncDrafts(options?: {
     const normUrl = normalizeOfficialUrl(officialUrl);
     const pdfHash = (draft as any).pdfSha256 as string | undefined;
 
-    // 1. False positive / corrupted HTML check
-    const fpCheck = isFalsePositivePortalLink(draft.title || '', officialUrl);
+    // 1. Procurement / tender / false positive / corrupted HTML check (READ-ONLY advisory warning badge)
+    const procurementCheck = detectProcurementOrVendorNotice({
+      title: draft.title,
+      shortInfo: draft.shortInfo,
+      summary: draft.summary,
+      sourceExcerpt: draft.sourceExcerpt,
+      officialNotificationUrl: officialUrl,
+      officialLink: draft.officialLink,
+    });
+    const fpCheck = isFalsePositivePortalLink(draft.title || '', officialUrl, draft.shortInfo);
     const hasCorruptedHtmlTitle =
       /[a-z0-9_-]{1,20}\s*=\s*["']|["']\s*>|color\s*:\s*#[0-9a-f]{3,6}|📊/i.test(draft.title || '');
-    if (fpCheck.reject) {
+    if (procurementCheck.isProcurement) {
+      issues.push(
+        `Procurement / Tender Warning (Manual Dismissal Recommended): ${procurementCheck.reason}`
+      );
+    } else if (fpCheck.reject) {
       issues.push(`False positive: ${fpCheck.reason}`);
     }
     if (hasCorruptedHtmlTitle) {
@@ -2828,7 +2889,9 @@ export async function auditExistingAutoSyncDrafts(options?: {
       issues,
       duplicateOfId,
       duplicateReason,
-      isFalsePositive: fpCheck.reject,
+      isFalsePositive: fpCheck.reject || procurementCheck.isProcurement,
+      isProcurementNotice: procurementCheck.isProcurement,
+      procurementReason: procurementCheck.reason,
       isPreCutoffOrUndated,
       recommendation,
     });
@@ -2844,6 +2907,7 @@ export async function auditExistingAutoSyncDrafts(options?: {
       discardFalsePositive: findings.filter((f) => f.recommendation === 'discard_false_positive').length,
       discardOutdatedOrDuplicate: findings.filter((f) => f.recommendation === 'discard_outdated_or_duplicate').length,
       categoryMismatches: findings.filter((f) => f.categoryMismatch).length,
+      procurementNoticesCount: findings.filter((f) => f.isProcurementNotice).length,
       brokenOrInvalidLinks: findings.filter(
         (f) => f.liveLinkStatus === 'missing' || f.liveLinkStatus === 'outside_allowlist' || f.liveLinkStatus === 'invalid_url' || (typeof f.liveLinkStatus === 'number' && f.liveLinkStatus >= 400)
       ).length,
@@ -2899,11 +2963,36 @@ function buildExistingPostUpdatePatch(params: {
     ? prevAmendmentUrls
     : [...prevAmendmentUrls, candidate.officialNotificationUrl];
 
-  const prevCorrectionHistory = existing.verification?.correctionHistory || [];
-  const historyNote = `${todayIst}: ${candidate.title}${changes.length ? ` (${changes.join('; ')})` : ''} [${candidate.officialNotificationUrl}]`;
+  const prevAmendmentPdfHashes = existing.verification?.amendmentPdfHashes || [];
+  const nextAmendmentPdfHashes =
+    candidate.pdfSha256 && !prevAmendmentPdfHashes.includes(candidate.pdfSha256)
+      ? [...prevAmendmentPdfHashes, candidate.pdfSha256]
+      : prevAmendmentPdfHashes;
 
-  if (!prevCorrectionHistory.some((h) => h.includes(candidate.officialNotificationUrl))) {
-    changes.push(`Added official amendment/extension notice: ${candidate.title}`);
+  const existingPrimaryHash = (existing as any)?.pdfSha256 || (existing as any)?.autoSyncMeta?.pdfSha256;
+  const pdfAlreadyRecordedOnPost = Boolean(
+    candidate.pdfSha256 &&
+      (existingPrimaryHash === candidate.pdfSha256 || prevAmendmentPdfHashes.includes(candidate.pdfSha256))
+  );
+  const urlAlreadyRecordedOnPost = prevAmendmentUrls
+    .map((u) => normalizeOfficialUrl(u))
+    .includes(normalizeOfficialUrl(candidate.officialNotificationUrl));
+
+  const prevCorrectionHistory = existing.verification?.correctionHistory || [];
+  const historyNote = `${todayIst}: ${candidate.title}${changes.length ? ` (${changes.join('; ')})` : ''} [${candidate.officialNotificationUrl}]${candidate.pdfSha256 ? ` [sha256:${candidate.pdfSha256.slice(0, 12)}]` : ''}`;
+
+  const isNewPdfRevisionAtSameUrl = Boolean(
+    candidate.pdfSha256 && existingPrimaryHash && existingPrimaryHash !== candidate.pdfSha256 && !pdfAlreadyRecordedOnPost
+  );
+
+  if (!pdfAlreadyRecordedOnPost && (!urlAlreadyRecordedOnPost || isNewPdfRevisionAtSameUrl)) {
+    if (!prevCorrectionHistory.some((h) => h.includes(candidate.officialNotificationUrl) && (!candidate.pdfSha256 || h.includes(candidate.pdfSha256.slice(0, 12))))) {
+      changes.push(
+        isNewPdfRevisionAtSameUrl
+          ? `Detected genuine official PDF revision (${existingPrimaryHash.slice(0, 10)}… → ${candidate.pdfSha256!.slice(0, 10)}…): ${candidate.title}`
+          : `Added official amendment/extension notice: ${candidate.title}`
+      );
+    }
   }
 
   merged.verification = {
@@ -2911,8 +3000,12 @@ function buildExistingPostUpdatePatch(params: {
     lastVerified: todayIst,
     verifiedClosingDate: merged.lastDate || existing.verification?.verifiedClosingDate,
     amendmentUrls: nextAmendmentUrls,
-    correctionHistory: [...prevCorrectionHistory, historyNote].slice(-12),
+    amendmentPdfHashes: nextAmendmentPdfHashes,
+    correctionHistory: changes.length > 0 ? [...prevCorrectionHistory, historyNote].slice(-12) : prevCorrectionHistory,
   };
+  if (isNewPdfRevisionAtSameUrl && candidate.pdfSha256) {
+    (merged as any).pdfSha256 = candidate.pdfSha256;
+  }
 
   return { merged, changes };
 }
@@ -3809,6 +3902,22 @@ async function scanSinglePortal(params: {
         }
       }
 
+      // Permanently exclude procurement / tender / RFP / EOI / software licence renewal notices
+      // (catches both title-level and PDF-body-level administrative tenders like IBPS Red Hat licence renewals!)
+      if (
+        candidate.isProcurementOrVendor ||
+        detectProcurementOrVendorNotice({
+          title: candidate.title,
+          shortInfo: candidate.shortInfo,
+          summary: candidate.summary,
+          sourceExcerpt: fetchedText.slice(0, 2400),
+          officialNotificationUrl: candidate.officialNotificationUrl,
+          officialLink: candidate.officialLink,
+        }).isProcurement
+      ) {
+        continue;
+      }
+
       const staticCheck = isStaticOrUndatedNonNotice(candidate, fetchedText);
       if (staticCheck.reject) {
         continue;
@@ -4307,6 +4416,22 @@ async function finalizeAutoSyncRun(params: {
       break;
     }
 
+    // Defense-in-depth: permanently skip procurement / tender / vendor / licence renewal candidates
+    // before deduplication or draft/amendment creation (even for injected or fallback candidates!)
+    if (
+      candidate.isProcurementOrVendor ||
+      detectProcurementOrVendorNotice({
+        title: candidate.title,
+        shortInfo: candidate.shortInfo,
+        summary: candidate.summary,
+        sourceExcerpt: candidate.sourceExcerpt,
+        officialNotificationUrl: candidate.officialNotificationUrl,
+        officialLink: candidate.officialLink,
+      }).isProcurement
+    ) {
+      continue;
+    }
+
     const evalRes = evaluateCandidateAgainstDatabase(candidate, corpus);
 
     if (evalRes.decision === 'duplicate_skip') {
@@ -4365,7 +4490,35 @@ async function finalizeAutoSyncRun(params: {
         continue;
       }
 
-      if (!dryRun && settings.autoPublishEnabled && candidate.confidence >= settings.minAutoPublishConfidence) {
+      // Enforce full Smart Auto-Publish safety gate on amendments too (reject procurement, ambiguous,
+      // repeated amendments, unverified dates, and broken links regardless of confidence score!)
+      const updateQualityGate = validateAutomatedArticleQuality({
+        title: merged.title,
+        shortInfo: merged.shortInfo,
+        summary: merged.summary,
+        eligibility: merged.eligibility,
+        postDate: candidate.postDate || merged.postDate,
+        startDate: merged.startDate,
+        lastDate: merged.lastDate,
+        officialLink: merged.officialLink,
+        officialNotificationUrl: candidate.officialNotificationUrl,
+        howToApply: merged.howToApply,
+        documentsRequired: merged.documentsRequired,
+        faq: merged.faq,
+        sourceExcerpt: candidate.sourceExcerpt,
+        minAllowedPostDateDdMmYyyy: '11/12/2026',
+      });
+      const updateSmartGate = evaluateSmartAutoPublishEligibility({
+        candidate,
+        qualityGate: updateQualityGate,
+        evalRes,
+        brokenLinkUrls: brokenLinkUrlSet,
+        settings,
+        combinedUncertainReasons: candidate.uncertainReasons || [],
+        articleWordCount: `${merged.title} ${merged.shortInfo || ''} ${merged.summary || ''}`.split(/\s+/).filter(Boolean).length + 140,
+      });
+
+      if (!dryRun && updateSmartGate.eligible) {
         ensurePreMutationBackup();
         await commitAutoSyncPostAtomic({
           mode: 'update',
@@ -4382,9 +4535,16 @@ async function finalizeAutoSyncRun(params: {
         committedMutationsThisRun++;
       } else if (!dryRun) {
         ensurePreMutationBackup();
-        // Queue update proposal for manual review when uncertain or auto-publish paused
+        // Deterministic idempotency key per (postId + PDF SHA-256 or URL hash) so identical PDFs
+        // NEVER create repeated update_proposal queue entries across runs!
+        const proposalFingerprint = (
+          candidate.pdfSha256 ||
+          hashNormalizedUrl(candidate.officialNotificationUrl) ||
+          'rev'
+        ).slice(0, 12);
+        const propId = `upd_${merged.id}_${proposalFingerprint}`;
         const prop: ReviewQueueItem = {
-          id: `upd_${merged.id}_${Date.now().toString(36)}`,
+          id: propId,
           kind: 'update_proposal',
           postId: merged.id,
           title: candidate.title,
@@ -4392,10 +4552,13 @@ async function finalizeAutoSyncRun(params: {
           sourceId: candidate.sourceId,
           sourceUrl: candidate.officialLink,
           officialNotificationUrl: candidate.officialNotificationUrl,
+          pdfSha256: candidate.pdfSha256,
           confidence: candidate.confidence,
           validationFlags: candidate.uncertainReasons.length
             ? candidate.uncertainReasons
-            : ['Auto-publish paused — review amendment before applying'],
+            : updateSmartGate.failedChecks.length > 0
+            ? updateSmartGate.failedChecks.slice(0, 3)
+            : ['Draft-Only mode active — review amendment before applying'],
           shortInfo: `${changes.join(' | ')}`,
           lastDate: candidate.lastDate,
           sourceExcerpt: candidate.sourceExcerpt,
@@ -4404,6 +4567,30 @@ async function finalizeAutoSyncRun(params: {
           detectedAt: now.toISOString(),
         };
         upsertReviewQueueItem(prop);
+
+        // Synchronize in-run corpus reviewQueue maps immediately so same-run duplicates are caught too
+        const notifHash = hashNormalizedUrl(candidate.officialNotificationUrl);
+        const rqFp = {
+          id: propId,
+          kind: 'update_proposal' as const,
+          status: 'pending' as const,
+          postId: merged.id,
+          pdfSha256: candidate.pdfSha256,
+          officialUrl: candidate.officialNotificationUrl,
+        };
+        if (notifHash) {
+          corpus.reviewQueueUrls.add(notifHash);
+          corpus.reviewQueueByUrlHash?.set(notifHash, rqFp);
+        }
+        if (candidate.pdfSha256) {
+          corpus.reviewQueuePdfHashes?.set(candidate.pdfSha256, rqFp);
+          corpus.allKnownPdfHashes?.set(candidate.pdfSha256, {
+            id: merged.id,
+            source: 'review_queue',
+            status: 'update_proposal:pending',
+          });
+        }
+
         draftItems.push({
           postId: merged.id,
           title: candidate.title,
@@ -4600,6 +4787,7 @@ async function finalizeAutoSyncRun(params: {
           sourceId: candidate.sourceId,
           sourceUrl: candidate.officialLink,
           officialNotificationUrl: candidate.officialNotificationUrl,
+          pdfSha256: candidate.pdfSha256,
           confidence: candidate.confidence,
           validationFlags:
             combinedUncertainReasons.length > 0

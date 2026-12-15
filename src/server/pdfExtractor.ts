@@ -70,6 +70,8 @@ export interface ExtractedNoticeCandidate {
   canonicalType?: CanonicalNoticeType;
   isAmbiguous?: boolean;
   ambiguityReason?: string;
+  isProcurementOrVendor?: boolean;
+  procurementReason?: string;
   isAmendmentOrExtension: boolean;
   advertisementNo?: string;
   examYear?: string;
@@ -920,7 +922,8 @@ export function extractExamSession(title: string, bodyText = ''): string | undef
 export function classifyNoticeStageAndType(
   title: string,
   bodyExcerpt: string,
-  source: Pick<OfficialPortalSource, 'defaultCategory' | 'org'>
+  source: Pick<OfficialPortalSource, 'defaultCategory' | 'org'>,
+  noticeUrl?: string
 ): {
   stage: NoticeStage;
   noticeType: NoticeType;
@@ -932,14 +935,17 @@ export function classifyNoticeStageAndType(
   isGenuineAnswerKey: boolean;
   isAmbiguous: boolean;
   ambiguityReason?: string;
+  isProcurementOrVendor: boolean;
+  procurementReason?: string;
   isAmendmentOrExtension: boolean;
 } {
   const cls = classifySarkariNotice({
     title,
     shortInfo: bodyExcerpt.slice(0, 600),
-    sourceExcerpt: bodyExcerpt.slice(0, 1200),
+    sourceExcerpt: bodyExcerpt.slice(0, 1800),
     org: source.org,
     defaultCategory: source.defaultCategory,
+    officialNotificationUrl: noticeUrl,
   });
 
   return {
@@ -953,6 +959,8 @@ export function classifyNoticeStageAndType(
     isGenuineAnswerKey: cls.isGenuineAnswerKey,
     isAmbiguous: cls.isAmbiguous,
     ambiguityReason: cls.ambiguityReason,
+    isProcurementOrVendor: Boolean(cls.isProcurementOrVendor),
+    procurementReason: cls.procurementReason,
     isAmendmentOrExtension: cls.isAmendmentOrExtension,
   };
 }
@@ -1096,10 +1104,15 @@ export function buildExtractedNoticeCandidate(params: {
   const cleanBody = decodeHtmlEntities(fetchedText).replace(/\s+/g, ' ').trim();
   const combinedForMeta = `${cleanTitle} ${raw.snippet || ''} ${cleanBody.slice(0, 2500)}`;
 
-  const classification = classifyNoticeStageAndType(cleanTitle, cleanBody, {
-    defaultCategory: raw.defaultCategory,
-    org: raw.org,
-  });
+  const classification = classifyNoticeStageAndType(
+    cleanTitle,
+    cleanBody,
+    {
+      defaultCategory: raw.defaultCategory,
+      org: raw.org,
+    },
+    raw.noticeUrl
+  );
 
   const advertisementNo = extractAdvertisementNumber(combinedForMeta);
 
@@ -1186,6 +1199,14 @@ export function buildExtractedNoticeCandidate(params: {
     );
   }
 
+  if (classification.isProcurementOrVendor) {
+    confidence = Math.min(confidence, 20);
+    uncertainReasons.push(
+      classification.procurementReason ||
+        'Non-recruitment procurement / tender / vendor notice excluded from automated publishing'
+    );
+  }
+
   confidence = Math.max(15, Math.min(98, confidence));
 
   const factParts: string[] = [];
@@ -1213,6 +1234,8 @@ export function buildExtractedNoticeCandidate(params: {
     canonicalType: classification.canonicalType,
     isAmbiguous: classification.isAmbiguous,
     ambiguityReason: classification.ambiguityReason,
+    isProcurementOrVendor: classification.isProcurementOrVendor,
+    procurementReason: classification.procurementReason,
     isAmendmentOrExtension: classification.isAmendmentOrExtension,
     advertisementNo,
     examYear,

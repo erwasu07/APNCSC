@@ -29,6 +29,8 @@ export interface DedupEvaluationResult {
   suspectedSimilarityScore?: number;
   /** True when the same official URL now serves a different PDF SHA-256 hash (genuine revision/corrigendum) */
   pdfRevisionDetected?: boolean;
+  /** True when an identical amendment/update PDF or URL was already recorded across posts, drafts, archive, or review queue */
+  isRepeatedAmendment?: boolean;
 }
 
 const STOP_WORDS = new Set([
@@ -241,15 +243,42 @@ export function generateCanonicalSlug(candidate: Pick<ExtractedNoticeCandidate, 
   return base.replace(/-+/g, '-').replace(/^-+|-+$/g, '').slice(0, 96);
 }
 
+export interface ReviewQueueFingerprintRecord {
+  id: string;
+  kind: 'new_draft' | 'update_proposal';
+  status: 'pending' | 'approved' | 'dismissed';
+  postId?: string;
+  pdfSha256?: string;
+  officialUrl?: string;
+}
+
+export interface KnownPdfHashOwner {
+  id: string;
+  source: 'published' | 'draft' | 'archived' | 'amendment' | 'review_queue' | 'unique_index';
+  status?: string;
+  post?: SarkariItem;
+}
+
 export interface ExistingCorpusSnapshot {
   allPosts: SarkariItem[]; // Includes static SARKARI_DATA + customPosts (published, draft, AND archived!)
   uniqueIndex: AutoSyncUniqueIndex;
   reviewQueueUrls: Set<string>;
+  reviewQueuePdfHashes?: Map<string, ReviewQueueFingerprintRecord>;
+  reviewQueueByUrlHash?: Map<string, ReviewQueueFingerprintRecord>;
+  allKnownPdfHashes?: Map<string, KnownPdfHashOwner>;
+}
+
+function classifyPostStoreBucket(post: SarkariItem): 'published' | 'draft' | 'archived' {
+  const pub = String((post as any)?.publicationStatus || '').toLowerCase();
+  const st = String(post?.status || '').toLowerCase();
+  if (pub === 'archived' || st === 'archived') return 'archived';
+  if (pub === 'draft') return 'draft';
+  return 'published';
 }
 
 /**
  * Loads the complete existing corpus including ALL published posts, drafts, archived posts,
- * review queue items, and the database uniqueness index.
+ * pending/approved/dismissed review queue items, stored amendment PDF hashes, and the database uniqueness index.
  */
 export function loadFullExistingCorpus(): ExistingCorpusSnapshot {
   const customPosts = (getCustomSarkariPosts() as SarkariItem[]) || [];
@@ -264,17 +293,86 @@ export function loadFullExistingCorpus(): ExistingCorpusSnapshot {
     }
   }
 
+  const allPosts = Array.from(mergedById.values());
+  const uniqueIndex = getAutoSyncUniqueIndex();
+
+  const allKnownPdfHashes = new Map<string, KnownPdfHashOwner>();
+  for (const post of allPosts) {
+    if (!post?.id) continue;
+    const bucket = classifyPostStoreBucket(post);
+    const primaryHash = String((post as any)?.pdfSha256 || (post as any)?.autoSyncMeta?.pdfSha256 || '').trim();
+    if (primaryHash && !allKnownPdfHashes.has(primaryHash)) {
+      allKnownPdfHashes.set(primaryHash, { id: post.id, source: bucket, status: bucket, post });
+    }
+    const amendHashes: string[] = Array.isArray(post.verification?.amendmentPdfHashes)
+      ? post.verification!.amendmentPdfHashes!
+      : [];
+    for (const ah of amendHashes) {
+      const cleanAh = String(ah || '').trim();
+      if (cleanAh && !allKnownPdfHashes.has(cleanAh)) {
+        allKnownPdfHashes.set(cleanAh, { id: post.id, source: 'amendment', status: bucket, post });
+      }
+    }
+  }
+
+  // Track ALL review queue entries (pending, approved, AND dismissed) by both URL hash and PDF SHA-256
+  // so unchanged PDFs (e.g. Kashmir University 11254.pdf) are NEVER queued repeatedly across runs!
   const reviewQueueUrls = new Set<string>();
+  const reviewQueuePdfHashes = new Map<string, ReviewQueueFingerprintRecord>();
+  const reviewQueueByUrlHash = new Map<string, ReviewQueueFingerprintRecord>();
+
   for (const q of getReviewQueue()) {
-    if (!q || q.status === 'dismissed') continue;
-    const h = hashNormalizedUrl(q.officialNotificationUrl || q.sourceUrl);
-    if (h) reviewQueueUrls.add(h);
+    if (!q || !q.id) continue;
+    const urlStr = q.officialNotificationUrl || q.sourceUrl || '';
+    const h = hashNormalizedUrl(urlStr);
+    const qPdfHash = String(q.pdfSha256 || '').trim() || undefined;
+    const rec: ReviewQueueFingerprintRecord = {
+      id: q.id,
+      kind: q.kind,
+      status: q.status,
+      postId: q.postId,
+      pdfSha256: qPdfHash,
+      officialUrl: urlStr,
+    };
+    if (h) {
+      reviewQueueUrls.add(h);
+      // Prefer active pending record or one with pdfSha256 if multiple historical records exist
+      const prev = reviewQueueByUrlHash.get(h);
+      if (!prev || (prev.status === 'dismissed' && q.status !== 'dismissed') || (!prev.pdfSha256 && qPdfHash)) {
+        reviewQueueByUrlHash.set(h, rec);
+      }
+    }
+    if (qPdfHash) {
+      if (!reviewQueuePdfHashes.has(qPdfHash)) {
+        reviewQueuePdfHashes.set(qPdfHash, rec);
+      }
+      if (!allKnownPdfHashes.has(qPdfHash)) {
+        allKnownPdfHashes.set(qPdfHash, {
+          id: q.postId || q.id,
+          source: 'review_queue',
+          status: `${q.kind}:${q.status}`,
+        });
+      }
+    }
+  }
+
+  for (const [hash, ownerId] of Object.entries(uniqueIndex.pdfHashes || {})) {
+    if (hash && ownerId && !allKnownPdfHashes.has(hash)) {
+      allKnownPdfHashes.set(hash, {
+        id: ownerId,
+        source: 'unique_index',
+        post: mergedById.get(ownerId.toLowerCase()),
+      });
+    }
   }
 
   return {
-    allPosts: Array.from(mergedById.values()),
-    uniqueIndex: getAutoSyncUniqueIndex(),
+    allPosts,
+    uniqueIndex,
     reviewQueueUrls,
+    reviewQueuePdfHashes,
+    reviewQueueByUrlHash,
+    allKnownPdfHashes,
   };
 }
 
@@ -322,38 +420,77 @@ export function evaluateCandidateAgainstDatabase(
     if (p?.id) postsById.set(p.id.toLowerCase(), p);
   }
 
-  // Signal 1: Exact PDF SHA-256 hash match in unique index
-  // Prevents reprocessing an identical PDF even if the official portal's displayed date drifted!
-  if (candidate.pdfSha256 && corpus.uniqueIndex.pdfHashes[candidate.pdfSha256]) {
-    const existingId = corpus.uniqueIndex.pdfHashes[candidate.pdfSha256];
-    const matchedPost = postsById.get(existingId.toLowerCase());
-    return {
-      decision: 'duplicate_skip',
-      reason: `Identical PDF SHA-256 hash (${candidate.pdfSha256.slice(0, 12)}…) matches existing post "${existingId}" — skipping unchanged notice even if website date drifted`,
-      matchedPostId: existingId,
-      matchedPost,
-      proposedSlug,
-      urlHashes,
-      compositeKeys,
-    };
+  // Signal 1: Exact PDF SHA-256 hash match across ALL stores
+  // (unique index, published posts, existing drafts, archived records, amendment history, AND pending/approved/dismissed review queue!)
+  // Prevents reprocessing an identical unchanged PDF (e.g. Kashmir University 11254.pdf) even as an amendment!
+  if (candidate.pdfSha256) {
+    const indexedOwnerId = corpus.uniqueIndex.pdfHashes[candidate.pdfSha256];
+    const rqOwner = corpus.reviewQueuePdfHashes?.get(candidate.pdfSha256);
+    const knownOwner = corpus.allKnownPdfHashes?.get(candidate.pdfSha256);
+
+    if (indexedOwnerId) {
+      const matchedPost = postsById.get(indexedOwnerId.toLowerCase());
+      return {
+        decision: 'duplicate_skip',
+        reason: `Identical PDF SHA-256 hash (${candidate.pdfSha256.slice(0, 12)}…) matches indexed post "${indexedOwnerId}" — skipping unchanged notice/amendment`,
+        matchedPostId: indexedOwnerId,
+        matchedPost,
+        proposedSlug,
+        urlHashes,
+        compositeKeys,
+        isRepeatedAmendment: isUpdateOrExtension,
+      };
+    }
+
+    if (rqOwner) {
+      const matchedPost = rqOwner.postId ? postsById.get(rqOwner.postId.toLowerCase()) : undefined;
+      return {
+        decision: 'duplicate_skip',
+        reason: `Identical PDF SHA-256 hash (${candidate.pdfSha256.slice(0, 12)}…) already exists in review queue "${rqOwner.id}" (${rqOwner.kind}:${rqOwner.status}) — skipping repeated amendment/draft`,
+        matchedPostId: rqOwner.postId || rqOwner.id,
+        matchedPost,
+        proposedSlug,
+        urlHashes,
+        compositeKeys,
+        isRepeatedAmendment: rqOwner.kind === 'update_proposal' || isUpdateOrExtension,
+      };
+    }
+
+    if (knownOwner) {
+      const matchedPost = knownOwner.post || postsById.get(knownOwner.id.toLowerCase());
+      return {
+        decision: 'duplicate_skip',
+        reason: `Identical PDF SHA-256 hash (${candidate.pdfSha256.slice(0, 12)}…) already recorded in ${knownOwner.source} record "${knownOwner.id}" — skipping unchanged PDF`,
+        matchedPostId: knownOwner.id,
+        matchedPost,
+        proposedSlug,
+        urlHashes,
+        compositeKeys,
+        isRepeatedAmendment: knownOwner.source === 'amendment' || isUpdateOrExtension,
+      };
+    }
   }
 
   // Signal 2: Exact canonical official notice URL hash match in unique index
-  // Phase 6: If the URL matches an existing post BUT a new, DIFFERENT PDF SHA-256 binary is served
-  // at that URL, detect it as a genuine official revision/update rather than blindly skipping!
+  // If the URL matches an existing post BUT a new, DIFFERENT PDF SHA-256 binary is served
+  // at that URL (and not already seen in Signal 1), detect it as a genuine official revision!
   if (notifUrlHash && corpus.uniqueIndex.urlHashes[notifUrlHash]) {
     const existingId = corpus.uniqueIndex.urlHashes[notifUrlHash];
     const matchedPost = postsById.get(existingId.toLowerCase());
     const existingPdfHash = (matchedPost as any)?.pdfSha256 || (matchedPost as any)?.autoSyncMeta?.pdfSha256;
+    const existingAmendHashes: string[] = Array.isArray(matchedPost?.verification?.amendmentPdfHashes)
+      ? matchedPost!.verification!.amendmentPdfHashes!
+      : [];
     if (
       matchedPost &&
       candidate.pdfSha256 &&
       existingPdfHash &&
-      existingPdfHash !== candidate.pdfSha256
+      existingPdfHash !== candidate.pdfSha256 &&
+      !existingAmendHashes.includes(candidate.pdfSha256)
     ) {
       return {
         decision: 'update_existing',
-        reason: `Changed PDF detected at existing official URL for "${existingId}" (SHA-256 ${existingPdfHash.slice(0, 10)}… -> ${candidate.pdfSha256.slice(0, 10)}…) — updating existing article`,
+        reason: `Genuine PDF revision detected at existing official URL for "${existingId}" (SHA-256 ${existingPdfHash.slice(0, 10)}… -> ${candidate.pdfSha256.slice(0, 10)}…) — updating existing article`,
         matchedPostId: matchedPost.id,
         matchedPost,
         proposedSlug: matchedPost.id,
@@ -364,12 +501,13 @@ export function evaluateCandidateAgainstDatabase(
     }
     return {
       decision: 'duplicate_skip',
-      reason: `Exact official notification URL already indexed for post "${existingId}"`,
+      reason: `Exact official notification URL already indexed for post "${existingId}" with unchanged PDF`,
       matchedPostId: existingId,
       matchedPost,
       proposedSlug,
       urlHashes,
       compositeKeys,
+      isRepeatedAmendment: isUpdateOrExtension,
     };
   }
 
@@ -392,15 +530,41 @@ export function evaluateCandidateAgainstDatabase(
   const candNormUrl = normalizeOfficialUrl(candidate.officialNotificationUrl);
   const candHasSpecificUrl = isSpecificNoticeUrl(candidate.officialNotificationUrl);
 
-  // Signal 3b: Pending / unreviewed draft URL match in Staff Review Queue
+  // Signal 3b: Existing / pending / approved / dismissed URL match in Staff Review Queue
+  // Only allow through if the EXACT same URL now serves a genuinely NEW, DIFFERENT PDF SHA-256!
   if (candHasSpecificUrl && notifUrlHash && corpus.reviewQueueUrls.has(notifUrlHash)) {
-    return {
-      decision: 'duplicate_skip',
-      reason: 'Official notification URL already exists in pending Draft / Staff Review Queue',
-      proposedSlug,
-      urlHashes,
-      compositeKeys,
-    };
+    const rqRec = corpus.reviewQueueByUrlHash?.get(notifUrlHash);
+    const hasGenuinePdfRevision = Boolean(
+      candidate.pdfSha256 &&
+        rqRec?.pdfSha256 &&
+        rqRec.pdfSha256 !== candidate.pdfSha256
+    );
+    if (!hasGenuinePdfRevision) {
+      return {
+        decision: 'duplicate_skip',
+        reason: rqRec
+          ? `Official notification URL already present in review queue "${rqRec.id}" (${rqRec.kind}:${rqRec.status}) with unchanged PDF`
+          : 'Official notification URL already exists in pending Draft / Staff Review Queue',
+        matchedPostId: rqRec?.postId || rqRec?.id,
+        proposedSlug,
+        urlHashes,
+        compositeKeys,
+        isRepeatedAmendment: rqRec?.kind === 'update_proposal' || isUpdateOrExtension,
+      };
+    }
+    const targetPost = rqRec?.postId ? postsById.get(rqRec.postId.toLowerCase()) : undefined;
+    if (targetPost) {
+      return {
+        decision: 'update_existing',
+        reason: `Genuine PDF revision detected at queued official URL for "${targetPost.id}" (SHA-256 ${rqRec!.pdfSha256!.slice(0, 10)}… -> ${candidate.pdfSha256!.slice(0, 10)}…)`,
+        matchedPostId: targetPost.id,
+        matchedPost: targetPost,
+        proposedSlug: targetPost.id,
+        urlHashes,
+        compositeKeys,
+        pdfRevisionDetected: true,
+      };
+    }
   }
 
   let bestAmendmentTarget: { post: SarkariItem; score: number; reason: string } | null = null;
@@ -427,17 +591,25 @@ export function evaluateCandidateAgainstDatabase(
       };
     }
 
-    // 2. Stored PDF hash check on existing post metadata (checked BEFORE URL to catch same-PDF re-uploads too)
+    // 2. Stored PDF hash check on existing post metadata & amendment PDF hashes
     const existingPdfHash = (post as any)?.pdfSha256 || (post as any)?.autoSyncMeta?.pdfSha256;
-    if (candidate.pdfSha256 && existingPdfHash && existingPdfHash === candidate.pdfSha256) {
+    const existingAmendHashes: string[] = Array.isArray(post.verification?.amendmentPdfHashes)
+      ? post.verification!.amendmentPdfHashes!
+      : [];
+    if (
+      candidate.pdfSha256 &&
+      ((existingPdfHash && existingPdfHash === candidate.pdfSha256) ||
+        existingAmendHashes.includes(candidate.pdfSha256))
+    ) {
       return {
         decision: 'duplicate_skip',
-        reason: `Identical PDF SHA-256 hash matches existing post "${post.id}" — skipping unchanged notice`,
+        reason: `Identical PDF SHA-256 hash matches existing ${classifyPostStoreBucket(post)} post "${post.id}" — skipping unchanged notice/amendment`,
         matchedPostId: post.id,
         matchedPost: post,
         proposedSlug,
         urlHashes,
         compositeKeys,
+        isRepeatedAmendment: isUpdateOrExtension || existingAmendHashes.includes(candidate.pdfSha256),
       };
     }
 
@@ -453,11 +625,16 @@ export function evaluateCandidateAgainstDatabase(
         .map((u) => normalizeOfficialUrl(u));
 
       if (postUrls.includes(candNormUrl)) {
-        // Phase 6: Detect changed PDF binary served at the exact same official URL
-        if (candidate.pdfSha256 && existingPdfHash && existingPdfHash !== candidate.pdfSha256) {
+        // Detect changed PDF binary served at the exact same official URL (genuine revision)
+        if (
+          candidate.pdfSha256 &&
+          existingPdfHash &&
+          existingPdfHash !== candidate.pdfSha256 &&
+          !existingAmendHashes.includes(candidate.pdfSha256)
+        ) {
           return {
             decision: 'update_existing',
-            reason: `Changed PDF revision detected at existing official URL for "${post.id}" (SHA-256 ${existingPdfHash.slice(0, 10)}… -> ${candidate.pdfSha256.slice(0, 10)}…)`,
+            reason: `Genuine PDF revision detected at existing official URL for "${post.id}" (SHA-256 ${existingPdfHash.slice(0, 10)}… -> ${candidate.pdfSha256.slice(0, 10)}…)`,
             matchedPostId: post.id,
             matchedPost: post,
             proposedSlug: post.id,
@@ -468,12 +645,13 @@ export function evaluateCandidateAgainstDatabase(
         }
         return {
           decision: 'duplicate_skip',
-          reason: `Official notification URL already present on existing post "${post.id}"`,
+          reason: `Official notification URL already present on existing ${classifyPostStoreBucket(post)} post "${post.id}"`,
           matchedPostId: post.id,
           matchedPost: post,
           proposedSlug,
           urlHashes,
           compositeKeys,
+          isRepeatedAmendment: isUpdateOrExtension,
         };
       }
     }

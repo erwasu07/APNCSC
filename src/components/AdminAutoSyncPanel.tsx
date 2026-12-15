@@ -278,6 +278,7 @@ type DetailTab =
   | 'updated'
   | 'drafts'
   | 'draft_audit'
+  | 'reconciliation'
   | 'duplicates'
   | 'central_fallback'
   | 'failed'
@@ -305,7 +306,9 @@ export default function AdminAutoSyncPanel() {
   const [startingScan, setStartingScan] = useState<'none' | 'live' | 'dry_run' | 'retry'>('none');
   const [cancellingJob, setCancellingJob] = useState(false);
   const [retryingSourceId, setRetryingSourceId] = useState<string | null>(null);
-  const [exportingFormat, setExportingFormat] = useState<'none' | 'json' | 'csv' | 'history_csv'>('none');
+  const [exportingFormat, setExportingFormat] = useState<
+    'none' | 'json' | 'csv' | 'history_csv' | 'reconcile_json' | 'reconcile_csv'
+  >('none');
   const [savingToggle, setSavingToggle] = useState(false);
   const [publishingDraftId, setPublishingDraftId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<DetailTab>('sources');
@@ -315,6 +318,11 @@ export default function AdminAutoSyncPanel() {
   const [runningDraftAudit, setRunningDraftAudit] = useState(false);
   const [repairingCategories, setRepairingCategories] = useState(false);
   const [draftAuditLiveCheck, setDraftAuditLiveCheck] = useState(false);
+  const [reconciliationReport, setReconciliationReport] = useState<any>(null);
+  const [loadingReconciliation, setLoadingReconciliation] = useState(false);
+  const [reconciliationFilter, setReconciliationFilter] = useState<
+    'all' | 'pending' | 'published' | 'deleted' | 'archived' | 'merged'
+  >('all');
   const [banner, setBanner] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
   const pollTickRef = useRef(0);
 
@@ -560,14 +568,76 @@ export default function AdminAutoSyncPanel() {
       setDraftAuditReport(result.data.report);
       setActiveTab('draft_audit');
       const s = result.data.report.summary;
+      const procNote =
+        (s.procurementNoticesCount ?? 0) > 0
+          ? `, ${s.procurementNoticesCount} procurement/tender warning(s) flagged for manual dismissal`
+          : '';
       setBanner({
-        type: 'success',
-        text: `Non-destructive Draft Re-Audit completed for ${result.data.report.totalDraftsAudited} draft(s): ${s.readyToPublish} ready to publish, ${s.fixMetadataThenPublish} need metadata fix, ${s.mergeIntoExisting} merge candidates, ${s.discardFalsePositive + s.discardOutdatedOrDuplicate} recommended discards. Zero drafts were modified or deleted.`,
+        type: (s.procurementNoticesCount ?? 0) > 0 ? 'warning' : 'success',
+        text: `Non-destructive Draft Re-Audit completed for ${result.data.report.totalDraftsAudited} draft(s): ${s.readyToPublish} ready to publish, ${s.fixMetadataThenPublish} need metadata fix, ${s.mergeIntoExisting} merge candidates, ${s.discardFalsePositive + s.discardOutdatedOrDuplicate} recommended discards${procNote}. Zero drafts were modified or deleted.`,
       });
     } else {
       setBanner({ type: 'error', text: result.error || 'Failed to run existing draft re-audit.' });
     }
     setRunningDraftAudit(false);
+  };
+
+  const loadDraftReconciliation = async (showBanner = true) => {
+    setLoadingReconciliation(true);
+    if (showBanner) setBanner(null);
+    const result = await safeFetchApiJson('/api/staff/auto-sync/draft-reconciliation', {
+      headers: getStaffAuthHeaders(),
+    });
+    if (result.ok && result.data?.success && result.data?.report) {
+      setReconciliationReport(result.data.report);
+      if (showBanner) {
+        const s = result.data.report.summary;
+        setBanner({
+          type: 'success',
+          text: `Read-only Draft Reconciliation loaded (${s.currentPendingDrafts} pending drafts, peak ${s.peakHistoricalDrafts}, ${s.currentPublishedDynamicPosts} published, ${s.deletedOrRemovedCount} deleted/dismissed, ${s.currentArchivedPosts} archived, ${s.currentMergedRecords} merged). Zero records were modified.`,
+        });
+      }
+    } else if (showBanner) {
+      setBanner({ type: 'error', text: result.error || 'Failed to load read-only Draft Reconciliation report.' });
+    }
+    setLoadingReconciliation(false);
+  };
+
+  const exportDraftReconciliation = async (format: 'json' | 'csv') => {
+    setExportingFormat(format === 'csv' ? 'reconcile_csv' : 'reconcile_json');
+    setBanner(null);
+    try {
+      const res = await fetch(`/api/staff/auto-sync/draft-reconciliation/export?format=${format}`, {
+        headers: getStaffAuthHeaders(),
+      });
+      if (!res.ok) {
+        const contentType = (res.headers.get('content-type') || '').toLowerCase();
+        let detail = `Export failed (HTTP ${res.status})`;
+        if (contentType.includes('application/json')) {
+          const j = await res.json().catch(() => null);
+          if (j?.error) detail = j.error;
+        }
+        throw new Error(detail);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      a.download = `cscdost-draft-reconciliation-${dateStamp}.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setBanner({
+        type: 'success',
+        text: `Read-only Draft Reconciliation report exported as ${format.toUpperCase()} (zero records modified).`,
+      });
+    } catch (err: any) {
+      setBanner({ type: 'error', text: err?.message || 'Failed to export Draft Reconciliation report.' });
+    } finally {
+      setExportingFormat('none');
+    }
   };
 
   const runCategoryRepair = async () => {
@@ -1420,6 +1490,10 @@ export default function AdminAutoSyncPanel() {
               id: 'draft_audit',
               label: `Draft Re-Audit (${draftAuditReport?.totalDraftsAudited ?? dbInfo?.draftPostsCount ?? 0})`,
             },
+            {
+              id: 'reconciliation',
+              label: `Draft Reconciliation (${reconciliationReport?.records?.length ?? dbInfo?.draftPostsCount ?? 0})`,
+            },
             { id: 'duplicates', label: `Duplicates (${latestRun?.duplicatesSkippedCount ?? 0})` },
             { id: 'broken', label: `Broken Links (${brokenLinks.length})` },
             { id: 'history', label: `Run History (${statusData?.runs?.length ?? 0})` },
@@ -1427,7 +1501,12 @@ export default function AdminAutoSyncPanel() {
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveTab(tab.id as DetailTab)}
+              onClick={() => {
+                setActiveTab(tab.id as DetailTab);
+                if (tab.id === 'reconciliation' && !reconciliationReport && !loadingReconciliation) {
+                  void loadDraftReconciliation(false);
+                }
+              }}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition ${
                 activeTab === tab.id
                   ? 'bg-[#102A43] text-white'
@@ -1535,6 +1614,19 @@ export default function AdminAutoSyncPanel() {
                     </div>
                   </div>
 
+                  {(draftAuditReport.summary?.procurementNoticesCount ?? 0) > 0 && (
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-950 flex items-start gap-2">
+                      <ShieldAlert className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                      <div>
+                        <span className="font-bold">
+                          {draftAuditReport.summary.procurementNoticesCount} Procurement / Tender Draft
+                          {draftAuditReport.summary.procurementNoticesCount === 1 ? '' : 's'} Detected (Read-Only Warning):
+                        </span>{' '}
+                        Flagged for manual dismissal so vendor tenders, quotations, and software licence renewals do not publish as recruitment or education notices. Existing records are never deleted automatically.
+                      </div>
+                    </div>
+                  )}
+
                   <div className="space-y-2 max-h-96 overflow-y-auto">
                     {(!draftAuditReport.drafts || draftAuditReport.drafts.length === 0) ? (
                       <p className="text-xs text-slate-400 py-5 text-center">No drafts currently exist in persistent storage.</p>
@@ -1544,13 +1636,23 @@ export default function AdminAutoSyncPanel() {
                         return (
                           <div
                             key={d.postId}
-                            className="p-3 rounded-xl border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 text-xs"
+                            className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 text-xs ${
+                              d.isProcurementNotice
+                                ? 'border-rose-300 bg-rose-50/40'
+                                : 'border-slate-200 bg-white'
+                            }`}
                           >
                             <div className="min-w-0 space-y-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${rec.cls}`}>
                                   {rec.label}
                                 </span>
+                                {d.isProcurementNotice && (
+                                  <span className="px-2 py-0.5 rounded border border-rose-300 bg-rose-100 text-rose-900 text-[10px] font-bold flex items-center gap-1">
+                                    <ShieldAlert className="w-3 h-3" />
+                                    Procurement / Tender — Manual Dismissal Recommended
+                                  </span>
+                                )}
                                 <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
                                   {d.currentCategory}
                                   {d.categoryMismatch ? ` -> ${d.suggestedCategory} (${d.suggestedNoticeCategoryLabel})` : ''}
@@ -1567,6 +1669,11 @@ export default function AdminAutoSyncPanel() {
                                 )}
                               </div>
                               <div className="font-bold text-[#102A43]">{d.title}</div>
+                              {d.isProcurementNotice && d.procurementReason && (
+                                <div className="text-[11px] text-rose-900 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1">
+                                  <strong>Read-Only Procurement Flag:</strong> {d.procurementReason}
+                                </div>
+                              )}
                               {d.officialUrl && (
                                 <div className="text-[10.5px] font-mono text-slate-500 truncate">{d.officialUrl}</div>
                               )}
@@ -1590,7 +1697,7 @@ export default function AdminAutoSyncPanel() {
                                   <ExternalLink className="w-3 h-3" />
                                 </a>
                               )}
-                              {d.recommendation === 'ready_to_publish' && (
+                              {d.recommendation === 'ready_to_publish' && !d.isProcurementNotice && (
                                 <button
                                   type="button"
                                   disabled={publishingDraftId === d.postId}
@@ -1615,6 +1722,296 @@ export default function AdminAutoSyncPanel() {
               ) : (
                 <p className="text-xs text-slate-500 py-6 text-center">
                   Click <strong>Run Draft Audit</strong> to inspect all saved drafts non-destructively.
+                </p>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'reconciliation' && (
+            <div className="space-y-3">
+              <div className="p-3 rounded-xl border border-slate-300 bg-slate-50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                <div className="space-y-0.5">
+                  <div className="font-bold text-[#102A43] flex items-center gap-1.5">
+                    <Database className="w-4 h-4 text-blue-700" />
+                    Read-Only Draft Reconciliation Report (Zero Records Modified)
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    Forensic breakdown of pending drafts, published transitions, deleted/dismissed records, archived posts, and merged amendments reconstructed from current storage, backup snapshots, review queue, and lifecycle events. Never deletes, restores, or modifies any record.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => loadDraftReconciliation(true)}
+                    disabled={loadingReconciliation}
+                    className="px-3 py-1.5 rounded-lg bg-[#102A43] hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {loadingReconciliation ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3.5 h-3.5" />
+                    )}
+                    <span>{reconciliationReport ? 'Refresh Report' : 'Load Report'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exportDraftReconciliation('json')}
+                    disabled={exportingFormat !== 'none'}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[#102A43] text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    {exportingFormat === 'reconcile_json' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    <span>Export JSON</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => exportDraftReconciliation('csv')}
+                    disabled={exportingFormat !== 'none'}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-[#102A43] text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    {exportingFormat === 'reconcile_csv' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    <span>Export CSV</span>
+                  </button>
+                </div>
+              </div>
+
+              {loadingReconciliation && !reconciliationReport ? (
+                <div className="py-8 flex items-center justify-center gap-2 text-xs text-slate-500">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>Loading read-only draft reconciliation report…</span>
+                </div>
+              ) : reconciliationReport ? (
+                <>
+                  {/* Summary Metric Tiles */}
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 text-[11px]">
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
+                      <div className="text-[10px] font-semibold text-amber-800 uppercase">Pending Drafts</div>
+                      <div className="text-lg font-extrabold text-amber-950">
+                        {reconciliationReport.summary?.currentPendingDrafts ?? 0}
+                      </div>
+                      <div className="text-[10px] text-amber-800">
+                        Peak: {reconciliationReport.summary?.peakHistoricalDrafts ?? 0} (
+                        {reconciliationReport.summary?.deltaFromPeak > 0
+                          ? `+${reconciliationReport.summary.deltaFromPeak}`
+                          : reconciliationReport.summary?.deltaFromPeak ?? 0}
+                        )
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                      <div className="text-[10px] font-semibold text-emerald-700 uppercase">Published</div>
+                      <div className="text-lg font-extrabold text-emerald-950">
+                        {reconciliationReport.summary?.currentPublishedDynamicPosts ?? 0}
+                      </div>
+                      <div className="text-[10px] text-emerald-800">
+                        From drafts: {reconciliationReport.summary?.publishedFromDraftCount ?? 0}
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
+                      <div className="text-[10px] font-semibold text-rose-700 uppercase">Deleted / Dismissed</div>
+                      <div className="text-lg font-extrabold text-rose-950">
+                        {reconciliationReport.summary?.deletedOrRemovedCount ?? 0}
+                      </div>
+                      <div className="text-[10px] text-rose-800">
+                        Queue dismissed: {reconciliationReport.summary?.dismissedReviewQueueItems ?? 0}
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-slate-100 border border-slate-300">
+                      <div className="text-[10px] font-semibold text-slate-600 uppercase">Archived</div>
+                      <div className="text-lg font-extrabold text-slate-900">
+                        {reconciliationReport.summary?.currentArchivedPosts ?? 0}
+                      </div>
+                      <div className="text-[10px] text-slate-600">Dynamic archived</div>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200">
+                      <div className="text-[10px] font-semibold text-blue-700 uppercase">Merged / Amended</div>
+                      <div className="text-lg font-extrabold text-blue-950">
+                        {reconciliationReport.summary?.currentMergedRecords ?? 0}
+                      </div>
+                      <div className="text-[10px] text-blue-800">
+                        Pending updates: {reconciliationReport.summary?.pendingReviewQueueUpdates ?? 0}
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 rounded-xl bg-indigo-50 border border-indigo-200">
+                      <div className="text-[10px] font-semibold text-indigo-800 uppercase">Backups Scanned</div>
+                      <div className="text-lg font-extrabold text-indigo-950">
+                        {reconciliationReport.storageDiagnostics?.backupsScanned ?? 0}
+                      </div>
+                      <div className="text-[10px] text-indigo-800">
+                        Lifecycle events: {reconciliationReport.summary?.lifecycleEventsRecorded ?? 0}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Observed Forensic Causes */}
+                  {Array.isArray(reconciliationReport.possibleCauses) && reconciliationReport.possibleCauses.length > 0 && (
+                    <div className="p-3 rounded-xl bg-blue-50/60 border border-blue-200 space-y-1 text-xs">
+                      <div className="font-bold text-[#102A43] text-[11px] uppercase tracking-wide">
+                        Observed Draft Count Reconciliation Findings
+                      </div>
+                      <ul className="list-disc pl-4 text-[11px] text-slate-700 space-y-0.5">
+                        {reconciliationReport.possibleCauses.map((cause: string, idx: number) => (
+                          <li key={idx}>{cause}</li>
+                        ))}
+                      </ul>
+                      <div className="text-[10px] text-slate-500 font-mono pt-1">
+                        DB Path: {reconciliationReport.storageDiagnostics?.displayDbPath} &bull; Generated:{' '}
+                        {formatIst(reconciliationReport.generatedAt)}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Historical Backup Snapshot Timeline */}
+                  {Array.isArray(reconciliationReport.backupTimeline) && reconciliationReport.backupTimeline.length > 0 && (
+                    <div className="rounded-xl border border-slate-200 overflow-hidden">
+                      <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 text-[11px] font-bold text-[#102A43]">
+                        Backup Snapshot Timeline ({reconciliationReport.backupTimeline.length} snapshots, oldest &rarr; newest)
+                      </div>
+                      <div className="overflow-x-auto max-h-48 overflow-y-auto">
+                        <table className="w-full text-left text-[11px]">
+                          <thead className="bg-slate-50/70 text-slate-600 border-b border-slate-200">
+                            <tr>
+                              <th className="px-3 py-1.5 font-semibold">Snapshot File</th>
+                              <th className="px-3 py-1.5 font-semibold">Timestamp (IST)</th>
+                              <th className="px-3 py-1.5 font-semibold text-right">Drafts</th>
+                              <th className="px-3 py-1.5 font-semibold text-right">Published</th>
+                              <th className="px-3 py-1.5 font-semibold text-right">Archived</th>
+                              <th className="px-3 py-1.5 font-semibold text-right">Queue Pending</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 bg-white">
+                            {reconciliationReport.backupTimeline.map((pt: any) => (
+                              <tr key={pt.fileName} className="hover:bg-slate-50/60">
+                                <td className="px-3 py-1.5 font-mono text-[10.5px] text-slate-800">{pt.fileName}</td>
+                                <td className="px-3 py-1.5 font-mono text-[10.5px] text-slate-600">{formatIst(pt.snapshotAt)}</td>
+                                <td className="px-3 py-1.5 text-right font-bold text-amber-900">{pt.draftCount}</td>
+                                <td className="px-3 py-1.5 text-right font-semibold text-emerald-800">{pt.publishedCount}</td>
+                                <td className="px-3 py-1.5 text-right text-slate-700">{pt.archivedCount}</td>
+                                <td className="px-3 py-1.5 text-right text-blue-800">{pt.reviewQueuePendingCount}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Reconciled Records Filter & List */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(['all', 'pending', 'published', 'deleted', 'archived', 'merged'] as const).map((statusKey) => {
+                        const allRecs: any[] = reconciliationReport.records || [];
+                        const count =
+                          statusKey === 'all'
+                            ? allRecs.length
+                            : allRecs.filter((r) => r.reconciliationStatus === statusKey).length;
+                        return (
+                          <button
+                            key={statusKey}
+                            type="button"
+                            onClick={() => setReconciliationFilter(statusKey)}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold capitalize cursor-pointer ${
+                              reconciliationFilter === statusKey
+                                ? 'bg-[#102A43] text-white'
+                                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                            }`}
+                          >
+                            {statusKey} ({count})
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="space-y-2 max-h-96 overflow-y-auto">
+                      {(() => {
+                        const filtered = (reconciliationReport.records || []).filter(
+                          (r: any) =>
+                            reconciliationFilter === 'all' || r.reconciliationStatus === reconciliationFilter
+                        );
+                        if (filtered.length === 0) {
+                          return (
+                            <p className="text-xs text-slate-400 py-5 text-center">
+                              No reconciled records match this status filter.
+                            </p>
+                          );
+                        }
+                        return filtered.map((r: any) => {
+                          const statusBadgeCls =
+                            r.reconciliationStatus === 'pending'
+                              ? 'bg-amber-50 text-amber-900 border-amber-200'
+                              : r.reconciliationStatus === 'published'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : r.reconciliationStatus === 'deleted'
+                              ? 'bg-rose-50 text-rose-800 border-rose-200'
+                              : r.reconciliationStatus === 'merged'
+                              ? 'bg-blue-50 text-blue-800 border-blue-200'
+                              : 'bg-slate-100 text-slate-700 border-slate-300';
+                          return (
+                            <div
+                              key={r.recordId}
+                              className={`p-3 rounded-xl border text-xs space-y-1 ${
+                                r.isProcurementWarning
+                                  ? 'border-rose-300 bg-rose-50/40'
+                                  : 'border-slate-200 bg-white'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${statusBadgeCls}`}
+                                  >
+                                    {r.reconciliationStatus}
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px]">
+                                    {r.recordSource}
+                                  </span>
+                                  {r.category && (
+                                    <span className="px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 text-slate-700 font-mono text-[10px]">
+                                      {r.category}
+                                    </span>
+                                  )}
+                                  {r.isProcurementWarning && (
+                                    <span className="px-2 py-0.5 rounded border border-rose-300 bg-rose-100 text-rose-900 text-[10px] font-bold flex items-center gap-1">
+                                      <ShieldAlert className="w-3 h-3" />
+                                      Procurement / Tender — Manual Dismissal Recommended
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[10px] font-mono text-slate-500">{r.postId}</span>
+                              </div>
+                              <div className="font-bold text-[#102A43]">{r.title}</div>
+                              <div className="text-[11px] text-slate-700">{r.sourceNote}</div>
+                              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] font-mono text-slate-500">
+                                {r.createdAt && <span>Created: {formatIst(r.createdAt)}</span>}
+                                {r.publishedAt && <span>Published: {formatIst(r.publishedAt)}</span>}
+                                {r.mergedAt && <span>Merged: {formatIst(r.mergedAt)}</span>}
+                                {r.archivedAt && <span>Archived: {formatIst(r.archivedAt)}</span>}
+                                {r.deletedDetectedAt && <span>Removed: {formatIst(r.deletedDetectedAt)}</span>}
+                                {r.disappearedBetween && <span>Window: {r.disappearedBetween}</span>}
+                                {r.lastSeenBackup && <span>Last Backup: {r.lastSeenBackup}</span>}
+                                {r.actor && <span>Actor: {r.actor}</span>}
+                              </div>
+                            </div>
+                          );
+                        });
+                      })()}
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <p className="text-xs text-slate-500 py-6 text-center">
+                  Click <strong>Load Report</strong> to inspect all pending, published, deleted, archived, and merged drafts non-destructively.
                 </p>
               )}
             </div>

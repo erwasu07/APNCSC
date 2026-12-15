@@ -92,8 +92,17 @@ export interface NoticeClassificationResult {
   isGenuineAnswerKey: boolean;
   isAmbiguous: boolean;
   ambiguityReason?: string;
+  isProcurementOrVendor?: boolean;
+  procurementReason?: string;
   classificationReason: string;
   isAmendmentOrExtension: boolean;
+}
+
+export interface ProcurementDetectionResult {
+  isProcurement: boolean;
+  reason?: string;
+  matchedTerms: string[];
+  overriddenByRecruitment: boolean;
 }
 
 export interface PostCategoryAuditResult {
@@ -174,6 +183,129 @@ const RECRUITMENT_RE =
 
 const GENERIC_UNCLEAR_NOTIFICATION_RE =
   /^(?:notification|notice|circular)\s*(?:no\.?|number)?\s*[\d,.\s\/-]+(?:for\s+.*examination.*)?$/i;
+
+// ============================================================================
+// PROCUREMENT / TENDER / VENDOR / SOFTWARE LICENCE EXCLUSION DETECTOR
+// Permanently excludes tenders, quotations, EOI, RFP, vendor registration,
+// software licence renewals (e.g. IBPS Red Hat Enterprise Linux Server Licence
+// Renewal), equipment purchases, and administrative procurement notices unless
+// clear recruitment or examination terms appear with zero hard vendor-bid signals.
+// ============================================================================
+
+const HARD_VENDOR_BID_OR_LICENCE_PATTERNS: Array<{ label: string; re: RegExp }> = [
+  { label: 'Red Hat / Linux server licence renewal', re: /\b(red\s*hat\s+enterprise\s+linux|rhel\s+licen[cs]e|red\s*hat\s+licen[cs]e)\b/i },
+  { label: 'Software / server licence renewal', re: /\b((?:software|server|it|antivirus|firewall|cloud|ssl|microsoft|oracle|sap|vmware|cisco|endpoint|database)\s+licen[cs]e(?:\s+renewal)?|licen[cs]e\s+renewal|subscription\s+renewal\s+for\s+(?:software|server|cloud|it|portal))\b/i },
+  { label: 'RFP (Request for Proposal)', re: /\b(rfp|request\s+for\s+proposal(?:s)?)\b/i },
+  { label: 'RFQ (Request for Quotation)', re: /\b(rfq|request\s+for\s+quotation(?:s)?)\b/i },
+  { label: 'EOI (Expression of Interest)', re: /\b(eoi|expression\s+of\s+interest)\b/i },
+  { label: 'NIT / NIQ / Tender notice', re: /\b(e-?tenders?|notice\s+inviting\s+(?:e-?)?(?:tender|quotation|bid|proposal)|tender\s+(?:notice|document|enquiry|inquiry|invitation|corrigendum|extension|cancellation|for\s+)|e-?nit\b|\bniq\b|sealed\s+(?:bids?|tenders?|quotations?)|e-?procurement|\bgem\s+bid\b|quotations?\s+(?:are\s+)?invited|inviting\s+(?:sealed\s+)?(?:tenders?|quotations?|bids?|proposals?))\b/i },
+  { label: 'Vendor registration / empanelment', re: /\b(vendor\s+(?:registration|empanelment|selection|onboarding|enlistment)|empanelment\s+of\s+(?:vendors?|agencies|firms?|suppliers?|printers?|service\s+providers?|contractors?|consultants?))\b/i },
+  { label: 'Equipment / hardware / IT procurement', re: /\b((?:procurement|purchase|supply(?:\s+and|\s*&)?\s*(?:installation|commissioning|delivery|maintenance)|hiring)\s+of\s+(?:hardware|software|equipment|servers?|computers?|desktops?|laptops?|printers?|scanners?|ups|furniture|stationery|vehicles?|goods|it\s+infrastructure|networking|cctv|air\s+conditioners?|consumables|catering|housekeeping|security\s+services?))\b/i },
+  { label: 'Annual Maintenance Contract (AMC)', re: /\b(annual\s+maintenance\s+contract|\bamc\s+(?:for|of)\b|comprehensive\s+maintenance\s+contract|\bcmc\s+(?:for|of)\b)\b/i },
+  { label: 'Administrative outsourcing / auction / disposal', re: /\b(outsourcing\s+of\s+(?:housekeeping|security|catering|printing|transport|cleaning|facility\s+management)|disposal\s+of\s+(?:scrap|unserviceable|obsolete)|e-?auction\s+notice|auction\s+of\s+(?:scrap|vehicles?|condemned))\b/i },
+];
+
+const SOFT_PROCUREMENT_RE =
+  /\b(tenders?|quotations?|procurement|vendors?|suppliers?|empanelment|bidders?|earnest\s+money\s+deposit|\bemd\b|\bboq\b|bill\s+of\s+quantities|pre[\s-]?bid\s+meeting|technical\s+bid|financial\s+bid|commercial\s+bid|rate\s+contract|work\s+order|bid\s+document)\b/i;
+
+const PROCUREMENT_URL_PATH_RE =
+  /(?:^|\/)(?:tenders?|e-?tenders?|rfp|rfq|eoi|procurement|quotations?|vendors?|empanelment|bid-?documents?)(?:\/|[-_.]|$)/i;
+
+const CLEAR_RECRUITMENT_OR_EXAM_SIGNAL_RE =
+  /\b(recruitment\s+(?:of|for|notification|exam|drive|advertisement|process)|vacanc(?:y|ies)|walk[\s-]?in[\s-]?interview|admit\s*card|hall\s*ticket|call\s*letter|answer\s*key|merit\s*list|selection\s*list|exam(?:ination)?\s+(?:result|schedule|form|date\s*sheet)|date\s*sheet|admission\s+(?:notice|notification|form|counselling)|scholarship|fellowship|apprenticeship|engagement\s+of\s+(?:candidates|apprentices|contractual\s+staff|faculty|lecturers?|assistant\s+professors?)|post(?:s)?\s+of\s+(?:procurement\s+officer|tender\s+assistant|purchase\s+officer|manager|clerk|officer|assistant|engineer|specialist|probationary\s+officer))\b/i;
+
+export function detectProcurementOrVendorNotice(
+  input: Pick<
+    NoticeClassificationInput,
+    'title' | 'shortInfo' | 'summary' | 'sourceExcerpt' | 'officialNotificationUrl' | 'officialLink'
+  >
+): ProcurementDetectionResult {
+  const title = String(input.title || '').trim();
+  const body = `${input.shortInfo || ''} ${input.summary || ''} ${input.sourceExcerpt || ''}`.slice(0, 2400);
+  const urlStr = String(input.officialNotificationUrl || input.officialLink || '').trim();
+
+  let urlPath = '';
+  try {
+    if (urlStr) {
+      urlPath = new URL(urlStr).pathname.toLowerCase();
+    }
+  } catch {
+    urlPath = urlStr.toLowerCase();
+  }
+
+  const titleHasClearRecruitmentOrExam = CLEAR_RECRUITMENT_OR_EXAM_SIGNAL_RE.test(title);
+  const matchedTerms: string[] = [];
+
+  for (const p of HARD_VENDOR_BID_OR_LICENCE_PATTERNS) {
+    if (p.re.test(title) || p.re.test(urlPath)) {
+      matchedTerms.push(p.label);
+    }
+  }
+
+  // Also inspect body excerpt (e.g., extracted PDF text) when link anchor text is generic or short
+  const bodyHardMatches: string[] = [];
+  if (body) {
+    for (const p of HARD_VENDOR_BID_OR_LICENCE_PATTERNS) {
+      if (p.re.test(body)) {
+        bodyHardMatches.push(p.label);
+      }
+    }
+  }
+
+  // Hard vendor-bidding / licence-renewal match in title or URL is ALWAYS procurement (even on IBPS/SSC/University portals)
+  if (matchedTerms.length > 0) {
+    return {
+      isProcurement: true,
+      reason: `Excluded non-recruitment procurement/vendor notice (${matchedTerms.slice(0, 2).join(', ')})`,
+      matchedTerms,
+      overriddenByRecruitment: false,
+    };
+  }
+
+  // Hard vendor-bidding match in extracted PDF/body when title does NOT clearly advertise a recruitment/exam
+  if (bodyHardMatches.length > 0 && !titleHasClearRecruitmentOrExam) {
+    return {
+      isProcurement: true,
+      reason: `Excluded administrative procurement/vendor document detected in notice body (${bodyHardMatches.slice(0, 2).join(', ')})`,
+      matchedTerms: bodyHardMatches,
+      overriddenByRecruitment: false,
+    };
+  }
+
+  // Procurement URL path (e.g. /tenders/..., /rfp/..., /procurement/...) without clear recruitment/exam title
+  if (urlPath && PROCUREMENT_URL_PATH_RE.test(urlPath) && !titleHasClearRecruitmentOrExam) {
+    return {
+      isProcurement: true,
+      reason: 'Excluded procurement/tender URL path without recruitment or examination notice markers',
+      matchedTerms: ['Procurement URL path'],
+      overriddenByRecruitment: false,
+    };
+  }
+
+  // Soft procurement keywords in title: exclude UNLESS clear recruitment/exam terms appear
+  const softTitleMatch = title.match(SOFT_PROCUREMENT_RE);
+  if (softTitleMatch) {
+    if (titleHasClearRecruitmentOrExam) {
+      return {
+        isProcurement: false,
+        matchedTerms: [softTitleMatch[0]],
+        overriddenByRecruitment: true,
+      };
+    }
+    return {
+      isProcurement: true,
+      reason: `Excluded administrative procurement/vendor notice ("${softTitleMatch[0]}") without recruitment or examination terms`,
+      matchedTerms: [softTitleMatch[0]],
+      overriddenByRecruitment: false,
+    };
+  }
+
+  return {
+    isProcurement: false,
+    matchedTerms: [],
+    overriddenByRecruitment: false,
+  };
+}
 
 const VALID_CATEGORIES = new Set<SarkariItem['category']>([
   'jkssb',
@@ -261,6 +393,33 @@ export function classifySarkariNotice(input: NoticeClassificationInput): NoticeC
     isDateExtensionTitle ||
     /\b(postponed|rescheduled|re-scheduled)\b/i.test(titleLower) ||
     /\b(corrigendum|addendum|last\s+date\s+(?:is\s+)?(?:hereby\s+)?extended)\b/i.test(combined);
+
+  // -------------------------------------------------------------------------
+  // 0. PROCUREMENT / TENDERS / QUOTATIONS / EOI / RFP / VENDOR / LICENCE RENEWAL
+  //    Permanently excluded from recruitment, banking jobs, Admit Cards & Results!
+  // -------------------------------------------------------------------------
+  const procurementCheck = detectProcurementOrVendorNotice(input);
+  if (procurementCheck.isProcurement) {
+    return {
+      canonicalType: 'general_notice',
+      stage: 'examination',
+      noticeType: 'date_sheet',
+      structuredType: 'exam',
+      recommendedCategory: 'exam_forms',
+      noticeCategoryLabel: 'Important Notice',
+      postType: 'Notice',
+      isGenuineAdmitCard: false,
+      isGenuineResult: false,
+      isGenuineAnswerKey: false,
+      isAmbiguous: true,
+      ambiguityReason: procurementCheck.reason,
+      isProcurementOrVendor: true,
+      procurementReason: procurementCheck.reason,
+      classificationReason:
+        procurementCheck.reason || 'Excluded procurement / tender / vendor administrative notice.',
+      isAmendmentOrExtension: false,
+    };
+  }
 
   // Known static legacy ID overrides (zero URL changes)
   if (input.id === 'cus-ug-reevaluation-form-2026') {

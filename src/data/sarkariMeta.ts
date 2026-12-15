@@ -99,6 +99,7 @@ export interface VerificationEvidence {
   lastVerified?: string;
   officialNotificationUrl?: string;
   amendmentUrls?: string[];
+  amendmentPdfHashes?: string[];
   officialApplicationUrl?: string;
   advertisementNo?: string;
   recruitmentYear?: string;

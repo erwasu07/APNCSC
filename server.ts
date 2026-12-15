@@ -201,6 +201,9 @@ import {
   onDbMutated,
   flushPendingDbWrites,
   runCategoryIntegrityMigration,
+  recordDraftLifecycleEvent,
+  buildReadOnlyDraftReconciliationReport,
+  formatDraftReconciliationCsv,
 } from './src/dbServer';
 import { BoundedMemoryCache, safeJsonForHtmlScript } from './src/server/responseCache';
 import { buildHomepageFeedData } from './src/utils/homepageFeed';
@@ -5133,6 +5136,42 @@ app.get('/api/staff/auto-sync/draft-audit', authenticateAdmin, async (req: Reque
   }
 });
 
+// Strictly Read-Only Draft Reconciliation Report (Never modifies, deletes, or restores any DB records)
+app.get('/api/staff/auto-sync/draft-reconciliation', authenticateAdmin, (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  try {
+    const report = buildReadOnlyDraftReconciliationReport();
+    return res.status(200).json({ success: true, report });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to build draft reconciliation report' });
+  }
+});
+
+// Strictly Read-Only Draft Reconciliation Export (JSON or formula-safe CSV)
+app.get('/api/staff/auto-sync/draft-reconciliation/export', authenticateAdmin, (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  try {
+    const format = String(req.query.format || 'json').trim().toLowerCase();
+    if (format !== 'json' && format !== 'csv') {
+      return res.status(400).json({ success: false, error: 'Unsupported export format. Use format=json or format=csv.' });
+    }
+    const report = buildReadOnlyDraftReconciliationReport();
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    if (format === 'csv') {
+      const csv = formatDraftReconciliationCsv(report);
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="cscdost-draft-reconciliation-${dateStamp}.csv"`);
+      return res.status(200).send(csv);
+    }
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="cscdost-draft-reconciliation-${dateStamp}.json"`);
+    return res.status(200).send(JSON.stringify(report, null, 2));
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to export draft reconciliation report' });
+  }
+});
+
 // Strict Admit Cards / Results Category Integrity Audit (Read-only Preview)
 app.get('/api/staff/category-audit', authenticateAdmin, (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
@@ -5336,12 +5375,28 @@ app.post('/api/staff/auto-sync/publish-draft/:postId', authenticateAdmin, (req: 
     const dd = String(todayIst.getUTCDate()).padStart(2, '0');
     const mm = String(todayIst.getUTCMonth() + 1).padStart(2, '0');
     const yyyy = todayIst.getUTCFullYear();
+    const prevStatus = target.publicationStatus || 'draft';
+    const nowIso = new Date().toISOString();
     const updatedPost = upsertCustomSarkariPost({
       ...target,
       publicationStatus: 'published',
       verificationStatus: 'verified',
       editorialReviewRequired: false,
+      publishedAt: target.publishedAt || nowIso,
       updatedAt: `${dd}/${mm}/${yyyy}`,
+    });
+    const adminUser = (req as any).adminUser;
+    recordDraftLifecycleEvent({
+      postId,
+      title: target.title || postId,
+      org: target.org || target.department || target.institution,
+      category: target.category,
+      action: 'published',
+      previousStatus: prevStatus,
+      newStatus: 'published',
+      timestamp: nowIso,
+      actor: adminUser?.email || adminUser?.username || 'Staff Admin',
+      notes: 'Draft published via /api/staff/auto-sync/publish-draft',
     });
     invalidatePublicCaches(`auto-sync-publish-draft:${postId}`);
     return res.json({ success: true, post: updatedPost });
@@ -5435,6 +5490,17 @@ app.post('/api/staff/monitor/review/:id', authenticateAdmin, (req: Request, res:
       if (!dismissed) {
         return res.status(404).json({ success: false, error: 'Review queue item not found.' });
       }
+      recordDraftLifecycleEvent({
+        postId: dismissed.postId || dismissed.id,
+        title: dismissed.title || dismissed.id,
+        org: dismissed.sourceId,
+        category: dismissed.category,
+        action: 'dismissed',
+        previousStatus: 'pending',
+        newStatus: 'dismissed',
+        actor: reviewer,
+        notes: dismissed.reviewerNotes || 'Dismissed from review queue',
+      });
       return res.json({ success: true, item: dismissed });
     }
 
@@ -5524,6 +5590,18 @@ app.post('/api/staff/monitor/review/:id', authenticateAdmin, (req: Request, res:
         officialNotificationUrl: updated.officialNotificationUrl || updated.sourceUrl,
         publicationStatus: 'draft',
         suppressPush: true
+      });
+    } else if (updated.kind === 'update_proposal') {
+      recordDraftLifecycleEvent({
+        postId: updated.postId || updated.id,
+        title: updated.title || updated.id,
+        org: updated.sourceId,
+        category: updated.category,
+        action: 'merged',
+        previousStatus: 'pending',
+        newStatus: 'merged',
+        actor: reviewer,
+        notes: updated.reviewerNotes || 'Approved update proposal in review queue',
       });
     }
 
@@ -9275,6 +9353,9 @@ app.post('/api/posts', async (req: Request, res: Response) => {
       documentDate: body.documentDate ? String(body.documentDate).trim() : undefined,
       isTentative: Boolean(body.isTentative),
       publicationStatus,
+      publishedAt:
+        existingPost?.publishedAt ||
+        (publicationStatus === 'published' ? new Date().toISOString() : undefined),
       pushNotifiedAt:
         existingPost?.pushNotifiedAt ||
         (isFirstPublish ? new Date().toISOString() : undefined),
@@ -9324,6 +9405,23 @@ app.post('/api/posts', async (req: Request, res: Response) => {
     };
 
     upsertCustomSarkariPost(newPost);
+
+    if (existingCustom) {
+      const prevPub = String(existingCustom.publicationStatus || 'published').toLowerCase();
+      if (prevPub !== publicationStatus) {
+        recordDraftLifecycleEvent({
+          postId: slug,
+          title: newPost.title,
+          org: newPost.department || newPost.institution,
+          category: newPost.category,
+          action: publicationStatus === 'archived' ? 'archived' : publicationStatus === 'published' ? 'published' : 'restored',
+          previousStatus: prevPub,
+          newStatus: publicationStatus,
+          actor: (req as any).adminUser?.email || 'Admin Post Editor',
+          notes: `Status changed from ${prevPub} to ${publicationStatus} via POST /api/posts`,
+        });
+      }
+    }
 
     if (body.thumbnailUrl || body.thumbnailSpec) {
       savePostThumbnailRecord(slug, {
@@ -9377,7 +9475,8 @@ app.post('/api/posts', async (req: Request, res: Response) => {
 app.delete('/api/posts/:id', (req: Request, res: Response) => {
   try {
     const id = req.params.id;
-    deleteCustomSarkariPost(id);
+    const actor = (req as any).adminUser?.email || 'Admin Delete API';
+    deleteCustomSarkariPost(id, actor);
     const idx = SARKARI_DATA.findIndex(i => i.id === id);
     if (idx >= 0) {
       SARKARI_DATA.splice(idx, 1);

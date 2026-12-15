@@ -5,6 +5,7 @@ import type { SarkariItem } from './data/sarkariMeta';
 import {
   auditAndNormalizePostCategory,
   classifySarkariNotice,
+  detectProcurementOrVendorNotice,
   type CanonicalNoticeType,
 } from './utils/noticeClassification';
 
@@ -225,6 +226,21 @@ interface DatabaseSchema {
   autoSyncVerifiedDates?: Record<string, AutoSyncVerifiedDateRecord>;
   autoSyncHttpCache?: Record<string, AutoSyncHttpCacheEntry>;
   autoSyncDeferredRetries?: AutoSyncDeferredRetryRecord[];
+  draftLifecycleLog?: DraftLifecycleEvent[];
+}
+
+export interface DraftLifecycleEvent {
+  id: string;
+  postId: string;
+  title: string;
+  org?: string;
+  category?: string;
+  action: 'published' | 'deleted' | 'archived' | 'merged' | 'dismissed' | 'restored';
+  previousStatus?: string;
+  newStatus?: string;
+  timestamp: string;
+  actor?: string;
+  notes?: string;
 }
 
 export interface FormArticleOverrideRecord {
@@ -338,6 +354,7 @@ const DEFAULT_DB: DatabaseSchema = {
   autoSyncVerifiedDates: {},
   autoSyncHttpCache: {},
   autoSyncDeferredRetries: [],
+  draftLifecycleLog: [],
 };
 
 let memoryDb: DatabaseSchema | null = null;
@@ -417,6 +434,7 @@ function normalizeLoadedDb(parsed: any): DatabaseSchema {
   if (!parsed.autoSyncVerifiedDates || typeof parsed.autoSyncVerifiedDates !== 'object') parsed.autoSyncVerifiedDates = {};
   if (!parsed.autoSyncHttpCache || typeof parsed.autoSyncHttpCache !== 'object') parsed.autoSyncHttpCache = {};
   if (!Array.isArray(parsed.autoSyncDeferredRetries)) parsed.autoSyncDeferredRetries = [];
+  if (!Array.isArray(parsed.draftLifecycleLog)) parsed.draftLifecycleLog = [];
 
   // Normalize legacy placeholder settings email on disk to urnxtfd@gmail.com
   const curEmail = String(parsed.settings?.email || '').trim().toLowerCase();
@@ -1521,11 +1539,41 @@ export function clearWhatsAppPublishHistory(): void {
   saveDb(db);
 }
 
-export function deleteCustomSarkariPost(postId: string): boolean {
+export function recordDraftLifecycleEvent(
+  event: Omit<DraftLifecycleEvent, 'id' | 'timestamp'> & { id?: string; timestamp?: string }
+): DraftLifecycleEvent {
+  const db = getDb();
+  if (!Array.isArray(db.draftLifecycleLog)) {
+    db.draftLifecycleLog = [];
+  }
+  const entry: DraftLifecycleEvent = {
+    id: event.id || `dlc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    postId: String(event.postId || '').trim(),
+    title: String(event.title || '').trim() || String(event.postId || 'Untitled'),
+    org: event.org ? String(event.org).trim() : undefined,
+    category: event.category ? String(event.category).trim() : undefined,
+    action: event.action,
+    previousStatus: event.previousStatus,
+    newStatus: event.newStatus,
+    timestamp: event.timestamp || new Date().toISOString(),
+    actor: event.actor ? String(event.actor).trim() : undefined,
+    notes: event.notes ? String(event.notes).trim() : undefined,
+  };
+  db.draftLifecycleLog.unshift(entry);
+  if (db.draftLifecycleLog.length > 500) {
+    db.draftLifecycleLog = db.draftLifecycleLog.slice(0, 500);
+  }
+  saveDb(db);
+  return entry;
+}
+
+export function deleteCustomSarkariPost(postId: string, actor?: string): boolean {
   const db = getDb();
   let changed = false;
+  let removedPost: any = null;
   if (Array.isArray(db.customPosts)) {
     const before = db.customPosts.length;
+    removedPost = db.customPosts.find((p: any) => p && p.id === postId) || null;
     db.customPosts = db.customPosts.filter((p: any) => p && p.id !== postId);
     if (db.customPosts.length !== before) {
       changed = true;
@@ -1536,6 +1584,29 @@ export function deleteCustomSarkariPost(postId: string): boolean {
     changed = true;
   }
   if (changed) {
+    if (removedPost) {
+      if (!Array.isArray(db.draftLifecycleLog)) {
+        db.draftLifecycleLog = [];
+      }
+      db.draftLifecycleLog.unshift({
+        id: `dlc_del_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        postId,
+        title: String(removedPost.title || postId),
+        org: removedPost.org || removedPost.department || removedPost.institution || undefined,
+        category: removedPost.category || undefined,
+        action: 'deleted',
+        previousStatus: removedPost.publicationStatus || 'published',
+        newStatus: 'deleted',
+        timestamp: new Date().toISOString(),
+        actor: actor || 'Admin Delete API',
+        notes: removedPost.autoSynced
+          ? 'Auto-synced record deleted via /api/posts/:id'
+          : 'Dynamic post deleted via /api/posts/:id',
+      });
+      if (db.draftLifecycleLog.length > 500) {
+        db.draftLifecycleLog = db.draftLifecycleLog.slice(0, 500);
+      }
+    }
     saveDb(db);
   }
   return changed;
@@ -1785,6 +1856,7 @@ export interface ReviewQueueItem {
   sourceId: string;
   sourceUrl: string;
   officialNotificationUrl: string;
+  pdfSha256?: string;
   confidence: number;
   validationFlags: string[];
   proposedChanges?: Record<string, { before: string; after: string }>;
@@ -3848,3 +3920,726 @@ export function runCategoryIntegrityMigration(options?: {
     ambiguousPosts,
   };
 }
+
+// ============================================================
+// READ-ONLY DRAFT RECONCILIATION REPORT (FORENSIC AUDIT)
+// ============================================================
+
+export type DraftReconciliationStatus = 'pending' | 'published' | 'deleted' | 'archived' | 'merged';
+
+export interface DraftReconciliationBackupPoint {
+  fileName: string;
+  snapshotAt: string;
+  totalCustomPosts: number;
+  draftCount: number;
+  publishedCount: number;
+  archivedCount: number;
+  reviewQueuePendingCount: number;
+  reviewQueueApprovedCount: number;
+  reviewQueueDismissedCount: number;
+}
+
+export interface DraftReconciliationRecord {
+  recordId: string;
+  postId: string;
+  recordSource: 'custom_post' | 'backup_snapshot' | 'review_queue' | 'lifecycle_log';
+  title: string;
+  org?: string;
+  category?: string;
+  officialUrl?: string;
+  reconciliationStatus: DraftReconciliationStatus;
+  wasEverDraft: boolean;
+  hasMergedAmendments: boolean;
+  autoSynced: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+  publishedAt?: string;
+  archivedAt?: string;
+  mergedAt?: string;
+  deletedDetectedAt?: string;
+  disappearedBetween?: string;
+  lastSeenBackup?: string;
+  actor?: string;
+  sourceNote: string;
+  isProcurementWarning: boolean;
+  procurementReason?: string;
+}
+
+export interface DraftReconciliationSummary {
+  currentPendingDrafts: number;
+  currentPublishedDynamicPosts: number;
+  publishedFromDraftCount: number;
+  currentArchivedPosts: number;
+  currentMergedRecords: number;
+  deletedOrRemovedCount: number;
+  pendingReviewQueueNewDrafts: number;
+  pendingReviewQueueUpdates: number;
+  approvedReviewQueueItems: number;
+  dismissedReviewQueueItems: number;
+  peakHistoricalDrafts: number;
+  peakHistoricalBackupAt: string | null;
+  peakHistoricalBackupFile: string | null;
+  deltaFromPeak: number;
+  procurementDraftsFlagged: number;
+  lifecycleEventsRecorded: number;
+}
+
+export interface DraftReconciliationReport {
+  generatedAt: string;
+  readOnly: true;
+  mutationPerformed: false;
+  storageDiagnostics: {
+    storageHealth: StorageDiagnosticsReport['storageHealth'];
+    displayDbPath: string;
+    migrationStatus: StorageDiagnosticsReport['migrationStatus'];
+    backupCount: number;
+    backupsScanned: number;
+  };
+  summary: DraftReconciliationSummary;
+  possibleCauses: string[];
+  backupTimeline: DraftReconciliationBackupPoint[];
+  recentLifecycleEvents: DraftLifecycleEvent[];
+  records: DraftReconciliationRecord[];
+}
+
+function parseBackupTimestampFromFilename(fileName: string, fallbackMtimeMs: number): string {
+  // Matches db-YYYYMMDD-HHMMSS-*.json or db-*-YYYYMMDD-HHMMSS.json
+  const m = fileName.match(/(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/);
+  if (m) {
+    const [, y, mo, d, h, mi, s] = m;
+    const iso = `${y}-${mo}-${d}T${h}:${mi}:${s}.000Z`;
+    const parsed = Date.parse(iso);
+    if (!Number.isNaN(parsed)) {
+      return new Date(parsed).toISOString();
+    }
+  }
+  return new Date(fallbackMtimeMs).toISOString();
+}
+
+/**
+ * Strictly READ-ONLY forensic draft reconciliation report.
+ *
+ * Guarantees:
+ * - NEVER writes to db.json (never calls saveDb)
+ * - NEVER deletes, restores, merges, or modifies any post, draft, reviewQueue item, or backup file
+ * - Confines backup file reads strictly inside the auto-backups directory
+ */
+export function buildReadOnlyDraftReconciliationReport(options?: {
+  backupDirOverride?: string;
+}): DraftReconciliationReport {
+  const generatedAt = new Date().toISOString();
+  const db = getDb();
+  const storage = getStorageDiagnostics();
+
+  const customPosts: any[] = Array.isArray(db.customPosts) ? db.customPosts.filter((p) => p && p.id) : [];
+  const reviewQueue: ReviewQueueItem[] = Array.isArray(db.reviewQueue) ? db.reviewQueue.filter(Boolean) : [];
+  const lifecycleLog: DraftLifecycleEvent[] = Array.isArray(db.draftLifecycleLog)
+    ? db.draftLifecycleLog.filter(Boolean)
+    : [];
+  const postHealthOverrides =
+    db.postHealthOverrides && typeof db.postHealthOverrides === 'object' ? db.postHealthOverrides : {};
+  const autoSyncRuns: AutoSyncRunRecord[] = Array.isArray(db.autoSyncRuns) ? db.autoSyncRuns : [];
+
+  // 1. Safely scan backup snapshots inside DATA_DIR/auto-backups (read-only, strictly path-confined)
+  const backupRoot = path.resolve(options?.backupDirOverride || path.join(DATA_DIR, 'auto-backups'));
+  const backupTimeline: DraftReconciliationBackupPoint[] = [];
+
+  interface HistoricalPostTrack {
+    postId: string;
+    firstSeenAt: string;
+    lastSeenAt: string;
+    firstSeenBackup: string;
+    lastSeenBackup: string;
+    lastSeenIndex: number;
+    wasEverDraft: boolean;
+    lastStatus: string;
+    lastSnapshot: any;
+  }
+
+  const historicalByPostId = new Map<string, HistoricalPostTrack>();
+  const validBackups: Array<{
+    fileName: string;
+    snapshotAt: string;
+    parsed: any;
+  }> = [];
+
+  try {
+    if (fs.existsSync(backupRoot) && fs.statSync(backupRoot).isDirectory()) {
+      const entries = fs
+        .readdirSync(backupRoot)
+        .filter((name) => name.endsWith('.json') && !name.includes('..') && !name.includes('/') && !name.includes('\\'))
+        .slice(0, 200);
+
+      for (const fileName of entries) {
+        const resolved = path.resolve(backupRoot, fileName);
+        if (!resolved.startsWith(backupRoot + path.sep)) continue;
+        try {
+          const stat = fs.statSync(resolved);
+          if (!stat.isFile() || stat.size < 20 || stat.size > 50 * 1024 * 1024) continue;
+          const raw = fs.readFileSync(resolved, 'utf-8');
+          const parsed = JSON.parse(raw);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+          const snapshotAt = parseBackupTimestampFromFilename(fileName, stat.mtimeMs);
+          validBackups.push({ fileName, snapshotAt, parsed });
+        } catch {
+          // Skip unreadable backup safely without modifying anything
+        }
+      }
+    }
+  } catch {
+    // Ignore missing backup folder safely
+  }
+
+  // Sort backups chronologically oldest -> newest
+  validBackups.sort((a, b) => Date.parse(a.snapshotAt) - Date.parse(b.snapshotAt));
+
+  for (let bIdx = 0; bIdx < validBackups.length; bIdx++) {
+    const b = validBackups[bIdx];
+    const bPosts: any[] = Array.isArray(b.parsed.customPosts) ? b.parsed.customPosts.filter((p: any) => p && p.id) : [];
+    const bQueue: any[] = Array.isArray(b.parsed.reviewQueue) ? b.parsed.reviewQueue.filter(Boolean) : [];
+
+    let draftCount = 0;
+    let publishedCount = 0;
+    let archivedCount = 0;
+
+    for (const p of bPosts) {
+      const st = String(p.publicationStatus || 'published').toLowerCase();
+      if (st === 'draft') draftCount++;
+      else if (st === 'archived') archivedCount++;
+      else publishedCount++;
+
+      const existingTrack = historicalByPostId.get(p.id);
+      if (!existingTrack) {
+        historicalByPostId.set(p.id, {
+          postId: p.id,
+          firstSeenAt: b.snapshotAt,
+          lastSeenAt: b.snapshotAt,
+          firstSeenBackup: b.fileName,
+          lastSeenBackup: b.fileName,
+          lastSeenIndex: bIdx,
+          wasEverDraft: st === 'draft',
+          lastStatus: st,
+          lastSnapshot: p,
+        });
+      } else {
+        existingTrack.lastSeenAt = b.snapshotAt;
+        existingTrack.lastSeenBackup = b.fileName;
+        existingTrack.lastSeenIndex = bIdx;
+        if (st === 'draft') existingTrack.wasEverDraft = true;
+        existingTrack.lastStatus = st;
+        existingTrack.lastSnapshot = p;
+      }
+    }
+
+    backupTimeline.push({
+      fileName: b.fileName,
+      snapshotAt: b.snapshotAt,
+      totalCustomPosts: bPosts.length,
+      draftCount,
+      publishedCount,
+      archivedCount,
+      reviewQueuePendingCount: bQueue.filter((q) => q?.status === 'pending').length,
+      reviewQueueApprovedCount: bQueue.filter((q) => q?.status === 'approved').length,
+      reviewQueueDismissedCount: bQueue.filter((q) => q?.status === 'dismissed').length,
+    });
+  }
+
+  // Index lifecycle events by postId
+  const lifecycleByPostId = new Map<string, DraftLifecycleEvent[]>();
+  for (const evt of lifecycleLog) {
+    if (!evt.postId) continue;
+    const list = lifecycleByPostId.get(evt.postId) || [];
+    list.push(evt);
+    lifecycleByPostId.set(evt.postId, list);
+  }
+
+  const currentPostById = new Map<string, any>();
+  for (const p of customPosts) {
+    currentPostById.set(p.id, p);
+  }
+
+  const records: DraftReconciliationRecord[] = [];
+  const handledPostIds = new Set<string>();
+
+  const evalProcurement = (post: any): { isWarning: boolean; reason?: string } => {
+    const res = detectProcurementOrVendorNotice({
+      title: String(post?.title || ''),
+      officialNotificationUrl: String(post?.officialNotificationUrl || post?.officialLink || post?.sourceUrl || ''),
+      shortInfo: [post?.shortInfo, post?.summary, post?.sourceExcerpt].filter(Boolean).join(' '),
+    });
+    return {
+      isWarning: res.isProcurement,
+      reason: res.isProcurement ? res.reason : undefined,
+    };
+  };
+
+  // 2. Reconcile all CURRENT customPosts
+  let currentPendingDrafts = 0;
+  let currentPublishedDynamicPosts = 0;
+  let publishedFromDraftCount = 0;
+  let currentArchivedPosts = 0;
+  let currentMergedRecords = 0;
+  let deletedOrRemovedCount = 0;
+  let procurementDraftsFlagged = 0;
+
+  for (const p of customPosts) {
+    handledPostIds.add(p.id);
+    const hist = historicalByPostId.get(p.id);
+    const events = lifecycleByPostId.get(p.id) || [];
+    const override = (postHealthOverrides as Record<string, PostHealthOverride>)[p.id];
+    const pubStatus = String(p.publicationStatus || 'published').toLowerCase();
+
+    const hasAmendments = Boolean(
+      (Array.isArray(p?.verification?.amendmentUrls) && p.verification.amendmentUrls.length > 0) ||
+        (Array.isArray(p?.verification?.amendmentPdfHashes) && p.verification.amendmentPdfHashes.length > 0)
+    );
+    const isMergedByOverrideOrEvent = Boolean(
+      override?.duplicateOfId ||
+        p.duplicateOfId ||
+        events.some((e) => e.action === 'merged')
+    );
+
+    const publishEvt = events.find((e) => e.action === 'published');
+    const archiveEvt = events.find((e) => e.action === 'archived');
+    const mergeEvt = events.find((e) => e.action === 'merged');
+
+    const wasEverDraft = Boolean(
+      pubStatus === 'draft' ||
+        hist?.wasEverDraft ||
+        events.some((e) => e.previousStatus === 'draft') ||
+        Boolean(p.autoSynced)
+    );
+
+    let reconciliationStatus: DraftReconciliationStatus;
+    let sourceNote = '';
+
+    if (isMergedByOverrideOrEvent) {
+      reconciliationStatus = 'merged';
+      currentMergedRecords++;
+      const mergeTarget = override?.duplicateOfId || p.duplicateOfId;
+      sourceNote = mergeTarget
+        ? `Merged/redirected to canonical target ${mergeTarget}.`
+        : mergeEvt?.notes || 'Merged with another notice record.';
+    } else if (pubStatus === 'draft') {
+      reconciliationStatus = 'pending';
+      currentPendingDrafts++;
+      sourceNote = p.autoSynced
+        ? 'Active pending draft created by Auto-Sync.'
+        : 'Active pending draft in customPosts.';
+    } else if (pubStatus === 'archived' || (override?.robotsNoindex === true && p.status === 'Expired')) {
+      reconciliationStatus = 'archived';
+      currentArchivedPosts++;
+      sourceNote = archiveEvt?.notes || 'Marked archived in dynamic posts.';
+    } else {
+      reconciliationStatus = 'published';
+      currentPublishedDynamicPosts++;
+      if (hist?.wasEverDraft || events.some((e) => e.previousStatus === 'draft' && e.action === 'published')) {
+        publishedFromDraftCount++;
+        sourceNote = publishEvt
+          ? `Transitioned from draft to published${publishEvt.actor ? ` by ${publishEvt.actor}` : ''}.`
+          : 'Previously observed as a draft in historical backup; now published.';
+      } else {
+        sourceNote = hasAmendments
+          ? 'Published dynamic post (includes merged amendment update).'
+          : 'Published dynamic post.';
+      }
+    }
+
+    const proc = evalProcurement(p);
+    if (proc.isWarning && reconciliationStatus === 'pending') {
+      procurementDraftsFlagged++;
+    }
+
+    records.push({
+      recordId: `post:${p.id}`,
+      postId: p.id,
+      recordSource: 'custom_post',
+      title: String(p.title || p.id),
+      org: p.org || p.department || p.institution || undefined,
+      category: p.category || undefined,
+      officialUrl: p.officialNotificationUrl || p.officialLink || undefined,
+      reconciliationStatus,
+      wasEverDraft,
+      hasMergedAmendments: hasAmendments,
+      autoSynced: Boolean(p.autoSynced),
+      createdAt: p.autoSyncedAt || hist?.firstSeenAt || p.postDate || undefined,
+      updatedAt: p.updatedAt || p.verification?.lastVerified || undefined,
+      publishedAt:
+        reconciliationStatus === 'published'
+          ? p.publishedAt || publishEvt?.timestamp || p.pushNotifiedAt || p.updatedAt || undefined
+          : undefined,
+      archivedAt:
+        reconciliationStatus === 'archived'
+          ? archiveEvt?.timestamp || p.updatedAt || undefined
+          : undefined,
+      mergedAt:
+        reconciliationStatus === 'merged' || hasAmendments
+          ? mergeEvt?.timestamp || p.updatedAt || undefined
+          : undefined,
+      lastSeenBackup: hist?.lastSeenBackup,
+      actor: publishEvt?.actor || archiveEvt?.actor || mergeEvt?.actor || undefined,
+      sourceNote,
+      isProcurementWarning: proc.isWarning,
+      procurementReason: proc.reason,
+    });
+  }
+
+  // 3. Reconcile historical posts seen in backups (or lifecycleLog) that are NO LONGER in customPosts -> 'deleted'
+  for (const [postId, hist] of historicalByPostId.entries()) {
+    if (handledPostIds.has(postId)) continue;
+    handledPostIds.add(postId);
+
+    const events = lifecycleByPostId.get(postId) || [];
+    const delEvt = events.find((e) => e.action === 'deleted');
+    const mergeEvt = events.find((e) => e.action === 'merged');
+
+    const nextBackup =
+      hist.lastSeenIndex + 1 < validBackups.length ? validBackups[hist.lastSeenIndex + 1] : null;
+    const disappearedBetween = `${hist.lastSeenAt} -> ${nextBackup ? nextBackup.snapshotAt : generatedAt}`;
+
+    const proc = evalProcurement(hist.lastSnapshot);
+    const status: DraftReconciliationStatus = mergeEvt ? 'merged' : 'deleted';
+    if (status === 'merged') currentMergedRecords++;
+    else deletedOrRemovedCount++;
+
+    records.push({
+      recordId: `backup:${postId}`,
+      postId,
+      recordSource: 'backup_snapshot',
+      title: String(hist.lastSnapshot?.title || postId),
+      org: hist.lastSnapshot?.org || hist.lastSnapshot?.department || hist.lastSnapshot?.institution || undefined,
+      category: hist.lastSnapshot?.category || undefined,
+      officialUrl: hist.lastSnapshot?.officialNotificationUrl || hist.lastSnapshot?.officialLink || undefined,
+      reconciliationStatus: status,
+      wasEverDraft: hist.wasEverDraft,
+      hasMergedAmendments: false,
+      autoSynced: Boolean(hist.lastSnapshot?.autoSynced),
+      createdAt: hist.lastSnapshot?.autoSyncedAt || hist.firstSeenAt,
+      updatedAt: hist.lastSnapshot?.updatedAt || undefined,
+      mergedAt: mergeEvt?.timestamp,
+      deletedDetectedAt: delEvt?.timestamp || (nextBackup ? nextBackup.snapshotAt : generatedAt),
+      disappearedBetween,
+      lastSeenBackup: hist.lastSeenBackup,
+      actor: delEvt?.actor || mergeEvt?.actor || undefined,
+      sourceNote: delEvt
+        ? `Deleted${delEvt.actor ? ` by ${delEvt.actor}` : ''} (${delEvt.notes || 'recorded in lifecycle log'}).`
+        : `Present as "${hist.lastStatus}" in backup ${hist.lastSeenBackup}; absent in current db.json.`,
+      isProcurementWarning: proc.isWarning,
+      procurementReason: proc.reason,
+    });
+  }
+
+  // 4. Reconcile lifecycleLog tombstones for posts not seen in backups or current customPosts
+  for (const [postId, events] of lifecycleByPostId.entries()) {
+    if (handledPostIds.has(postId)) continue;
+    handledPostIds.add(postId);
+    const latest = events[0];
+    if (!latest) continue;
+
+    const status: DraftReconciliationStatus =
+      latest.action === 'merged'
+        ? 'merged'
+        : latest.action === 'archived'
+        ? 'archived'
+        : latest.action === 'published'
+        ? 'published'
+        : 'deleted';
+    if (status === 'deleted') deletedOrRemovedCount++;
+    else if (status === 'merged') currentMergedRecords++;
+    else if (status === 'archived') currentArchivedPosts++;
+
+    const proc = evalProcurement({ title: latest.title });
+
+    records.push({
+      recordId: `log:${latest.id}`,
+      postId,
+      recordSource: 'lifecycle_log',
+      title: latest.title,
+      org: latest.org,
+      category: latest.category,
+      reconciliationStatus: status,
+      wasEverDraft: latest.previousStatus === 'draft',
+      hasMergedAmendments: status === 'merged',
+      autoSynced: Boolean(latest.notes && /auto-sync/i.test(latest.notes)),
+      deletedDetectedAt: status === 'deleted' ? latest.timestamp : undefined,
+      mergedAt: status === 'merged' ? latest.timestamp : undefined,
+      archivedAt: status === 'archived' ? latest.timestamp : undefined,
+      publishedAt: status === 'published' ? latest.timestamp : undefined,
+      actor: latest.actor,
+      sourceNote: latest.notes || `Lifecycle event: ${latest.action} (${latest.previousStatus || 'unknown'} -> ${latest.newStatus || status}).`,
+      isProcurementWarning: proc.isWarning,
+      procurementReason: proc.reason,
+    });
+  }
+
+  // 5. Reconcile reviewQueue entries (especially update_proposals and dismissed/approved queue records)
+  let pendingReviewQueueNewDrafts = 0;
+  let pendingReviewQueueUpdates = 0;
+  let approvedReviewQueueItems = 0;
+  let dismissedReviewQueueItems = 0;
+
+  for (const rq of reviewQueue) {
+    const isUpdateProposal = rq.kind === 'update_proposal';
+    if (rq.status === 'pending') {
+      if (isUpdateProposal) pendingReviewQueueUpdates++;
+      else pendingReviewQueueNewDrafts++;
+    } else if (rq.status === 'approved') {
+      approvedReviewQueueItems++;
+    } else if (rq.status === 'dismissed') {
+      dismissedReviewQueueItems++;
+    }
+
+    // Add reviewQueue items that represent separate update_proposals OR dismissed/orphaned drafts not already represented as a customPost
+    const linkedExists = Boolean(rq.postId && currentPostById.has(rq.postId));
+    if (isUpdateProposal || !linkedExists || rq.status === 'dismissed') {
+      let rqStatus: DraftReconciliationStatus = 'pending';
+      let note = '';
+      if (rq.status === 'approved') {
+        rqStatus = isUpdateProposal ? 'merged' : 'published';
+        if (rqStatus === 'merged') currentMergedRecords++;
+        note = isUpdateProposal
+          ? `Approved amendment/update proposal merged into ${rq.postId || 'existing post'}.`
+          : `Approved review queue draft (${rq.reviewedBy || 'admin'}).`;
+      } else if (rq.status === 'dismissed') {
+        rqStatus = 'deleted';
+        deletedOrRemovedCount++;
+        note = `Dismissed from review queue${rq.reviewedBy ? ` by ${rq.reviewedBy}` : ''}${rq.reviewerNotes ? `: ${rq.reviewerNotes}` : ''}.`;
+      } else {
+        rqStatus = 'pending';
+        note = isUpdateProposal
+          ? `Pending amendment/update proposal for ${rq.postId || 'existing post'}.`
+          : 'Pending review queue draft (not yet materialized as a customPost).';
+      }
+
+      const proc = evalProcurement(rq);
+      records.push({
+        recordId: `rq:${rq.id}`,
+        postId: rq.postId || rq.id,
+        recordSource: 'review_queue',
+        title: String(rq.title || rq.id),
+        org: rq.sourceId || undefined,
+        category: rq.category || undefined,
+        officialUrl: rq.officialNotificationUrl || rq.sourceUrl || undefined,
+        reconciliationStatus: rqStatus,
+        wasEverDraft: true,
+        hasMergedAmendments: isUpdateProposal,
+        autoSynced: true,
+        createdAt: rq.detectedAt || undefined,
+        updatedAt: rq.reviewedAt || rq.detectedAt || undefined,
+        publishedAt: rqStatus === 'published' ? rq.reviewedAt : undefined,
+        mergedAt: rqStatus === 'merged' ? rq.reviewedAt : undefined,
+        deletedDetectedAt: rqStatus === 'deleted' ? rq.reviewedAt : undefined,
+        actor: rq.reviewedBy,
+        sourceNote: note,
+        isProcurementWarning: proc.isWarning,
+        procurementReason: proc.reason,
+      });
+    }
+  }
+
+  // 6. Compute peak historical draft count across backupTimeline + current
+  let peakHistoricalDrafts = currentPendingDrafts;
+  let peakHistoricalBackupAt: string | null = null;
+  let peakHistoricalBackupFile: string | null = null;
+
+  for (const pt of backupTimeline) {
+    if (pt.draftCount > peakHistoricalDrafts) {
+      peakHistoricalDrafts = pt.draftCount;
+      peakHistoricalBackupAt = pt.snapshotAt;
+      peakHistoricalBackupFile = pt.fileName;
+    }
+  }
+  // Also check if any autoSyncRun recorded a higher draft count in its history
+  for (const run of autoSyncRuns) {
+    const rDrafts = Number(run?.actualDraftsSavedCount || run?.draftsCount || 0);
+    if (rDrafts > peakHistoricalDrafts && !peakHistoricalBackupFile) {
+      peakHistoricalDrafts = rDrafts;
+      peakHistoricalBackupAt = run.completedAt || run.startedAt || null;
+    }
+  }
+
+  const deltaFromPeak = currentPendingDrafts - peakHistoricalDrafts;
+
+  // 7. Synthesize human-readable forensic causes explaining any draft count drop
+  const possibleCauses: string[] = [];
+
+  if (deltaFromPeak < 0) {
+    possibleCauses.push(
+      `Pending drafts decreased by ${Math.abs(deltaFromPeak)} from historical peak (${peakHistoricalDrafts}${peakHistoricalBackupFile ? ` in ${peakHistoricalBackupFile}` : ''}) to ${currentPendingDrafts} currently in db.json.`
+    );
+  } else {
+    possibleCauses.push(
+      `Current pending drafts in db.json: ${currentPendingDrafts} (peak observed across ${backupTimeline.length} backup snapshot${backupTimeline.length === 1 ? '' : 's'}: ${peakHistoricalDrafts}).`
+    );
+  }
+
+  if (publishedFromDraftCount > 0) {
+    possibleCauses.push(
+      `${publishedFromDraftCount} record${publishedFromDraftCount === 1 ? '' : 's'} previously observed as drafts are now marked "published" in customPosts.`
+    );
+  }
+  if (deletedOrRemovedCount > 0) {
+    possibleCauses.push(
+      `${deletedOrRemovedCount} historical or queued record${deletedOrRemovedCount === 1 ? '' : 's'} were deleted or dismissed (absent from active drafts).`
+    );
+  }
+  if (currentArchivedPosts > 0) {
+    possibleCauses.push(
+      `${currentArchivedPosts} dynamic post${currentArchivedPosts === 1 ? '' : 's'} are currently marked "archived".`
+    );
+  }
+  if (currentMergedRecords > 0) {
+    possibleCauses.push(
+      `${currentMergedRecords} record${currentMergedRecords === 1 ? '' : 's'} represent merged amendments or canonical redirects.`
+    );
+  }
+  if (pendingReviewQueueUpdates > 0 || dismissedReviewQueueItems > 0) {
+    possibleCauses.push(
+      `Review queue currently holds ${pendingReviewQueueNewDrafts} pending new draft(s), ${pendingReviewQueueUpdates} pending update proposal(s), ${approvedReviewQueueItems} approved, and ${dismissedReviewQueueItems} dismissed item(s) — counted separately from customPosts drafts.`
+    );
+  }
+  if (backupTimeline.length === 0) {
+    possibleCauses.push(
+      'No pre-mutation JSON backup snapshots were found in auto-backups; prior transitions before lifecycle logging began can only be reconstructed from current records and future lifecycle events.'
+    );
+  }
+  if (storage.isEphemeralPath) {
+    possibleCauses.push(
+      `Warning: Database path (${storage.displayDbPath}) is inside an ephemeral deployment directory; redeployments can revert drafts if CSC_DATA_DIR is not pointed to persistent storage.`
+    );
+  }
+  if (procurementDraftsFlagged > 0) {
+    possibleCauses.push(
+      `${procurementDraftsFlagged} active draft${procurementDraftsFlagged === 1 ? '' : 's'} matched procurement/tender exclusion rules and are flagged read-only for manual dismissal.`
+    );
+  }
+
+  // Sort records: pending first, then deleted, published, merged, archived; newest first within group
+  const statusOrder: Record<DraftReconciliationStatus, number> = {
+    pending: 0,
+    deleted: 1,
+    published: 2,
+    merged: 3,
+    archived: 4,
+  };
+  records.sort((a, b) => {
+    const diff = statusOrder[a.reconciliationStatus] - statusOrder[b.reconciliationStatus];
+    if (diff !== 0) return diff;
+    const tA = Date.parse(a.updatedAt || a.createdAt || a.deletedDetectedAt || '') || 0;
+    const tB = Date.parse(b.updatedAt || b.createdAt || b.deletedDetectedAt || '') || 0;
+    return tB - tA;
+  });
+
+  return {
+    generatedAt,
+    readOnly: true,
+    mutationPerformed: false,
+    storageDiagnostics: {
+      storageHealth: storage.storageHealth,
+      displayDbPath: storage.displayDbPath,
+      migrationStatus: storage.migrationStatus,
+      backupCount: storage.backupCount,
+      backupsScanned: backupTimeline.length,
+    },
+    summary: {
+      currentPendingDrafts,
+      currentPublishedDynamicPosts,
+      publishedFromDraftCount,
+      currentArchivedPosts,
+      currentMergedRecords,
+      deletedOrRemovedCount,
+      pendingReviewQueueNewDrafts,
+      pendingReviewQueueUpdates,
+      approvedReviewQueueItems,
+      dismissedReviewQueueItems,
+      peakHistoricalDrafts,
+      peakHistoricalBackupAt,
+      peakHistoricalBackupFile,
+      deltaFromPeak,
+      procurementDraftsFlagged,
+      lifecycleEventsRecorded: lifecycleLog.length,
+    },
+    possibleCauses,
+    backupTimeline,
+    recentLifecycleEvents: lifecycleLog.slice(0, 100),
+    records,
+  };
+}
+
+/**
+ * Neutralizes spreadsheet formula injection (CSV injection) and applies RFC-4180 escaping.
+ */
+function escapeSafeCsvCell(value: unknown): string {
+  let str = value === null || value === undefined ? '' : String(value);
+  str = str.replace(/\r\n/g, ' ').replace(/[\r\n]/g, ' ');
+  if (/^[\t ]*[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  if (/[",]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+export function formatDraftReconciliationCsv(report: DraftReconciliationReport): string {
+  const headers = [
+    'recordId',
+    'postId',
+    'recordSource',
+    'reconciliationStatus',
+    'title',
+    'org',
+    'category',
+    'wasEverDraft',
+    'hasMergedAmendments',
+    'autoSynced',
+    'createdAt',
+    'updatedAt',
+    'publishedAt',
+    'archivedAt',
+    'mergedAt',
+    'deletedDetectedAt',
+    'disappearedBetween',
+    'lastSeenBackup',
+    'actor',
+    'isProcurementWarning',
+    'procurementReason',
+    'officialUrl',
+    'sourceNote',
+  ];
+
+  const lines: string[] = [headers.join(',')];
+  for (const r of report.records) {
+    lines.push(
+      [
+        r.recordId,
+        r.postId,
+        r.recordSource,
+        r.reconciliationStatus,
+        r.title,
+        r.org || '',
+        r.category || '',
+        r.wasEverDraft ? 'true' : 'false',
+        r.hasMergedAmendments ? 'true' : 'false',
+        r.autoSynced ? 'true' : 'false',
+        r.createdAt || '',
+        r.updatedAt || '',
+        r.publishedAt || '',
+        r.archivedAt || '',
+        r.mergedAt || '',
+        r.deletedDetectedAt || '',
+        r.disappearedBetween || '',
+        r.lastSeenBackup || '',
+        r.actor || '',
+        r.isProcurementWarning ? 'true' : 'false',
+        r.procurementReason || '',
+        r.officialUrl || '',
+        r.sourceNote || '',
+      ]
+        .map(escapeSafeCsvCell)
+        .join(',')
+    );
+  }
+  return lines.join('\n') + '\n';
+}
+
