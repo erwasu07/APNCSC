@@ -258,10 +258,12 @@ import {
   getAutoSyncSourceHealth,
   getAutoSyncNotifications,
   markAutoSyncNotificationsRead,
+  getAutoSyncDeferredRetries,
   getResolvedDataDir,
   getResolvedDbPath,
   getStorageDiagnostics,
-  maskServerPathForDisplay
+  maskServerPathForDisplay,
+  type AutoSyncPublishMode
 } from './src/dbServer';
 import {
   runDailyContentAutoSync,
@@ -275,7 +277,8 @@ import {
   getAutoSyncJobStatus,
   getActiveOrLatestAutoSyncJobs,
   formatAutoSyncTriggerLabel,
-  handleScheduledTriggerWithOverlap
+  handleScheduledTriggerWithOverlap,
+  auditExistingAutoSyncDrafts
 } from './src/server/dailyAutoUpdater';
 import { getAllVerifiedPortalSources } from './src/server/portalSources';
 import { getTrustedTlsDiagnosticsSummary } from './src/server/tlsTrust';
@@ -4353,10 +4356,17 @@ function normalizeRunRecordForDiagnostics(run: any) {
     typeof run.sourcesReachableNoNotices === 'number'
       ? run.sourcesReachableNoNotices
       : emptyList.length;
+  const loginOnlyList = Array.isArray(run.loginOnlySources) ? run.loginOnlySources : [];
+  const sourcesLoginOnly =
+    typeof run.sourcesLoginOnly === 'number'
+      ? run.sourcesLoginOnly
+      : loginOnlyList.length;
 
   const rawLinksDiscovered = typeof run.rawLinksDiscovered === 'number' ? run.rawLinksDiscovered : 0;
-  const rawLinksBeforeFallbackDedup =
-    typeof run.rawLinksBeforeFallbackDedup === 'number' ? run.rawLinksBeforeFallbackDedup : rawLinksDiscovered;
+  const rawLinksBeforeFallbackDedup = Math.max(
+    rawLinksDiscovered,
+    typeof run.rawLinksBeforeFallbackDedup === 'number' ? run.rawLinksBeforeFallbackDedup : rawLinksDiscovered
+  );
   const actualDraftsSavedCount =
     typeof run.actualDraftsSavedCount === 'number'
       ? run.actualDraftsSavedCount
@@ -4375,26 +4385,60 @@ function normalizeRunRecordForDiagnostics(run: any) {
       : typeof run.candidatesExtracted === 'number'
       ? run.candidatesExtracted
       : (run.publishedCount || 0) + (run.updatedCount || 0) + (run.draftsCount || 0) + (run.duplicatesSkippedCount || 0);
+  const newlyDiscoveredCount =
+    typeof run.newlyDiscoveredCount === 'number'
+      ? run.newlyDiscoveredCount
+      : (run.publishedCount || 0) + (run.updatedCount || 0) + (run.draftsCount || 0);
+  const previouslyProcessedCount =
+    typeof run.previouslyProcessedCount === 'number'
+      ? run.previouslyProcessedCount
+      : run.duplicatesSkippedCount || 0;
+  const brokenLinksCount = Array.isArray(run.brokenLinks) ? run.brokenLinks.length : 0;
+  const deferredRetriesQueuedCount =
+    typeof run.deferredRetriesQueuedCount === 'number'
+      ? run.deferredRetriesQueuedCount
+      : Array.isArray(run.brokenLinks)
+      ? run.brokenLinks.filter((b: any) => Boolean(b?.deferredRetryQueued)).length
+      : 0;
+
+  let partialReason: string | undefined = typeof run.partialReason === 'string' && run.partialReason.trim()
+    ? run.partialReason.trim()
+    : undefined;
+  if (!partialReason && (run.status === 'partial' || run.status === 'failed')) {
+    const reasons: string[] = [];
+    if (failed > 0) reasons.push(`${failed} portal(s) failed`);
+    if (restricted > 0) reasons.push(`${restricted} portal(s) restricted (HTTP 403/robots)`);
+    if (brokenLinksCount > 0) reasons.push(`${brokenLinksCount} broken/unreachable notice link(s)`);
+    if (reachableNoNotices > 0) reasons.push(`${reachableNoNotices} reachable portal(s) returned 0 notices`);
+    partialReason = reasons.length > 0 ? reasons.join('; ') : 'Partial scan completion recorded';
+  }
 
   return {
     ...run,
     triggerLabel: run.triggerLabel || formatAutoSyncTriggerLabel(run.trigger),
+    publishMode: (run.publishMode as AutoSyncPublishMode | undefined) || undefined,
+    partialReason,
     isPartialRetry: Boolean(run.isPartialRetry || (run.sourcesChecked > 0 && run.sourcesChecked < 20)),
     sourcesDirectExtracted: direct,
     sourcesCentralFallback: centralFallback,
     sourcesTotalExtracting: totalExtracting,
     sourcesExtracted: direct,
     sourcesReachableNoNotices: reachableNoNotices,
+    sourcesLoginOnly,
     sourcesRestricted: restricted,
     sourcesFailed: failed,
     rawLinksDiscovered,
     rawLinksBeforeFallbackDedup,
     uniqueVerifiedNoticesCount,
+    newlyDiscoveredCount,
+    previouslyProcessedCount,
+    deferredRetriesQueuedCount,
     actualDraftsSavedCount,
     simulatedDraftCandidatesCount,
     failedSources: nonRestrictedFailedList,
     restrictedSources: restrictedList,
     reachableEmptySources: emptyList,
+    loginOnlySources: loginOnlyList,
     centralFallbackSources: Array.isArray(run.centralFallbackSources) ? run.centralFallbackSources : [],
   };
 }
@@ -4408,13 +4452,18 @@ function buildAutoSyncDiagnosticPayload() {
   const customPosts = getCustomSarkariPosts();
   const draftPostsCount = customPosts.filter((p: any) => p && p.publicationStatus === 'draft').length;
   const supabaseConfigured = Boolean(getServerSupabaseClient());
+  const deferredRetries = getAutoSyncDeferredRetries();
 
   const mergedSources = allSources.map((src) => {
     const h = healthMap[src.id];
     const usedFallback = Boolean(h?.usedCentralFallback);
+    const portalRole = src.portalRole || h?.portalRole || 'notice_feed';
     // Normalize legacy pre-Phase-3 records so central fallback extractions are NEVER counted as direct portal extractions
+    // and login-only portals are separated cleanly from broken/empty notice feeds.
     const normalizedStatus =
-      h?.lastStatus === 'central_fallback'
+      h?.lastStatus === 'login_only' || (portalRole === 'login_only' && h?.lastStatus === 'reachable_no_notices')
+        ? 'login_only'
+        : h?.lastStatus === 'central_fallback'
         ? 'central_fallback'
         : (h?.lastStatus === 'extracted' || h?.lastStatus === 'ok') && usedFallback
         ? 'central_fallback'
@@ -4475,6 +4524,7 @@ function buildAutoSyncDiagnosticPayload() {
       additionalUrls: src.additionalUrls || [],
       fallbackUrls: src.fallbackUrls || [],
       group: src.group,
+      portalRole,
       category: src.defaultCategory,
       enabled: src.enabled,
       lastRunId: h?.lastRunId,
@@ -4493,6 +4543,7 @@ function buildAutoSyncDiagnosticPayload() {
       lastErrorCategory: h?.lastErrorCategory,
       lastDiagnosticDetail: h?.lastDiagnosticDetail,
       lastDirectError: h?.lastDirectError,
+      lastDurationMs: typeof h?.lastDurationMs === 'number' ? h.lastDurationMs : null,
       usedIpv4Fallback: Boolean(h?.usedIpv4Fallback),
       usedVerifiedCaChain: Boolean(h?.usedVerifiedCaChain),
       usedCentralFallback: usedFallback,
@@ -4512,17 +4563,27 @@ function buildAutoSyncDiagnosticPayload() {
   const centralFallback = mergedSources.filter((s) => s.lastStatus === 'central_fallback').length;
   const workingIncludingFallbacks = directExtracted + centralFallback;
   const reachableNoNotices = mergedSources.filter((s) => s.lastStatus === 'reachable_no_notices').length;
+  const loginOnly = mergedSources.filter((s) => s.lastStatus === 'login_only').length;
   const restricted = mergedSources.filter((s) => s.lastStatus === 'restricted').length;
   const failing = mergedSources.filter((s) => s.lastStatus === 'failing').length;
   const pending = mergedSources.filter((s) => s.lastStatus === 'pending').length;
 
-  // Deduplicate repeated shared central fallback links (e.g., 21 RRBs sharing the same central mirror) so totals are never inflated
-  const totalRawLinksBeforeFallbackDedup = mergedSources.reduce((acc, s) => acc + (s.rawLinksDiscoveredLastRun || 0), 0);
+  // Deduplicate repeated shared central fallback links AND never double-count a mirror host that already extracted directly
+  const perSourceSumBeforeFallbackDedup = mergedSources.reduce((acc, s) => acc + (s.rawLinksDiscoveredLastRun || 0), 0);
   const totalUniqueDirectRawLinks = mergedSources.reduce((acc, s) => acc + (s.uniqueDirectLinksLastRun || 0), 0);
+  const directSuccessfulEndpoints = new Set(
+    mergedSources
+      .filter((s) => s.lastStatus === 'extracted' && s.successfulEndpointUrl)
+      .map((s) => String(s.successfulEndpointUrl).toLowerCase().replace(/\/+$/, ''))
+  );
   const fallbackMirrorMaxLinks = new Map<string, number>();
   for (const s of mergedSources) {
     if (s.lastStatus === 'central_fallback' && (s.rawLinksDiscoveredLastRun || 0) > 0) {
       const mirrorKey = (s.successfulEndpointUrl || s.fallbackUrls?.[0] || 'central_fallback').toLowerCase().replace(/\/+$/, '');
+      if (directSuccessfulEndpoints.has(mirrorKey)) {
+        // Already counted once via its direct source portal (e.g. rrbcdg.gov.in)
+        continue;
+      }
       const prevMax = fallbackMirrorMaxLinks.get(mirrorKey) || 0;
       if ((s.rawLinksDiscoveredLastRun || 0) > prevMax) {
         fallbackMirrorMaxLinks.set(mirrorKey, s.rawLinksDiscoveredLastRun || 0);
@@ -4530,7 +4591,6 @@ function buildAutoSyncDiagnosticPayload() {
     }
   }
   const uniqueFallbackRawLinks = Array.from(fallbackMirrorMaxLinks.values()).reduce((acc, n) => acc + n, 0);
-  const deduplicatedHistoricalRawLinks = totalUniqueDirectRawLinks + uniqueFallbackRawLinks;
 
   const latestRun = runs[0] || null;
   const latestFullRun = runs.find((r) => !r.isPartialRetry && r.sourcesChecked >= 20) || latestRun;
@@ -4538,15 +4598,34 @@ function buildAutoSyncDiagnosticPayload() {
     ? mergedSources.filter((s) => s.lastRunId === latestRun.id).length
     : 0;
 
+  // Reconcile dashboard raw-link counters so Latest Completed Scan, Historical Source Health, and Exports NEVER disagree
+  const latestRunCoversSnapshot = Boolean(
+    latestRun &&
+      !latestRun.isPartialRetry &&
+      sourcesUpdatedInLatestRunCount >= Math.max(1, mergedSources.length - 1)
+  );
+  const rawFallbackAdjustedHistorical = Math.min(
+    perSourceSumBeforeFallbackDedup,
+    totalUniqueDirectRawLinks + uniqueFallbackRawLinks
+  );
+  const deduplicatedHistoricalRawLinks = latestRunCoversSnapshot && latestRun
+    ? latestRun.rawLinksDiscovered
+    : rawFallbackAdjustedHistorical;
+  const totalRawLinksBeforeFallbackDedup = latestRunCoversSnapshot && latestRun
+    ? Math.max(latestRun.rawLinksDiscovered, latestRun.rawLinksBeforeFallbackDedup)
+    : Math.max(deduplicatedHistoricalRawLinks, perSourceSumBeforeFallbackDedup);
+
   const latestCompletedRunSummary = latestRun
     ? {
         runId: latestRun.id,
         trigger: latestRun.trigger,
         triggerLabel: latestRun.triggerLabel,
+        publishMode: latestRun.publishMode || settings.publishMode,
         slotKey: latestRun.slotKey || null,
         dryRun: latestRun.dryRun,
         isPartialRetry: latestRun.isPartialRetry,
         status: latestRun.status,
+        partialReason: latestRun.partialReason || null,
         startedAt: latestRun.startedAt,
         completedAt: latestRun.completedAt,
         durationMs: latestRun.durationMs,
@@ -4555,11 +4634,14 @@ function buildAutoSyncDiagnosticPayload() {
         centralFallback: latestRun.sourcesCentralFallback,
         totalExtractingIncludingFallback: latestRun.sourcesTotalExtracting,
         reachableNoNotices: latestRun.sourcesReachableNoNotices,
+        loginOnly: latestRun.sourcesLoginOnly ?? 0,
         restricted: latestRun.sourcesRestricted,
         failed: latestRun.sourcesFailed,
         rawLinksDiscovered: latestRun.rawLinksDiscovered ?? 0,
         rawLinksBeforeFallbackDedup: latestRun.rawLinksBeforeFallbackDedup ?? latestRun.rawLinksDiscovered ?? 0,
         uniqueVerifiedNoticesCount: latestRun.uniqueVerifiedNoticesCount ?? 0,
+        newlyDiscoveredCount: latestRun.newlyDiscoveredCount ?? 0,
+        previouslyProcessedCount: latestRun.previouslyProcessedCount ?? 0,
         candidatesExtracted: latestRun.candidatesExtracted ?? 0,
         publishedCount: latestRun.publishedCount,
         updatedCount: latestRun.updatedCount,
@@ -4568,6 +4650,7 @@ function buildAutoSyncDiagnosticPayload() {
         simulatedDraftCandidatesCount: latestRun.simulatedDraftCandidatesCount ?? (latestRun.dryRun ? latestRun.draftsCount : 0),
         duplicatesSkippedCount: latestRun.duplicatesSkippedCount,
         brokenLinksCount: Array.isArray(latestRun.brokenLinks) ? latestRun.brokenLinks.length : 0,
+        deferredRetriesQueuedCount: latestRun.deferredRetriesQueuedCount ?? 0,
       }
     : null;
 
@@ -4576,8 +4659,10 @@ function buildAutoSyncDiagnosticPayload() {
         runId: latestFullRun.id,
         trigger: latestFullRun.trigger,
         triggerLabel: latestFullRun.triggerLabel,
+        publishMode: latestFullRun.publishMode || settings.publishMode,
         dryRun: latestFullRun.dryRun,
         status: latestFullRun.status,
+        partialReason: latestFullRun.partialReason || null,
         startedAt: latestFullRun.startedAt,
         completedAt: latestFullRun.completedAt,
         durationMs: latestFullRun.durationMs,
@@ -4586,11 +4671,14 @@ function buildAutoSyncDiagnosticPayload() {
         centralFallback: latestFullRun.sourcesCentralFallback,
         totalExtractingIncludingFallback: latestFullRun.sourcesTotalExtracting,
         reachableNoNotices: latestFullRun.sourcesReachableNoNotices,
+        loginOnly: latestFullRun.sourcesLoginOnly ?? 0,
         restricted: latestFullRun.sourcesRestricted,
         failed: latestFullRun.sourcesFailed,
         rawLinksDiscovered: latestFullRun.rawLinksDiscovered ?? 0,
         rawLinksBeforeFallbackDedup: latestFullRun.rawLinksBeforeFallbackDedup ?? latestFullRun.rawLinksDiscovered ?? 0,
         uniqueVerifiedNoticesCount: latestFullRun.uniqueVerifiedNoticesCount ?? 0,
+        newlyDiscoveredCount: latestFullRun.newlyDiscoveredCount ?? 0,
+        previouslyProcessedCount: latestFullRun.previouslyProcessedCount ?? 0,
       }
     : null;
 
@@ -4598,11 +4686,13 @@ function buildAutoSyncDiagnosticPayload() {
     runId: r.id,
     trigger: r.trigger,
     triggerLabel: r.triggerLabel,
+    publishMode: r.publishMode || settings.publishMode,
     isAutomatic: r.trigger === 'scheduled_ist' || r.trigger === 'external_cron',
     slotKey: r.slotKey || null,
     dryRun: Boolean(r.dryRun),
     isPartialRetry: Boolean(r.isPartialRetry),
     status: r.status,
+    partialReason: r.partialReason || null,
     startedAt: r.startedAt,
     completedAt: r.completedAt,
     durationMs: r.durationMs,
@@ -4610,16 +4700,20 @@ function buildAutoSyncDiagnosticPayload() {
     directExtracted: r.sourcesDirectExtracted,
     centralFallback: r.sourcesCentralFallback,
     reachableNoNotices: r.sourcesReachableNoNotices,
+    loginOnly: r.sourcesLoginOnly ?? 0,
     restricted: r.sourcesRestricted,
     failed: r.sourcesFailed,
     rawLinksDiscovered: r.rawLinksDiscovered ?? 0,
     rawLinksBeforeFallbackDedup: r.rawLinksBeforeFallbackDedup ?? r.rawLinksDiscovered ?? 0,
     uniqueVerifiedNoticesCount: r.uniqueVerifiedNoticesCount ?? 0,
+    newlyDiscoveredCount: r.newlyDiscoveredCount ?? 0,
+    previouslyProcessedCount: r.previouslyProcessedCount ?? 0,
     publishedCount: r.publishedCount || 0,
     updatedCount: r.updatedCount || 0,
     savedDraftsCount: r.actualDraftsSavedCount ?? (r.dryRun ? 0 : r.draftsCount || 0),
     simulatedDraftsCount: r.simulatedDraftCandidatesCount ?? (r.dryRun ? r.draftsCount || 0 : 0),
     duplicatesSkippedCount: r.duplicatesSkippedCount || 0,
+    deferredRetriesQueuedCount: r.deferredRetriesQueuedCount ?? 0,
   }));
 
   const uniqueVerifiedNoticesLastRun = latestRun
@@ -4633,6 +4727,7 @@ function buildAutoSyncDiagnosticPayload() {
     centralFallback,
     workingIncludingFallbacks,
     reachableNoNotices,
+    loginOnly,
     restricted,
     failing,
     pending,
@@ -4642,8 +4737,11 @@ function buildAutoSyncDiagnosticPayload() {
     uniqueFallbackRawLinks,
     uniqueVerifiedNoticesLastRun,
     totalValidNoticesLastRun: uniqueVerifiedNoticesLastRun,
+    newlyDiscoveredLastRun: latestRun?.newlyDiscoveredCount ?? 0,
+    previouslyProcessedLastRun: latestRun?.previouslyProcessedCount ?? 0,
+    reconciledWithLatestRun: latestRunCoversSnapshot,
     note:
-      'Historical source health reflects the most recent diagnostic status recorded for each registered portal across full scans and partial retries. Direct extractions and central fallbacks are counted separately, and repeated central fallback links are deduplicated.',
+      'Historical source health reflects the most recent diagnostic status recorded for each registered portal across full scans and partial retries. Direct extractions, central fallbacks, and login-only portals are counted separately, and deduplicated raw links are reconciled with the latest completed full run.',
   };
 
   const reportConsistency = {
@@ -4653,17 +4751,20 @@ function buildAutoSyncDiagnosticPayload() {
     latestFullRunAt: latestFullRun?.completedAt || null,
     sourcesStampedWithLatestRunId: sourcesUpdatedInLatestRunCount,
     latestRunIsPartialRetry: Boolean(latestRun?.isPartialRetry),
+    rawLinksReconciled: latestRunCoversSnapshot,
     reconciliationNote:
       latestRun && latestRun.isPartialRetry
         ? `Latest run (${latestRun.id}) was a targeted retry of ${latestRun.sourcesChecked} portal(s); historical source health retains all ${mergedSources.length} portals from prior scans.`
         : latestRun
-        ? `Latest completed run (${latestRun.id}) checked ${latestRun.sourcesChecked} portal(s): ${latestRun.sourcesDirectExtracted} direct + ${latestRun.sourcesCentralFallback} central fallback + ${latestRun.sourcesReachableNoNotices} empty + ${latestRun.sourcesRestricted} restricted + ${latestRun.sourcesFailed} failed; ${latestRun.rawLinksDiscovered} deduplicated raw link(s) -> ${latestRun.uniqueVerifiedNoticesCount} unique verified notice(s) in active window.`
+        ? `Latest completed run (${latestRun.id}) checked ${latestRun.sourcesChecked} portal(s): ${latestRun.sourcesDirectExtracted} direct + ${latestRun.sourcesCentralFallback} central fallback + ${latestRun.sourcesLoginOnly ?? 0} login-only + ${latestRun.sourcesReachableNoNotices} empty + ${latestRun.sourcesRestricted} restricted + ${latestRun.sourcesFailed} failed; ${latestRun.rawLinksDiscovered} deduplicated raw link(s) -> ${latestRun.uniqueVerifiedNoticesCount} unique verified notice(s) (${latestRun.newlyDiscoveredCount ?? 0} new / ${latestRun.previouslyProcessedCount ?? 0} previously processed).`
         : 'No completed scan runs recorded yet.',
   };
 
   const nextSchedule = getNextScheduledIstSlotInfo();
   const schedule = {
     ...nextSchedule,
+    publishMode: settings.publishMode,
+    automationPaused: settings.publishMode === 'paused',
     lastSuccessfulAutoScanAt: state.lastSuccessfulAutoScanAt || null,
     lastSuccessfulAutoTrigger: state.lastSuccessfulAutoTrigger || null,
     lastSuccessfulAutoTriggerLabel: state.lastSuccessfulAutoTrigger
@@ -4690,6 +4791,7 @@ function buildAutoSyncDiagnosticPayload() {
     window: computeScanWindowStartIso(),
     schedule,
     schedulerExecutionHistory,
+    deferredRetriesPendingCount: deferredRetries.length,
     cronSecretConfigured: Boolean((process.env.AUTO_SYNC_CRON_SECRET || '').trim()),
     storage: {
       persistentDataConfigured: storageDiagnostics.explicitEnvConfigured,
@@ -4739,6 +4841,7 @@ function buildAutoSyncDiagnosticPayload() {
       // Keep workingExtracted strictly equal to directExtracted (NEVER inflate direct count with central fallback!)
       workingExtracted: directExtracted,
       reachableNoNotices,
+      loginOnly,
       restricted,
       failing,
       pending,
@@ -4747,6 +4850,8 @@ function buildAutoSyncDiagnosticPayload() {
       totalRawLinksBeforeFallbackDedup: historicalSourceHealthSummary.totalRawLinksBeforeFallbackDedup,
       uniqueVerifiedNoticesLastRun: historicalSourceHealthSummary.uniqueVerifiedNoticesLastRun,
       totalValidNoticesLastRun: historicalSourceHealthSummary.uniqueVerifiedNoticesLastRun,
+      newlyDiscoveredLastRun: historicalSourceHealthSummary.newlyDiscoveredLastRun,
+      previouslyProcessedLastRun: historicalSourceHealthSummary.previouslyProcessedLastRun,
     },
     sources: mergedSources,
     runs,
@@ -4791,27 +4896,33 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
         'runId',
         'triggerType',
         'triggerLabel',
+        'publishMode',
         'isAutomatic',
         'slotKey',
         'mode',
         'status',
+        'partialReason',
         'startedAt',
         'completedAt',
         'durationSec',
         'sourcesChecked',
         'directExtracted',
         'centralFallback',
+        'loginOnly',
         'reachableNoNotices',
         'restricted',
         'failed',
         'rawLinksDeduplicated',
         'rawLinksBeforeFallbackDedup',
         'uniqueVerifiedNoticesCount',
+        'newlyDiscoveredCount',
+        'previouslyProcessedCount',
         'publishedCount',
         'updatedCount',
         'savedDraftsCount',
         'simulatedDraftsCount',
         'duplicatesSkippedCount',
+        'deferredRetriesQueuedCount',
       ];
       const historyLines = [
         historyHeaders.join(','),
@@ -4820,27 +4931,33 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
             h.runId,
             h.trigger,
             h.triggerLabel,
+            h.publishMode,
             h.isAutomatic ? 'yes' : 'no',
             h.slotKey ?? '',
             h.dryRun ? 'dry_run' : 'live',
             h.status,
+            h.partialReason ?? '',
             h.startedAt,
             h.completedAt,
             Math.round((h.durationMs || 0) / 1000),
             h.sourcesChecked,
             h.directExtracted,
             h.centralFallback,
+            h.loginOnly ?? 0,
             h.reachableNoNotices,
             h.restricted,
             h.failed,
             h.rawLinksDiscovered,
             h.rawLinksBeforeFallbackDedup,
             h.uniqueVerifiedNoticesCount,
+            h.newlyDiscoveredCount ?? 0,
+            h.previouslyProcessedCount ?? 0,
             h.publishedCount,
             h.updatedCount,
             h.savedDraftsCount,
             h.simulatedDraftsCount,
             h.duplicatesSkippedCount,
+            h.deferredRetriesQueuedCount ?? 0,
           ]
             .map(escapeSafeCsvCell)
             .join(',')
@@ -4858,10 +4975,12 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
         'name',
         'org',
         'group',
+        'portalRole',
         'category',
         'url',
         'status',
         'httpStatus',
+        'lastDurationMs',
         'successfulEndpointUrl',
         'successfulHttpStatus',
         'lastFailedEndpointUrl',
@@ -4884,17 +5003,23 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
         'diagnosticDetail',
         'latestRunTriggerType',
         'latestRunTriggerLabel',
+        'latestRunPublishMode',
         'latestRunMode',
+        'latestRunStatus',
+        'latestRunPartialReason',
         'latestRunStartedAt',
         'latestRunCompletedAt',
         'latestRunDurationSec',
         'latestRunRawLinksDeduplicated',
         'latestRunUniqueVerifiedNotices',
+        'latestRunNewlyDiscoveredCount',
+        'latestRunPreviouslyProcessedCount',
         'latestRunPublishedCount',
         'latestRunUpdatedCount',
         'latestRunSavedDraftsCount',
         'latestRunSimulatedDraftsCount',
         'latestRunDuplicatesSkippedCount',
+        'latestRunDeferredRetriesQueuedCount',
       ];
       const lines = [
         headers.join(','),
@@ -4904,10 +5029,12 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
             s.name,
             s.org,
             s.group,
+            s.portalRole ?? 'notice_feed',
             s.category,
             s.url,
             s.lastStatus,
             s.lastHttpStatus ?? '',
+            s.lastDurationMs ?? '',
             s.successfulEndpointUrl ?? '',
             s.successfulHttpStatus ?? '',
             s.lastFailedEndpointUrl ?? '',
@@ -4930,17 +5057,23 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
             s.lastError || s.lastDiagnosticDetail || '',
             lr?.trigger ?? '',
             lr?.triggerLabel ?? '',
+            lr?.publishMode ?? payload.settings.publishMode,
             lr ? (lr.dryRun ? 'dry_run' : 'live') : '',
+            lr?.status ?? '',
+            lr?.partialReason ?? '',
             lr?.startedAt ?? '',
             lr?.completedAt ?? '',
             lr ? Math.round((lr.durationMs || 0) / 1000) : '',
             lr?.rawLinksDiscovered ?? 0,
             lr?.uniqueVerifiedNoticesCount ?? 0,
+            lr?.newlyDiscoveredCount ?? 0,
+            lr?.previouslyProcessedCount ?? 0,
             lr?.publishedCount ?? 0,
             lr?.updatedCount ?? 0,
             lr?.actualDraftsSavedCount ?? 0,
             lr?.simulatedDraftCandidatesCount ?? 0,
             lr?.duplicatesSkippedCount ?? 0,
+            lr?.deferredRetriesQueuedCount ?? 0,
           ]
             .map(escapeSafeCsvCell)
             .join(',')
@@ -4952,11 +5085,13 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
     }
 
     const sanitizedReport = {
-      reportVersion: '3.1',
+      reportVersion: '4.0',
       generatedAt: payload.generatedAt,
+      publishMode: payload.settings.publishMode,
       autoPublishEnabled: payload.settings.autoPublishEnabled,
       initialCutoffDateIst: payload.settings.initialCutoffDateIst,
       overlapHours: payload.settings.overlapHours,
+      deferredRetriesPendingCount: payload.deferredRetriesPendingCount,
       runtimeConfig: payload.runtimeConfig,
       tlsDiagnostics: payload.tlsDiagnostics,
       schedule: payload.schedule,
@@ -4978,6 +5113,18 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
   }
 });
 
+app.get('/api/staff/auto-sync/draft-audit', authenticateAdmin, async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  try {
+    const liveCheckUrls = String(req.query.live || '').trim() === '1' || String(req.query.live || '').trim().toLowerCase() === 'true';
+    const report = await auditExistingAutoSyncDrafts({ liveCheckUrls });
+    return res.status(200).json({ success: true, report });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to audit existing drafts' });
+  }
+});
+
 app.post('/api/staff/auto-sync/notifications/read', authenticateAdmin, (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
   try {
@@ -4996,7 +5143,16 @@ app.post('/api/staff/auto-sync/settings', authenticateAdmin, (req: Request, res:
   try {
     const body = req.body || {};
     const patch: Record<string, any> = {};
-    if (typeof body.autoPublishEnabled === 'boolean') {
+    if (body.publishMode !== undefined) {
+      const mode = String(body.publishMode).trim();
+      if (mode !== 'draft_only' && mode !== 'smart_auto_publish' && mode !== 'paused') {
+        return res.status(400).json({
+          success: false,
+          error: 'Invalid publishMode. Expected draft_only, smart_auto_publish, or paused.',
+        });
+      }
+      patch.publishMode = mode as AutoSyncPublishMode;
+    } else if (typeof body.autoPublishEnabled === 'boolean') {
       patch.autoPublishEnabled = body.autoPublishEnabled;
     }
     if (body.overlapHours !== undefined) {
@@ -5009,9 +5165,9 @@ app.post('/api/staff/auto-sync/settings', authenticateAdmin, (req: Request, res:
       patch.minAutoPublishConfidence = Number(body.minAutoPublishConfidence);
     }
     const updated = updateAutoSyncSettings(patch);
-    res.json({ success: true, settings: updated });
+    return res.json({ success: true, settings: updated });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to update auto-sync settings' });
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to update auto-sync settings' });
   }
 });
 

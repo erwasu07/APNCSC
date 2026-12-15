@@ -45,6 +45,8 @@ export interface OfficialPortalSource {
   extractionMethodLabel?: string;
   /** Indicates this source is a Regional RRB sharing central CEN notices */
   rrbRegionTag?: string;
+  /** Distinguishes active public notice feeds from verified candidate login/application shells (Phase 5) */
+  portalRole?: 'notice_feed' | 'login_only';
   parserType: PortalParserType;
   defaultCategory: SarkariItem['category'];
   jkDomicile?: boolean;
@@ -414,9 +416,9 @@ export const RRB_REGIONAL_SOURCES: OfficialPortalSource[] = [
     name: 'RRB Chandigarh',
     org: 'RRB Chandigarh',
     rrbRegionTag: 'chandigarh',
-    url: 'https://www.rrbcdg.gov.in/',
-    publicPortalUrl: 'https://www.rrbcdg.gov.in/',
-    fallbackUrls: ['https://rrbcdg.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
+    url: 'https://rrbcdg.gov.in/',
+    publicPortalUrl: 'https://rrbcdg.gov.in/',
+    fallbackUrls: ['https://www.rrbcdg.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
     parserType: 'html_table',
     extractionMethodLabel: 'Regional RRB Table + Central CEN Fallback',
     defaultCategory: 'rrb_jobs',
@@ -428,9 +430,9 @@ export const RRB_REGIONAL_SOURCES: OfficialPortalSource[] = [
     name: 'RRB Chennai',
     org: 'RRB Chennai',
     rrbRegionTag: 'chennai',
-    url: 'https://www.rrbchennai.gov.in/',
-    publicPortalUrl: 'https://www.rrbchennai.gov.in/',
-    fallbackUrls: ['https://rrbchennai.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
+    url: 'https://rrbchennai.gov.in/',
+    publicPortalUrl: 'https://rrbchennai.gov.in/',
+    fallbackUrls: ['https://www.rrbchennai.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
     parserType: 'html_table',
     extractionMethodLabel: 'Regional RRB Table + Central CEN Fallback',
     defaultCategory: 'rrb_jobs',
@@ -442,9 +444,9 @@ export const RRB_REGIONAL_SOURCES: OfficialPortalSource[] = [
     name: 'RRB Gorakhpur',
     org: 'RRB Gorakhpur',
     rrbRegionTag: 'gorakhpur',
-    url: 'https://www.rrbgkp.gov.in/',
-    publicPortalUrl: 'https://www.rrbgkp.gov.in/',
-    fallbackUrls: ['https://rrbgkp.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
+    url: 'https://rrbgkp.gov.in/',
+    publicPortalUrl: 'https://rrbgkp.gov.in/',
+    fallbackUrls: ['https://www.rrbgkp.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
     parserType: 'html_table',
     extractionMethodLabel: 'Regional RRB Table + Central CEN Fallback',
     defaultCategory: 'rrb_jobs',
@@ -470,9 +472,9 @@ export const RRB_REGIONAL_SOURCES: OfficialPortalSource[] = [
     name: 'RRB Kolkata',
     org: 'RRB Kolkata',
     rrbRegionTag: 'kolkata',
-    url: 'https://www.rrbkolkata.gov.in/',
-    publicPortalUrl: 'https://www.rrbkolkata.gov.in/',
-    fallbackUrls: ['https://rrbkolkata.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
+    url: 'https://rrbkolkata.gov.in/',
+    publicPortalUrl: 'https://rrbkolkata.gov.in/',
+    fallbackUrls: ['https://www.rrbkolkata.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
     parserType: 'html_table',
     extractionMethodLabel: 'Regional RRB Table + Central CEN Fallback',
     defaultCategory: 'rrb_jobs',
@@ -498,9 +500,9 @@ export const RRB_REGIONAL_SOURCES: OfficialPortalSource[] = [
     name: 'RRB Mumbai',
     org: 'RRB Mumbai',
     rrbRegionTag: 'mumbai',
-    url: 'https://rrbmumbai.gov.in/',
-    publicPortalUrl: 'https://rrbmumbai.gov.in/',
-    fallbackUrls: [...RRB_CENTRAL_FALLBACK_URLS],
+    url: 'https://www.rrbmumbai.gov.in/',
+    publicPortalUrl: 'https://www.rrbmumbai.gov.in/',
+    fallbackUrls: ['https://rrbmumbai.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
     parserType: 'html_table',
     extractionMethodLabel: 'Regional RRB Table + Central CEN Fallback',
     defaultCategory: 'rrb_jobs',
@@ -526,9 +528,9 @@ export const RRB_REGIONAL_SOURCES: OfficialPortalSource[] = [
     name: 'RRB Patna',
     org: 'RRB Patna',
     rrbRegionTag: 'patna',
-    url: 'https://www.rrbpatna.gov.in/',
-    publicPortalUrl: 'https://www.rrbpatna.gov.in/',
-    fallbackUrls: ['https://rrbpatna.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
+    url: 'https://rrbpatna.gov.in/',
+    publicPortalUrl: 'https://rrbpatna.gov.in/',
+    fallbackUrls: ['https://www.rrbpatna.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
     parserType: 'html_table',
     extractionMethodLabel: 'Regional RRB Table + Central CEN Fallback',
     defaultCategory: 'rrb_jobs',
@@ -568,9 +570,9 @@ export const RRB_REGIONAL_SOURCES: OfficialPortalSource[] = [
     name: 'RRB Siliguri',
     org: 'RRB Siliguri',
     rrbRegionTag: 'siliguri',
-    url: 'https://rrbsiliguri.gov.in/',
-    publicPortalUrl: 'https://rrbsiliguri.gov.in/',
-    fallbackUrls: [...RRB_CENTRAL_FALLBACK_URLS],
+    url: 'https://www.rrbsiliguri.gov.in/',
+    publicPortalUrl: 'https://www.rrbsiliguri.gov.in/',
+    fallbackUrls: ['https://rrbsiliguri.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
     parserType: 'html_table',
     extractionMethodLabel: 'Regional RRB Table + Central CEN Fallback',
     defaultCategory: 'rrb_jobs',
@@ -584,7 +586,7 @@ export const RRB_REGIONAL_SOURCES: OfficialPortalSource[] = [
     rrbRegionTag: 'thiruvananthapuram',
     url: 'https://www.rrbthiruvananthapuram.gov.in/',
     publicPortalUrl: 'https://www.rrbthiruvananthapuram.gov.in/',
-    fallbackUrls: [...RRB_CENTRAL_FALLBACK_URLS],
+    fallbackUrls: ['https://rrbthiruvananthapuram.gov.in/', ...RRB_CENTRAL_FALLBACK_URLS],
     parserType: 'html_table',
     extractionMethodLabel: 'Regional RRB Table + Central CEN Fallback',
     defaultCategory: 'rrb_jobs',
@@ -630,13 +632,18 @@ export interface NarrowPathAllowRule {
 export const NARROW_VERIFIED_EXTERNAL_PATH_ALLOWLIST: NarrowPathAllowRule[] = [
   {
     hostname: 'cdn.digialm.com',
-    // Strictly narrow TCS iON Join Indian Army CEE admit card & candidate login paths only (Org ID 2349)
+    // Strictly narrow TCS iON Join Indian Army CEE admit card & candidate portal paths only (Org IDs 2349 & 1258)
+    // NEVER allowlists the entire cdn.digialm.com domain.
     allowedPathPrefixes: [
       '/eforms/configuredhtml/2349/',
+      '/eforms/configuredhtml/1258/',
       '/eforms/loginaction.do?subaction=viewloginpage&orgid=2349',
+      '/eforms/loginaction.do?subaction=viewloginpage&orgid=1258',
       '/eforms/loginaction.do?subaction=viewloginpage&formid=',
       '/per/g27/pub/2349/',
       '/per/g28/pub/2349/',
+      '/per/g27/pub/1258/',
+      '/per/g28/pub/1258/',
     ],
     authorityName: 'Indian Army (Join Indian Army CEE Admit Card via TCS iON)',
     verifiedViaPortal: 'https://joinindianarmy.nic.in/',
@@ -805,6 +812,7 @@ export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
     let parserType: PortalParserType = 'html_links';
     let centralFallbackFilterPattern: string | undefined;
     let extractionMethodLabel = 'HTML Noticeboard Adapter';
+    let portalRole: 'notice_feed' | 'login_only' = 'notice_feed';
 
     if (host === 'ignou.ac.in') {
       // Verified live: /announcements/0?nav=6 serves 670 announcement table rows & 459 official PDFs
@@ -870,25 +878,34 @@ export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
       parserType = 'nsp_scholarships';
       extractionMethodLabel = 'NSP Dedicated Announcements & Active Schemes Adapter';
     } else if (host === 'apprenticeshipindia.gov.in') {
-      // Official NAPS portal + permitted public opportunities API + verified live DGT (dgt.gov.in/en) official notices fallback
+      // Official NAPS portal + permitted public opportunities API + verified live DGT & MSDE official notices fallback
       primaryUrl = 'https://www.apprenticeshipindia.gov.in/';
       publicPortalUrl = 'https://www.apprenticeshipindia.gov.in/';
       fallbackUrls = [
         'https://api.apprenticeshipindia.gov.in/opportunities?page=1&page_size=15',
         'https://dgt.gov.in/en',
+        'https://msde.gov.in/',
       ];
       fallbackParserType = 'naps_api';
       centralFallbackFilterPattern =
         '\\bapprentice|naps\\b|skill\\s+india|dgt\\b|iti\\b|craftsmen|training|recruitment|advertisement|extension';
       parserType = 'naps_api';
-      extractionMethodLabel = 'NAPS Official Portal + Public Opportunities API & DGT Fallback';
-    } else if (host === 'exam.ignou.ac.in' || host === 'onlinerr.ignou.ac.in' || host === 'ignou.samarth.edu.in' || host === 'ignouadmission.samarth.edu.in') {
+      extractionMethodLabel = 'NAPS Official Portal + Public Opportunities API & DGT/MSDE Fallback';
+    } else if (host === 'cnr.nic.in') {
+      // Verified live: cnr.nic.in is NTA's authenticated application-form login gateway (returns "Please enter complete correct url." at root)
+      portalRole = 'login_only';
+      parserType = 'html_links';
+      extractionMethodLabel = 'Verified Candidate Application / Login Portal (Login-Only, Non-Feed)';
+    } else if (host === 'onlinerr.ignou.ac.in') {
+      // Verified live: onlinerr.ignou.ac.in is IGNOU's Samarth Student Re-Registration login portal (announcements live on ignou.ac.in)
+      portalRole = 'login_only';
+      parserType = 'html_links';
+      extractionMethodLabel = 'IGNOU Samarth Re-Registration Portal (Login-Only, Non-Feed)';
+    } else if (host === 'exam.ignou.ac.in' || host === 'ignou.samarth.edu.in' || host === 'ignouadmission.samarth.edu.in') {
       fallbackUrls = ['https://www.ignou.ac.in/announcements/0?nav=6'];
       centralFallbackFilterPattern =
         host === 'exam.ignou.ac.in'
           ? 'exam|hall\\s*ticket|date\\s*sheet|tee|re-?evaluation|result'
-          : host === 'onlinerr.ignou.ac.in'
-          ? 're-?registration|rr\\s*portal'
           : 'admission|fresh\\s*admission|odl|online\\s*programme';
       parserType = 'html_table';
       extractionMethodLabel = 'IGNOU Portal + Central Announcements Fallback';
@@ -932,6 +949,7 @@ export function getAllVerifiedPortalSources(): OfficialPortalSource[] {
       fallbackParserType,
       centralFallbackFilterPattern,
       extractionMethodLabel,
+      portalRole,
       parserType,
       defaultCategory: meta.category,
       jkDomicile: meta.jkDomicile,

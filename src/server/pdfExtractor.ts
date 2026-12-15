@@ -1,32 +1,54 @@
 import crypto from 'crypto';
 import zlib from 'zlib';
+import { execFileSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import type { NoticeStage, NoticeType, SarkariItem } from '../data/sarkariMeta';
 import type { OfficialPortalSource } from './portalSources';
 
 export type PublishedDateSourceKind =
+  | 'verified_preserved'
   | 'explicit_label'
+  | 'ocr_printed_date'
   | 'api_or_feed'
   | 'table_column'
   | 'url_date'
+  | 'title_date'
+  | 'pdf_metadata'
+  // Legacy values kept strictly for backwards compatibility with older diagnostic logs (NEVER newly assigned as authoritative)
   | 'unlabeled_header'
   | 'http_last_modified'
   | 'none';
 
 export type OfficialNoticeCategoryLabel =
+  | 'Jobs'
   | 'Recruitment'
   | 'Recruitment Examination Schedule'
   | 'Examination Schedule'
   | 'Examination Forms'
+  | 'Exam City Information'
   | 'Admit Cards'
+  | 'Correction Window'
   | 'Results'
   | 'Selection Lists'
   | 'Answer Keys'
   | 'Admissions'
   | 'Scholarships'
+  | 'Existing Article Update'
   | 'Corrigendum'
   | 'Document Verification'
   | 'Syllabus'
   | 'Government Scheme';
+
+export interface VerifiedPreservedDate {
+  postDate: string;
+  documentDate?: string;
+  officialPublicationDate?: string;
+  source: PublishedDateSourceKind;
+  pdfSha256?: string;
+  verifiedAt?: string;
+}
 
 export interface RawDiscoveredNotice {
   sourceId: string;
@@ -56,19 +78,26 @@ export interface ExtractedNoticeCandidate {
   category: SarkariItem['category'];
   stage: NoticeStage;
   noticeType: NoticeType;
-  /** Explicit official classification label separating Recruitment Exam Schedules from Exam Forms */
+  /** Explicit official classification label enforcing Phase 3 mappings (e.g., Exam City Information, Correction Window, Results, Jobs) */
   noticeCategoryLabel: OfficialNoticeCategoryLabel;
   isAmendmentOrExtension: boolean;
   advertisementNo?: string;
   examYear?: string;
-  /** Effective verified notice publication date (DD/MM/YYYY) — NEVER artificially shifted forward to satisfy cutoff */
+  examSession?: string;
+  /** Effective verified notice publication date (DD/MM/YYYY) — NEVER crawl date, current date, page clock, or HTTP Last-Modified */
   postDate?: string;
   /** Printed date explicitly inside the official document/PDF (e.g., "Dated: 10-12-2026") */
   documentDate?: string;
-  /** Official portal/feed/listing publication date (e.g., RSS pubDate, API createdAt, or table Posting Date) */
+  /** Official portal/feed/listing publication date (e.g., RSS pubDate, API createdAt, or verified leaf table Posting Date) */
   officialPublicationDate?: string;
+  /** Non-authoritative PDF /CreationDate metadata (used for staleness verification, NEVER overrides printed dates) */
+  pdfCreationDate?: string;
+  /** Non-authoritative HTTP Last-Modified date kept strictly for diagnostics — NEVER used as authoritative publication date */
+  httpLastModifiedDate?: string;
   publishedDateSource: PublishedDateSourceKind;
   publishedDateMs?: number; // UTC ms derived from IST date
+  isImageOnlyPdf?: boolean;
+  ocrUsed?: boolean;
   startDate?: string;
   lastDate?: string;
   eventDate?: string;
@@ -241,13 +270,24 @@ export function extractExplicitLabeledPublicationDate(text: string): string | un
 }
 
 /**
- * Strict publication-date extraction hierarchy (Phase 3):
- * Explicitly distinguishes:
- * - `documentDate`: Printed `Dated:` / `Date:` inside official notice header OR footer/signature block
- * - `officialPublicationDate`: Authoritative API / RSS `<pubDate>` / dedicated table date column / URL date
- * - `postDate`: True verified notice date — NEVER artificially shifted forward to satisfy the cutoff!
- *   When a document is explicitly printed `Dated: 10/12/2026` (even if uploaded/modified on 11/12/2026),
- *   `documentDate` is `10/12/2026` and `postDate` remains `10/12/2026` (never shifted to `11/12/2026`!).
+ * Parses a standard PDF metadata date string like `D:20260820113041+05'30'` into DD/MM/YYYY.
+ */
+export function parsePdfMetadataDate(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const m = String(raw).match(/D:(\d{4})(\d{2})(\d{2})/);
+  if (!m) return undefined;
+  return formatDdMmYyyy(parseInt(m[3], 10), parseInt(m[2], 10), parseInt(m[1], 10));
+}
+
+/**
+ * Strict publication-date extraction hierarchy (Phase 1 — Production Hardened):
+ * - Prioritizes previously verified preserved dates (unless PDF SHA-256 changed / official correction confirmed).
+ * - Prioritizes explicitly printed notice dates (`Dated: 14-12-2026`, `Date of Issue: ...`, OCR printed dates).
+ * - Distinguishes publication dates, document dates, examination dates, and deadlines.
+ * - Cross-checks listing/table dates against PDF `/CreationDate` so a stale PDF (e.g. `onlinerrportal.pdf`
+ *   created 20 Aug 2026) NEVER inherits a website header/clock date (`14 Dec` yesterday, `15 Dec` today).
+ * - NEVER uses crawl dates, current dates, website header dates, or HTTP `Last-Modified` as authoritative
+ *   publication dates (`httpLastModifiedDate` is returned strictly as non-authoritative diagnostic metadata).
  */
 export function extractStrictPublicationDate(params: {
   title: string;
@@ -256,20 +296,62 @@ export function extractStrictPublicationDate(params: {
   publishedDateHint?: string;
   publishedDateHintSource?: RawDiscoveredNotice['publishedDateHintSource'];
   httpLastModified?: string;
+  pdfCreationDate?: string;
+  ocrUsed?: boolean;
+  lockedVerifiedDate?: VerifiedPreservedDate;
+  pdfSha256?: string;
   now?: Date;
 }): {
   postDate?: string;
   documentDate?: string;
   officialPublicationDate?: string;
+  pdfCreationDate?: string;
+  httpLastModifiedDate?: string;
   source: PublishedDateSourceKind;
 } {
-  const { title, bodyText, noticeUrl, publishedDateHint, publishedDateHintSource, httpLastModified } = params;
-  const maxAllowedPubMs = (params.now ? params.now.getTime() : Date.now()) + 48 * 3600 * 1000;
+  const {
+    title,
+    bodyText,
+    noticeUrl,
+    publishedDateHint,
+    publishedDateHintSource,
+    httpLastModified,
+    pdfCreationDate,
+    ocrUsed,
+    lockedVerifiedDate,
+    pdfSha256,
+  } = params;
+
+  const nowMs = params.now ? params.now.getTime() : Date.now();
+  const maxAllowedPubMs = nowMs + 48 * 3600 * 1000;
   const isPlausiblePubDate = (ddMmYyyy?: string): ddMmYyyy is string => {
     if (!ddMmYyyy) return false;
     const ms = ddMmYyyyToIstMidnightMs(ddMmYyyy);
     return ms !== undefined && ms <= maxAllowedPubMs;
   };
+
+  // Non-authoritative diagnostic metadata only (NEVER promoted to authoritative postDate)
+  const httpLastModifiedDate =
+    httpLastModified && !Number.isNaN(Date.parse(httpLastModified))
+      ? getTodayIstDdMmYyyy(new Date(httpLastModified))
+      : undefined;
+  const validPdfCreationDate = isPlausiblePubDate(pdfCreationDate) ? pdfCreationDate : undefined;
+
+  // 0. Preserve previously verified publication date for identical notice/PDF unless PDF hash changed
+  if (
+    lockedVerifiedDate?.postDate &&
+    isPlausiblePubDate(lockedVerifiedDate.postDate) &&
+    (!pdfSha256 || !lockedVerifiedDate.pdfSha256 || lockedVerifiedDate.pdfSha256 === pdfSha256)
+  ) {
+    return {
+      postDate: lockedVerifiedDate.postDate,
+      documentDate: lockedVerifiedDate.documentDate,
+      officialPublicationDate: lockedVerifiedDate.officialPublicationDate,
+      pdfCreationDate: validPdfCreationDate,
+      httpLastModifiedDate,
+      source: 'verified_preserved',
+    };
+  }
 
   // Scan BOTH header (first 2,600 chars) AND signature/footer tail (last 1,800 chars, where Kashmir University
   // & JKSSB PDFs frequently print "No. F(...) Dated: 10-12-2026" below the schedule table!)
@@ -280,7 +362,7 @@ export function extractStrictPublicationDate(params: {
     (footerSlice ? extractExplicitLabeledPublicationDate(footerSlice) : undefined);
   const documentDate = isPlausiblePubDate(explicitDocDateRaw) ? explicitDocDateRaw : undefined;
 
-  // Authoritative portal/API/RSS/table-column publication date
+  // Authoritative portal/API/RSS/leaf-table-column publication date
   let officialPublicationDate: string | undefined;
   let officialPubSource: PublishedDateSourceKind = 'none';
   if (
@@ -298,17 +380,37 @@ export function extractStrictPublicationDate(params: {
   const urlDateRaw = parseIndianDateString(noticeUrl);
   const urlDate = isPlausiblePubDate(urlDateRaw) ? urlDateRaw : undefined;
 
-  // 1. Printed explicit document date ("Dated: 10-12-2026") ALWAYS takes precedence — NEVER shifted forward!
+  // 1. Printed explicit document date ("Dated: 14-12-2026") ALWAYS takes precedence — NEVER shifted forward!
   if (documentDate) {
     return {
       postDate: documentDate,
       documentDate,
       officialPublicationDate: officialPublicationDate || urlDate,
-      source: 'explicit_label',
+      pdfCreationDate: validPdfCreationDate,
+      httpLastModifiedDate,
+      source: ocrUsed ? 'ocr_printed_date' : 'explicit_label',
     };
   }
 
-  // 2. Authoritative API / RSS / Dedicated Table Date Column (if URL date is strictly earlier, preserve earliest true date!)
+  // Staleness cross-check: if a PDF's own /CreationDate is > 10 days OLDER than a scraped table_column date
+  // (e.g. coeju.com/onlinerrportal.pdf created 20/08/2026 while a layout table showed today's clock date 15/12/2026),
+  // NEVER accept the drifted table date — preserve the older verified PDF creation date as upper-bound document date!
+  if (officialPublicationDate && officialPubSource === 'table_column' && validPdfCreationDate) {
+    const pubMs = ddMmYyyyToIstMidnightMs(officialPublicationDate);
+    const pdfMs = ddMmYyyyToIstMidnightMs(validPdfCreationDate);
+    if (pubMs !== undefined && pdfMs !== undefined && pubMs - pdfMs > 10 * 86400_000) {
+      return {
+        postDate: validPdfCreationDate,
+        documentDate: validPdfCreationDate,
+        officialPublicationDate: undefined,
+        pdfCreationDate: validPdfCreationDate,
+        httpLastModifiedDate,
+        source: 'pdf_metadata',
+      };
+    }
+  }
+
+  // 2. Authoritative API / RSS / Verified Leaf Table Date Column (if URL date is strictly earlier, preserve earliest true date!)
   if (officialPublicationDate) {
     const pubMs = ddMmYyyyToIstMidnightMs(officialPublicationDate);
     const urlMs = ddMmYyyyToIstMidnightMs(urlDate);
@@ -317,6 +419,8 @@ export function extractStrictPublicationDate(params: {
         postDate: urlDate,
         documentDate: urlDate,
         officialPublicationDate,
+        pdfCreationDate: validPdfCreationDate,
+        httpLastModifiedDate,
         source: 'url_date',
       };
     }
@@ -324,6 +428,8 @@ export function extractStrictPublicationDate(params: {
       postDate: officialPublicationDate,
       documentDate: undefined,
       officialPublicationDate,
+      pdfCreationDate: validPdfCreationDate,
+      httpLastModifiedDate,
       source: officialPubSource,
     };
   }
@@ -334,11 +440,13 @@ export function extractStrictPublicationDate(params: {
       postDate: urlDate,
       documentDate: urlDate,
       officialPublicationDate: urlDate,
+      pdfCreationDate: validPdfCreationDate,
+      httpLastModifiedDate,
       source: 'url_date',
     };
   }
 
-  // 4. Clean title / surrounding listing hint / top of body AFTER stripping exam & deadline dates
+  // 4. Explicit non-exam, non-deadline date printed inside the notice TITLE itself (never website header/clock!)
   const sanitizedTitle = stripNonPublicationDatePhrases(title);
   const titleDate = parseIndianDateString(sanitizedTitle);
   if (isPlausiblePubDate(titleDate)) {
@@ -346,51 +454,31 @@ export function extractStrictPublicationDate(params: {
       postDate: titleDate,
       documentDate: titleDate,
       officialPublicationDate: undefined,
-      source: 'unlabeled_header',
+      pdfCreationDate: validPdfCreationDate,
+      httpLastModifiedDate,
+      source: 'title_date',
     };
   }
 
-  if (publishedDateHint) {
-    const sanitizedHint = stripNonPublicationDatePhrases(publishedDateHint);
-    const hintDate = parseIndianDateString(sanitizedHint);
-    if (isPlausiblePubDate(hintDate)) {
-      return {
-        postDate: hintDate,
-        documentDate: undefined,
-        officialPublicationDate: hintDate,
-        source: 'unlabeled_header',
-      };
-    }
-  }
-
-  const sanitizedBodyTop = stripNonPublicationDatePhrases(bodyText.slice(0, 600));
-  const bodyTopDate = parseIndianDateString(sanitizedBodyTop);
-  if (isPlausiblePubDate(bodyTopDate)) {
+  // 5. Verified PDF /CreationDate metadata when an image-only PDF lacks extractable text (prevents undated stale PDFs from drifting)
+  if (validPdfCreationDate) {
     return {
-      postDate: bodyTopDate,
-      documentDate: bodyTopDate,
+      postDate: validPdfCreationDate,
+      documentDate: validPdfCreationDate,
       officialPublicationDate: undefined,
-      source: 'unlabeled_header',
+      pdfCreationDate: validPdfCreationDate,
+      httpLastModifiedDate,
+      source: 'pdf_metadata',
     };
   }
 
-  // 5. HTTP Last-Modified fallback ONLY when no printed/table/URL publication date exists anywhere
-  if (httpLastModified && !Number.isNaN(Date.parse(httpLastModified))) {
-    const modDate = getTodayIstDdMmYyyy(new Date(httpLastModified));
-    if (isPlausiblePubDate(modDate)) {
-      return {
-        postDate: modDate,
-        documentDate: undefined,
-        officialPublicationDate: modDate,
-        source: 'http_last_modified',
-      };
-    }
-  }
-
+  // NEVER fall back to HTTP Last-Modified, unlabeled website header clocks, crawl dates, or today's date!
   return {
     postDate: undefined,
     documentDate: undefined,
     officialPublicationDate: undefined,
+    pdfCreationDate: validPdfCreationDate,
+    httpLastModifiedDate,
     source: 'none',
   };
 }
@@ -429,20 +517,122 @@ export function inferUpperBoundHistoricalDateMs(text: string): number | undefine
   return undefined;
 }
 
+let cachedOcrToolsAvailable: boolean | null = null;
+
+function areSystemOcrToolsAvailable(): boolean {
+  if (cachedOcrToolsAvailable !== null) return cachedOcrToolsAvailable;
+  try {
+    execFileSync('pdftoppm', ['-v'], { stdio: 'ignore', timeout: 2500 });
+    execFileSync('tesseract', ['--version'], { stdio: 'ignore', timeout: 2500 });
+    cachedOcrToolsAvailable = true;
+  } catch {
+    cachedOcrToolsAvailable = false;
+  }
+  return cachedOcrToolsAvailable;
+}
+
 /**
- * Extracts plain text safely from a downloaded PDF buffer and returns its SHA-256 hash.
- * Uses pdfjs-dist when available, with a pure-Node Flate/BT-ET text stream fallback.
+ * Verifies extracted text is genuine human-readable text rather than compressed JPEG/Flate binary garbage
+ * (fixes scanned PDFs like coeju.com/onlinerrportal.pdf previously spewing 25KB of image stream noise).
+ */
+export function isReadableExtractedText(text: string): boolean {
+  const trimmed = String(text || '').replace(/\s+/g, ' ').trim();
+  if (trimmed.length < 24) return false;
+  const tokens = trimmed.split(' ').filter(Boolean);
+  if (tokens.length < 4) return false;
+  const realWords = tokens.filter((t) => /^[A-Za-z]{3,}(?:[.,;:!?)\]-]*)$|^\d{1,4}[/-]\d{1,2}[/-]\d{2,4}$/.test(t));
+  const ratio = realWords.length / tokens.length;
+  const alphaChars = (trimmed.match(/[A-Za-z0-9\s.,:/()\-–—]/g) || []).length;
+  const cleanCharRatio = alphaChars / trimmed.length;
+  return realWords.length >= 4 && ratio >= 0.35 && cleanCharRatio >= 0.8;
+}
+
+/**
+ * Optional safe OCR fallback for image-only scanned PDFs when `pdftoppm` and `tesseract` are available
+ * on the server host (strictly uses execFileSync with fixed argument arrays — zero shell interpolation).
+ */
+function tryLocalOcrOnPdfBuffer(buffer: Buffer): string | undefined {
+  if (!areSystemOcrToolsAvailable()) return undefined;
+  let tmpDir = '';
+  try {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csc-pdf-ocr-'));
+    const pdfPath = path.join(tmpDir, 'notice.pdf');
+    const imgPrefix = path.join(tmpDir, 'page');
+    fs.writeFileSync(pdfPath, buffer);
+    // Rasterize first 2 pages at 150 DPI for fast, accurate printed-date & heading extraction
+    execFileSync('pdftoppm', ['-png', '-r', '150', '-f', '1', '-l', '2', pdfPath, imgPrefix], {
+      stdio: 'ignore',
+      timeout: 12000,
+    });
+    const pngs = fs
+      .readdirSync(tmpDir)
+      .filter((f) => f.startsWith('page') && f.endsWith('.png'))
+      .sort()
+      .slice(0, 2);
+    const ocrTexts: string[] = [];
+    for (const png of pngs) {
+      const out = execFileSync('tesseract', [path.join(tmpDir, png), 'stdout', '-l', 'eng', '--psm', '6'], {
+        encoding: 'utf8',
+        timeout: 12000,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      if (out && out.trim()) ocrTexts.push(out.trim());
+    }
+    const combined = ocrTexts.join('\n').replace(/\s+/g, ' ').trim();
+    return isReadableExtractedText(combined) ? combined.slice(0, 25_000) : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (tmpDir) {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {}
+    }
+  }
+}
+
+export interface PdfExtractionResult {
+  sha256: string;
+  text: string;
+  pages: number;
+  pdfCreationDate?: string;
+  pdfModDate?: string;
+  isImageOnlyPdf: boolean;
+  ocrUsed: boolean;
+  extractionMethod: 'pdfjs' | 'bt_et_stream' | 'ocr' | 'image_only_no_ocr' | 'invalid_pdf';
+}
+
+/**
+ * Extracts plain text safely from a downloaded PDF buffer and returns its SHA-256 hash + metadata.
+ * - Uses pdfjs-dist when available, with a strict BT/ET text-only fallback (NEVER reads JPEG image streams!).
+ * - Extracts PDF `/CreationDate` and `/ModDate` metadata cleanly.
+ * - Detects image-only scanned PDFs and uses local OCR fallback when available on the host.
  */
 export async function extractTextAndHashFromPdfBuffer(
   buffer: Buffer
-): Promise<{ sha256: string; text: string; pages: number }> {
+): Promise<PdfExtractionResult> {
   const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
 
   // Verify PDF header magic bytes
   const header = buffer.subarray(0, 16).toString('latin1');
   if (!header.includes('%PDF-')) {
-    return { sha256, text: '', pages: 0 };
+    return {
+      sha256,
+      text: '',
+      pages: 0,
+      isImageOnlyPdf: false,
+      ocrUsed: false,
+      extractionMethod: 'invalid_pdf',
+    };
   }
+
+  // Extract PDF /Info metadata dates cleanly (bounded match so binary streams are never scanned)
+  const latin = buffer.toString('latin1');
+  const rawCreation = latin.match(/\/CreationDate\s*\(([^)]{6,48})\)/)?.[1];
+  const rawMod = latin.match(/\/ModDate\s*\(([^)]{6,48})\)/)?.[1];
+  const pdfCreationDate = parsePdfMetadataDate(rawCreation);
+  const pdfModDate = parsePdfMetadataDate(rawMod);
+  let detectedPages = 1;
 
   // Attempt 1: pdfjs-dist legacy server-side text extraction (already installed in package.json)
   try {
@@ -455,7 +645,8 @@ export async function extractTextAndHashFromPdfBuffer(
         disableFontFace: true,
       });
       const doc = await loadingTask.promise;
-      const maxPages = Math.min(doc.numPages || 0, 8);
+      detectedPages = doc.numPages || 1;
+      const maxPages = Math.min(detectedPages, 8);
       const chunks: string[] = [];
       for (let p = 1; p <= maxPages; p++) {
         const page = await doc.getPage(p);
@@ -467,49 +658,105 @@ export async function extractTextAndHashFromPdfBuffer(
       }
       await doc.destroy().catch(() => {});
       const joined = chunks.join('\n').replace(/\s+/g, ' ').trim();
-      if (joined.length >= 40) {
-        return { sha256, text: joined.slice(0, 35_000), pages: doc.numPages || maxPages };
+      if (joined.length >= 35 && isReadableExtractedText(joined)) {
+        return {
+          sha256,
+          text: joined.slice(0, 35_000),
+          pages: detectedPages,
+          pdfCreationDate,
+          pdfModDate,
+          isImageOnlyPdf: false,
+          ocrUsed: false,
+          extractionMethod: 'pdfjs',
+        };
       }
     }
   } catch {
-    // Fall through cleanly to pure-Node stream decoder
+    // Fall through cleanly to BT/ET stream decoder
   }
 
-  // Attempt 2: Pure-Node PDF FlateDecode + literal text operator extractor
+  // Attempt 2: Pure-Node PDF FlateDecode + STRICT BT..ET text operator extractor
+  // Strictly skips compressed image streams (DCTDecode / JPXDecode / Image XObjects) so binary bytes never become "text"
   try {
-    const raw = buffer.toString('latin1');
     const extractedParts: string[] = [];
     const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
     let match: RegExpExecArray | null;
     let streamCount = 0;
 
-    while ((match = streamRegex.exec(raw)) !== null && streamCount < 40) {
+    while ((match = streamRegex.exec(latin)) !== null && streamCount < 40) {
       streamCount++;
+      const dictPrefix = latin.slice(Math.max(0, match.index - 260), match.index);
+      if (/\/Subtype\s*\/Image|\/DCTDecode|\/JPXDecode|\/CCITTFaxDecode/i.test(dictPrefix)) {
+        continue;
+      }
       const streamBytes = Buffer.from(match[1], 'latin1');
       let decoded = '';
       try {
         decoded = zlib.inflateSync(streamBytes).toString('latin1');
       } catch {
+        // Only inspect uncompressed stream if it actually contains PDF text block markers
+        if (!/\bBT\b[\s\S]{1,2000}\b(?:Tj|TJ)\b/.test(match[1])) continue;
         decoded = match[1];
       }
-      // Pull readable text literals from PDF Tj / TJ operators
-      const textLiterals = decoded.match(/\(([^()\\]{2,200})\)/g) || [];
-      for (const lit of textLiterals) {
-        const clean = lit
-          .slice(1, -1)
-          .replace(/[^\x20-\x7E]/g, ' ')
-          .replace(/\s+/g, ' ')
-          .trim();
-        if (clean.length >= 2 && /[a-zA-Z0-9]/.test(clean)) {
-          extractedParts.push(clean);
+      if (!/\bBT\b/.test(decoded) || !/\b(?:Tj|TJ)\b/.test(decoded)) continue;
+
+      const btBlocks = decoded.match(/\bBT\b[\s\S]*?\bET\b/g) || [];
+      for (const block of btBlocks) {
+        const textLiterals = block.match(/\(([^()\\]{2,200})\)/g) || [];
+        for (const lit of textLiterals) {
+          const clean = lit
+            .slice(1, -1)
+            .replace(/[^\x20-\x7E]/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (clean.length >= 2 && /[a-zA-Z0-9]/.test(clean)) {
+            extractedParts.push(clean);
+          }
         }
       }
     }
     const text = extractedParts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 25_000);
-    return { sha256, text, pages: 1 };
+    if (text.length >= 35 && isReadableExtractedText(text)) {
+      return {
+        sha256,
+        text,
+        pages: detectedPages,
+        pdfCreationDate,
+        pdfModDate,
+        isImageOnlyPdf: false,
+        ocrUsed: false,
+        extractionMethod: 'bt_et_stream',
+      };
+    }
   } catch {
-    return { sha256, text: '', pages: 0 };
+    // Proceed to OCR fallback check
   }
+
+  // Attempt 3: Image-only / scanned PDF detected — attempt local OCR if installed on server host
+  const ocrText = tryLocalOcrOnPdfBuffer(buffer);
+  if (ocrText) {
+    return {
+      sha256,
+      text: ocrText,
+      pages: detectedPages,
+      pdfCreationDate,
+      pdfModDate,
+      isImageOnlyPdf: true,
+      ocrUsed: true,
+      extractionMethod: 'ocr',
+    };
+  }
+
+  return {
+    sha256,
+    text: '',
+    pages: detectedPages,
+    pdfCreationDate,
+    pdfModDate,
+    isImageOnlyPdf: true,
+    ocrUsed: false,
+    extractionMethod: 'image_only_no_ocr',
+  };
 }
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
@@ -595,18 +842,23 @@ export function decodeHtmlEntities(input: string): string {
 
 /**
  * Cleans extracted official notice titles by decoding HTML entities,
- * stripping decorative arrow/pointer/bullet symbols (including &#8659; / ⇓),
+ * stripping emojis/pictographs & decorative symbols (e.g. 📊, ⇓),
+ * stripping broken/partial HTML attribute fragments (e.g. `e="color:#2D3135;">` or `b53ff54c3f50" >`),
  * removing noisy "[NEW]" / "NEW!" badge prefixes, and normalizing whitespace.
  */
 export function sanitizeExtractedNoticeTitle(raw: string): string {
   if (!raw) return '';
   return decodeHtmlEntities(raw)
     .replace(/[\u200B-\u200F\uFEFF\u00AD]/g, '')
+    // Strip partial broken HTML attribute/tag remnants from malformed markup
+    .replace(/^(?:[^<>]{0,120}(?:[a-z0-9_-]+\s*=\s*["'][^"']*["']|[a-f0-9]{8,40}["'])\s*>\s*)+/i, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\p{Extended_Pictographic}/gu, ' ')
     .replace(/[\u2190-\u21FF\u25A0-\u25FF\u2600-\u26FF\u2700-\u27BF\u00AB\u00BB\u2022\u2023\u2043\u25CF\u25CB\u25AA\u25AB]/g, ' ')
     .replace(/^(?:\s*[\[(★*]*\s*(?:new!|new\b|latest\b|hot\b|imp\.(?=\s|$)|imp\b|important\s*notice\b)\s*[\])★*]*\s*[:\-–—|]*\s+)+/i, '')
     .replace(/(?:\s+[\[(★*]*\s*new!?\s*[\])★*]*\s*)+$/i, '')
     .replace(/\s+/g, ' ')
-    .replace(/^[\s:;,\-–—|•·.]+|[\s:;,\-–—|•·]+$/g, '')
+    .replace(/^[\s:;,\-–—|•·.>]+|[\s:;,\-–—|•·<]+$/g, '')
     .trim();
 }
 
@@ -615,6 +867,9 @@ export function stripHtmlToCleanText(html: string): string {
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    // Also remove leading/trailing broken partial tags when slicing raw HTML fragments
+    .replace(/^[^<>]{0,160}>/g, ' ')
+    .replace(/<[^<>]{0,160}$/g, ' ')
     .replace(/<[^>]+>/g, ' ');
   return decodeHtmlEntities(withoutTags)
     .replace(/[\u200B-\u200F\uFEFF\u00AD]/g, '')
@@ -642,28 +897,35 @@ export function extractAdvertisementNumber(text: string): string | undefined {
   return undefined;
 }
 
-export function extractExamYear(title: string, bodyText: string, fallbackDate?: string): string | undefined {
-  const fromTitle = title.match(/\b(202[5-9]|2030)\b/);
+export function extractExamYear(title: string, bodyText = '', fallbackDate?: string): string | undefined {
+  const fromTitle = (title || '').match(/\b(202[5-9]|2030)\b/);
   if (fromTitle) return fromTitle[1];
-  const fromBody = bodyText.slice(0, 1200).match(/\b(202[5-9]|2030)\b/);
+  const fromBody = (bodyText || '').slice(0, 1200).match(/\b(202[5-9]|2030)\b/);
   if (fromBody) return fromBody[1];
   const fromDate = fallbackDate?.match(/\b(202[5-9]|2030)\b/);
   return fromDate ? fromDate[1] : undefined;
 }
 
+export function extractExamSession(title: string, bodyText = ''): string | undefined {
+  const src = `${title || ''} ${(bodyText || '').slice(0, 600)}`;
+  const m = src.match(
+    /\b((?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\s+202\d|Cycle[-\s]*(?:I|II|III|IV|\d+)|Session[-\s]*(?:1|2|I|II|202\d-\d{2})|202\d-\d{2}|Semester[-\s]*(?:1st|2nd|3rd|4th|5th|6th|I|II|III|IV|V|VI))\b/i
+  );
+  return m ? m[1].replace(/\s+/g, ' ').trim() : undefined;
+}
+
 /**
- * Deterministic 10-way official notice classifier (Requirement 8):
- * Correctly distinguishes:
- * 1. Corrigendum / Amendment / Date Extension
- * 2. Answer Keys
- * 3. Admit Cards
- * 4. Examination Schedule / Date Sheet (NEVER classified as Examination Forms!)
- * 5. Examination Forms
- * 6. Selection Lists / Merit Lists (Results tab, explicitly labeled Selection Lists)
- * 7. Results
- * 8. Scholarships
- * 9. Admissions
- * 10. Recruitment
+ * Deterministic Official Notice Category Classifier (Phase 3 — Exact Production Mapping):
+ * - City Intimation -> Exam City Information (NEVER Admit Cards!)
+ * - Admit Card -> Admit Cards
+ * - Application Correction / Correction Window -> Correction Window (NEVER Admissions!)
+ * - Recruitment Examination / Date Sheet -> Examination Schedule
+ * - Selection List / Merit List -> Results
+ * - Answer Key -> Answer Keys
+ * - Recruitment -> Jobs
+ * - Admissions -> Admissions
+ * - Scholarships -> Scholarships
+ * - Date Extensions -> Existing Article Update
  */
 export function classifyNoticeStageAndType(
   title: string,
@@ -682,96 +944,130 @@ export function classifyNoticeStageAndType(
   const isExplicitCorrigendumTitle =
     /\b(corrigendum|addendum|errata|modification\s+notice|amendment\s+notice)\b/i.test(titleLower);
 
+  const isDateExtensionTitle =
+    /\b(extension\s+of\s+(?:last\s+)?date|date\s+extended|extended\s+(?:up\s*to|till|until)|revised\s+last\s+date|re-?opening\s+of\s+(?:application|registration|portal)\s*(?:window|date)?)\b/i.test(
+      titleLower
+    );
+
   const isAmendmentOrExtension =
     isExplicitCorrigendumTitle ||
-    /\b(extension\s+of\s+(?:last\s+)?date|date\s+extended|extended\s+(?:up\s*to|till|until)|revised\s+last\s+date|postponed|rescheduled|re-scheduled)\b/i.test(
-      titleLower
-    ) ||
+    isDateExtensionTitle ||
+    /\b(postponed|rescheduled|re-scheduled)\b/i.test(titleLower) ||
     /\b(corrigendum|addendum|last\s+date\s+(?:is\s+)?(?:hereby\s+)?extended)\b/i.test(combined);
 
-  // 1. Answer Keys -> Answer Keys only
+  // 1. Application Correction / Correction Window -> Correction Window (MUST run before Admissions / default portal fallback!)
+  if (
+    /\b(correction\s*window|application\s*correction|category\s*correction|edit\s*window|correction\s+in\s+(?:the\s+)?(?:particulars\s+of\s+)?(?:online\s+)?application|re-?opening\s+of\s+correction)\b/i.test(
+      titleLower
+    )
+  ) {
+    return {
+      stage: 'correction',
+      noticeType: 'correction',
+      category: source.defaultCategory === 'admit_cards' ? 'exam_forms' : source.defaultCategory,
+      noticeCategoryLabel: 'Correction Window',
+      isAmendmentOrExtension: true,
+    };
+  }
+
+  // 2. Exam City Intimation -> Exam City Information (NEVER Admit Cards!)
+  if (
+    /\b(city\s*intimation|advance\s*(?:intimation|city)|exam(?:ination)?\s*city\s*(?:slip|intimation|allotment|info(?:rmation)?)|intimation\s+of\s+(?:examination\s+)?city)\b/i.test(
+      titleLower
+    )
+  ) {
+    return {
+      stage: 'examination',
+      noticeType: 'date_sheet',
+      category: source.defaultCategory === 'nta' ? 'nta' : 'exam_forms',
+      noticeCategoryLabel: 'Exam City Information',
+      isAmendmentOrExtension,
+    };
+  }
+
+  // 3. Answer Keys -> Answer Keys only
   if (/\b(answer\s*keys?|provisional\s*keys?|final\s*keys?|objection\s*(?:window|tracker|link)|response\s*sheets?)\b/i.test(titleLower)) {
     return {
       stage: 'answer_key',
       noticeType: 'answer_key',
       category: 'answer_keys',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Answer Keys',
+      noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Answer Keys',
       isAmendmentOrExtension,
     };
   }
 
-  // 2. Admit Cards -> Admit Cards tab only
-  if (/\b(admit\s*cards?|hall\s*tickets?|call\s*letters?|e-?admit|city\s*intimation)\b/i.test(titleLower)) {
+  // 4. Admit Cards -> Admit Cards only (strictly excludes city intimation handled above)
+  if (/\b(admit\s*cards?|hall\s*tickets?|call\s*letters?|e-?admit)\b/i.test(titleLower)) {
     return {
       stage: 'admit_card',
       noticeType: 'admit_card',
       category: 'admit_cards',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Admit Cards',
+      noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Admit Cards',
       isAmendmentOrExtension,
     };
   }
 
-  // 3. Selection Lists / Merit Lists -> Results tab (explicitly labeled Selection Lists)
+  // 5. Selection Lists & Merit Lists -> Results (Phase 3 exact mapping)
   if (/\b(selection\s*lists?|select\s*lists?|merit\s*lists?|provisional\s*selection|final\s*selection|waiting\s*lists?|shortlist(?:ed)?\s+(?:candidates|list)|provisional\s*panel|final\s*panel)\b/i.test(titleLower)) {
     return {
       stage: 'result',
       noticeType: 'result',
       category: 'results',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Selection Lists',
+      noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Results',
       isAmendmentOrExtension,
     };
   }
 
-  // 4. Results -> Results tab only
+  // 6. Results -> Results
   if (/\b(results?|score\s*cards?|cut[\s-]?off|marks\s*statement|grade\s*cards?|re-?evaluation\s+result|final\s*lists?)\b/i.test(titleLower)) {
     return {
       stage: 'result',
       noticeType: 'result',
       category: 'results',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Results',
+      noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Results',
       isAmendmentOrExtension,
     };
   }
 
-  // 5. Scholarships -> Scholarships
+  // 7. Scholarships -> Scholarships
   if (/\b(scholarships?|fellowships?|stipends?|nsp\b|post[\s-]?matric|pre[\s-]?matric|pragati\s*scholarship|saksham\s*scholarship|merit[\s-]?cum[\s-]?means)\b/i.test(titleLower)) {
     return {
       stage: 'admission',
       noticeType: 'admission',
       category: 'scholarships',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Scholarships',
+      noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Scholarships',
       isAmendmentOrExtension,
     };
   }
 
-  // 6. Examination Schedule / Recruitment Examination Schedule / Date Sheet -> Admit Cards & Schedules tab (NEVER Examination Forms!)
+  // 8. Recruitment Examination / Examination Schedule / Date Sheet -> Examination Schedule (NEVER Examination Forms!)
   const isScheduleOrDateSheet =
-    /\b(date\s*sheets?|datesheets?|exam(?:ination)?\s*schedules?|schedule\s+of\s+(?:cbt|written|skill|type|typing|shorthand|physical|practical|computer\s+based|pst|pet|interview|viva[\s-]?voce|recruitment|test|exam(?:ination)?s?)|written\s+(?:test|exam(?:ination)?)\s*(?:schedule|dates?)|skill\s+test\s*(?:schedule|dates?)|typing\s+test\s*(?:schedule|dates?)|(?:pst|pet|physical\s+(?:standard|efficiency)\s+test)\s*(?:schedule|dates?)|interview\s+schedule|viva[\s-]?voce\s+schedule|time\s*tables?|timetables?|exam(?:ination)?\s*calendar|tentative\s+(?:exam(?:ination)?\s*)?calendar|cbt\s*schedule|test\s+schedule|exam(?:ination)?\s+dates?|conduct\s+of\s+(?:written|cbt|omr|skill|typing|physical)\s*(?:test|exam(?:ination)?))\b/i.test(
+    /\b(date\s*sheets?|datesheets?|exam(?:ination)?\s*schedules?|schedule\s+of\s+(?:cbt|written|skill|type|typing|shorthand|physical|practical|computer\s+based|pst|pet|interview|viva[\s-]?voce|recruitment|test|exam(?:ination)?s?)|written\s+(?:test|exam(?:ination)?)\s*(?:schedule|dates?)|skill\s+test\s*(?:schedule|dates?)|typing\s+test\s*(?:schedule|dates?)|(?:pst|pet|physical\s+(?:standard|efficiency)\s+test)\s*(?:schedule|dates?)|interview\s+schedule|viva[\s-]?voce\s+schedule|time\s*tables?|timetables?|exam(?:ination)?\s*calendar|tentative\s+(?:exam(?:ination)?\s*)?calendar|cbt\s*schedule|test\s+schedule|exam(?:ination)?\s+dates?|conduct\s+of\s+(?:main\s+|written\s+|cbt\s+|omr\s+|skill\s+|typing\s+|physical\s+|recruitment\s+)?(?:test|exam(?:ination)?)|centre\s*notice|center\s*notice|recruitment\s+exam(?:ination)?)\b/i.test(
       titleLower
     );
 
   if (isScheduleOrDateSheet) {
-    const recruitmentCategories: SarkariItem['category'][] = ['jkssb', 'ssc_jobs', 'rrb_jobs', 'army_jobs', 'banking_jobs', 'jobs'];
-    const isRecruitmentSchedule =
-      recruitmentCategories.includes(source.defaultCategory) ||
-      /\b(recruitment|post\s+of|advt\.?\s*no|cen\s*\d|jkssb|ssc|upsc|ibps|rrb|indian\s+army|constable|sub[\s-]?inspector|junior\s+assistant|cbt|written\s+test|skill\s+test|typing\s+test|pst|pet|interview\s+schedule)\b/i.test(
-        titleLower
-      );
     return {
       stage: 'date_sheet',
       noticeType: 'date_sheet',
-      // Approved Phase 2/3 rule: NEVER route Examination Schedules or Recruitment Examination Schedules to 'exam_forms'
       category: 'admit_cards',
-      noticeCategoryLabel: isExplicitCorrigendumTitle
-        ? 'Corrigendum'
-        : isRecruitmentSchedule
-        ? 'Recruitment Examination Schedule'
-        : 'Examination Schedule',
+      noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Examination Schedule',
       isAmendmentOrExtension,
     };
   }
 
-  // 7. Examination Forms -> Exam Forms tab (strictly form fill-up / registration / re-evaluation forms, NEVER schedules)
+  // 9. Date Extensions -> Existing Article Update (when extending closing/submission dates without launching a brand-new stage)
+  if (isDateExtensionTitle) {
+    return {
+      stage: 'correction',
+      noticeType: 'correction',
+      category: source.defaultCategory,
+      noticeCategoryLabel: 'Existing Article Update',
+      isAmendmentOrExtension: true,
+    };
+  }
+
+  // 10. Examination Forms -> Exam Forms tab (strictly form fill-up / registration / re-evaluation forms, NEVER schedules)
   if (
     !isScheduleOrDateSheet &&
     /\b(exam(?:ination)?\s*forms?|submission\s+of\s+(?:online\s+)?exam(?:ination)?\s*forms?|re-?evaluation\s*forms?|rechecking|backlog\s*forms?|supplementary\s*forms?|r\/r\s*portal|re-?registration)\b/i.test(
@@ -782,67 +1078,67 @@ export function classifyNoticeStageAndType(
       stage: 'exam_form',
       noticeType: 'exam_form',
       category: source.defaultCategory === 'cluster_univ' || source.defaultCategory === 'ignou' ? source.defaultCategory : 'exam_forms',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Examination Forms',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Existing Article Update' : 'Examination Forms',
       isAmendmentOrExtension,
     };
   }
 
-  // 8. Admissions -> Admissions
+  // 11. Admissions -> Admissions
   if (/\b(admissions?|entrance\s*tests?|counselling|seat\s*allotment|pg\s*admission|ug\s*admission|phd\s*admission|b\.?ed\s*admission|information\s*bulletin)\b/i.test(titleLower)) {
     return {
       stage: 'admission',
       noticeType: 'admission',
       category: 'admissions',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Admissions',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Existing Article Update' : 'Admissions',
       isAmendmentOrExtension,
     };
   }
 
-  // 9. Document Verification -> Admit Cards / Exam Schedule workflow (never Exam Forms)
-  if (/\b(document\s*verification|dv\s*schedule|dv\s*notice|scrutiny\s*of\s*documents)\b/i.test(titleLower)) {
+  // 12. Document Verification
+  if (/\b(document\s*verification|dv\s*schedule|dv\s*notice|scrutiny\s+of\s+documents|submission\s+of\s+documents)\b/i.test(titleLower)) {
     return {
       stage: 'document_verification',
       noticeType: 'document_verification',
       category: source.defaultCategory === 'exam_forms' ? 'admit_cards' : source.defaultCategory,
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Document Verification',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Existing Article Update' : 'Document Verification',
       isAmendmentOrExtension,
     };
   }
 
-  // 10. Syllabus -> Syllabus
+  // 13. Syllabus -> Syllabus
   if (/\b(syllabus|exam\s*pattern|scheme\s*of\s*examination|curriculum)\b/i.test(titleLower)) {
     return {
       stage: 'examination',
       noticeType: 'date_sheet',
       category: 'syllabus',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Syllabus',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Existing Article Update' : 'Syllabus',
       isAmendmentOrExtension,
     };
   }
 
-  // 11. Government Schemes (non-scholarship citizen schemes)
+  // 14. Government Schemes (non-scholarship citizen schemes)
   if (/\b(schemes?|ration\s*card|pension|yojana|cbdc)\b/i.test(titleLower)) {
     return {
       stage: 'scheme',
       noticeType: 'scheme',
       category: 'govt_schemes',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Corrigendum' : 'Government Scheme',
+      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Existing Article Update' : 'Government Scheme',
       isAmendmentOrExtension,
     };
   }
 
-  // 12. Standalone Corrigendum / Correction Window
-  if (isExplicitCorrigendumTitle || (isAmendmentOrExtension && /\b(correction\s*window|edit\s*window)\b/i.test(titleLower))) {
+  // 15. Standalone Corrigendum
+  if (isExplicitCorrigendumTitle) {
     return {
       stage: 'correction',
       noticeType: 'correction',
       category: source.defaultCategory,
-      noticeCategoryLabel: 'Corrigendum',
+      noticeCategoryLabel: 'Existing Article Update',
       isAmendmentOrExtension: true,
     };
   }
 
-  // 13. Preserve education/scholarship category when portal is an education/scholarship authority and notice is not recruitment
+  // 16. Preserve education/scholarship category when portal is an education/scholarship authority and notice is not recruitment
   const eduCategories: SarkariItem['category'][] = ['admissions', 'exam_forms', 'cluster_univ', 'ignou', 'nta', 'scholarships'];
   const explicitRecruitment = /\b(recruitment|vacanc(?:y|ies)|employment\s*notice|post\s+of|walk-?in\s*interview|advt\.?\s*no|hiring|apprentice|cen\s*\d)\b/i.test(titleLower);
   if (eduCategories.includes(source.defaultCategory) && !explicitRecruitment) {
@@ -861,7 +1157,7 @@ export function classifyNoticeStageAndType(
     };
   }
 
-  // 14. Recruitment -> Jobs (org-specific job category or general 'jobs')
+  // 17. Recruitment -> Jobs (Phase 3 exact mapping)
   const jobCategories: SarkariItem['category'][] = ['jkssb', 'ssc_jobs', 'rrb_jobs', 'army_jobs', 'banking_jobs', 'jobs'];
   const recruitmentCategory: SarkariItem['category'] = jobCategories.includes(source.defaultCategory)
     ? source.defaultCategory
@@ -871,7 +1167,7 @@ export function classifyNoticeStageAndType(
     stage: 'recruitment',
     noticeType: 'recruitment',
     category: recruitmentCategory,
-    noticeCategoryLabel: isAmendmentOrExtension ? 'Corrigendum' : 'Recruitment',
+    noticeCategoryLabel: isAmendmentOrExtension ? 'Existing Article Update' : 'Jobs',
     isAmendmentOrExtension,
   };
 }
@@ -987,16 +1283,30 @@ function extractStructuredFieldsFromText(
 
 /**
  * Builds a structured candidate from a discovered notice + fetched HTML/PDF text.
- * Strictly enforces publication date priority over exam/deadline/file dates and never fabricates data.
+ * Strictly enforces publication date priority over exam/deadline/file dates, preserves locked verified dates,
+ * detects scanned image-only PDFs, and never fabricates data.
  */
 export function buildExtractedNoticeCandidate(params: {
   raw: RawDiscoveredNotice;
   fetchedText: string;
   pdfSha256?: string;
+  pdfCreationDate?: string;
+  isImageOnlyPdf?: boolean;
+  ocrUsed?: boolean;
+  lockedVerifiedDate?: VerifiedPreservedDate;
   httpLastModified?: string;
   now?: Date;
 }): ExtractedNoticeCandidate {
-  const { raw, fetchedText, pdfSha256, httpLastModified } = params;
+  const {
+    raw,
+    fetchedText,
+    pdfSha256,
+    pdfCreationDate,
+    isImageOnlyPdf,
+    ocrUsed,
+    lockedVerifiedDate,
+    httpLastModified,
+  } = params;
   const cleanTitle = sanitizeExtractedNoticeTitle(raw.title) || decodeHtmlEntities(raw.title).replace(/\s+/g, ' ').trim();
   const cleanBody = decodeHtmlEntities(fetchedText).replace(/\s+/g, ' ').trim();
   const combinedForMeta = `${cleanTitle} ${raw.snippet || ''} ${cleanBody.slice(0, 2500)}`;
@@ -1008,7 +1318,7 @@ export function buildExtractedNoticeCandidate(params: {
 
   const advertisementNo = extractAdvertisementNumber(combinedForMeta);
 
-  // Strict publication date extraction (never confuses exam date / deadline / Last-Modified with Dated: 10-12-2026)
+  // Strict publication date extraction (NEVER uses HTTP Last-Modified, crawl date, or website header clock!)
   const pubDateInfo = extractStrictPublicationDate({
     title: cleanTitle,
     bodyText: cleanBody,
@@ -1016,12 +1326,17 @@ export function buildExtractedNoticeCandidate(params: {
     publishedDateHint: raw.publishedDateHint,
     publishedDateHintSource: raw.publishedDateHintSource,
     httpLastModified,
+    pdfCreationDate,
+    ocrUsed,
+    lockedVerifiedDate,
+    pdfSha256,
     now: params.now,
   });
 
   const postDate = pubDateInfo.postDate;
   const publishedDateMs = ddMmYyyyToIstMidnightMs(postDate);
   const examYear = extractExamYear(cleanTitle, cleanBody, postDate);
+  const examSession = extractExamSession(cleanTitle, cleanBody);
   const fields = extractStructuredFieldsFromText(cleanTitle, cleanBody);
 
   const uncertainReasons: string[] = [];
@@ -1031,12 +1346,26 @@ export function buildExtractedNoticeCandidate(params: {
   else uncertainReasons.push('Notice title is very short or generic');
 
   if (postDate) {
-    confidence += pubDateInfo.source === 'http_last_modified' ? 6 : 12;
-    if (pubDateInfo.source === 'http_last_modified') {
-      uncertainReasons.push('Publication date inferred only from HTTP Last-Modified header (verify printed notice date)');
+    if (
+      pubDateInfo.source === 'explicit_label' ||
+      pubDateInfo.source === 'ocr_printed_date' ||
+      pubDateInfo.source === 'api_or_feed' ||
+      pubDateInfo.source === 'verified_preserved'
+    ) {
+      confidence += 14;
+    } else if (pubDateInfo.source === 'table_column' || pubDateInfo.source === 'url_date' || pubDateInfo.source === 'title_date') {
+      confidence += 11;
+    } else if (pubDateInfo.source === 'pdf_metadata') {
+      confidence += 5;
+      uncertainReasons.push('Publication date inferred from PDF creation metadata (verify printed notice date manually)');
     }
   } else {
-    uncertainReasons.push('No verified publication date found in official notice or headers');
+    uncertainReasons.push('No verified official publication date found in notice text, feed, or URL');
+  }
+
+  if (isImageOnlyPdf && !ocrUsed) {
+    confidence -= 10;
+    uncertainReasons.push('Scanned/image-only PDF detected without OCR text layer — verify printed details manually');
   }
 
   if (raw.isPdfUrl && pdfSha256) confidence += 10;
@@ -1050,7 +1379,9 @@ export function buildExtractedNoticeCandidate(params: {
     classification.stage === 'result' ||
     classification.stage === 'answer_key' ||
     classification.stage === 'admit_card' ||
-    classification.stage === 'date_sheet'
+    classification.stage === 'date_sheet' ||
+    classification.stage === 'examination' ||
+    classification.stage === 'correction'
   ) {
     confidence += 6;
   } else if (classification.stage === 'recruitment' || classification.stage === 'admission' || classification.stage === 'exam_form') {
@@ -1065,13 +1396,13 @@ export function buildExtractedNoticeCandidate(params: {
   confidence = Math.max(15, Math.min(98, confidence));
 
   const factParts: string[] = [];
-  factParts.push(`${raw.org} has released an official ${classification.noticeCategoryLabel.toLowerCase()} notice: "${cleanTitle}".`);
+  factParts.push(`${raw.org} has issued an official ${classification.noticeCategoryLabel.toLowerCase()} notice: "${cleanTitle}".`);
   if (advertisementNo) factParts.push(`Reference / Advt. No.: ${advertisementNo}.`);
   if (fields.totalPosts) factParts.push(`Vacancies mentioned: ${fields.totalPosts}.`);
-  if (fields.lastDate) factParts.push(`Closing / Important Date: ${fields.lastDate}.`);
+  if (fields.lastDate) factParts.push(`Important / Closing Date: ${fields.lastDate}.`);
   else if (fields.eventDate) factParts.push(`Scheduled Date: ${fields.eventDate}.`);
-  if (fields.eligibility) factParts.push(`Qualification noted: ${fields.eligibility.slice(0, 140)}.`);
-  factParts.push('Verify complete official terms and instructions directly from the linked official notification.');
+  if (fields.eligibility) factParts.push(`Eligibility noted: ${fields.eligibility.slice(0, 140)}.`);
+  factParts.push('Verify complete official terms, eligibility, and updates directly from the linked official notification.');
 
   const shortInfo = factParts.slice(0, 3).join(' ').slice(0, 340);
   const summary = factParts.join(' ');
@@ -1089,11 +1420,16 @@ export function buildExtractedNoticeCandidate(params: {
     isAmendmentOrExtension: classification.isAmendmentOrExtension,
     advertisementNo,
     examYear,
+    examSession,
     postDate,
     documentDate: pubDateInfo.documentDate,
     officialPublicationDate: pubDateInfo.officialPublicationDate,
+    pdfCreationDate: pubDateInfo.pdfCreationDate,
+    httpLastModifiedDate: pubDateInfo.httpLastModifiedDate,
     publishedDateSource: pubDateInfo.source,
     publishedDateMs,
+    isImageOnlyPdf,
+    ocrUsed,
     startDate: fields.startDate,
     lastDate: fields.lastDate,
     eventDate: fields.eventDate,

@@ -216,6 +216,9 @@ interface DatabaseSchema {
   autoSyncJobs?: AutoSyncJobRecord[];
   autoSyncSourceHealth?: Record<string, AutoSyncSourceHealth>;
   autoSyncNotifications?: AutoSyncNotificationRecord[];
+  autoSyncVerifiedDates?: Record<string, AutoSyncVerifiedDateRecord>;
+  autoSyncHttpCache?: Record<string, AutoSyncHttpCacheEntry>;
+  autoSyncDeferredRetries?: AutoSyncDeferredRetryRecord[];
 }
 
 export interface FormArticleOverrideRecord {
@@ -302,11 +305,12 @@ const DEFAULT_DB: DatabaseSchema = {
   formDownloadStats: {},
   autoSyncSettings: {
     autoPublishEnabled: false,
+    publishMode: 'draft_only',
     initialCutoffDateIst: '2026-12-11',
     overlapHours: 48,
     scheduleHoursIst: [8, 14, 20],
     maxPostsPerRun: 40,
-    minAutoPublishConfidence: 78,
+    minAutoPublishConfidence: 95,
   },
   autoSyncState: {
     totalAutoPublished: 0,
@@ -325,6 +329,9 @@ const DEFAULT_DB: DatabaseSchema = {
   autoSyncJobs: [],
   autoSyncSourceHealth: {},
   autoSyncNotifications: [],
+  autoSyncVerifiedDates: {},
+  autoSyncHttpCache: {},
+  autoSyncDeferredRetries: [],
 };
 
 let memoryDb: DatabaseSchema | null = null;
@@ -401,6 +408,9 @@ function normalizeLoadedDb(parsed: any): DatabaseSchema {
   if (!Array.isArray(parsed.autoSyncJobs)) parsed.autoSyncJobs = [];
   if (!parsed.autoSyncSourceHealth || typeof parsed.autoSyncSourceHealth !== 'object') parsed.autoSyncSourceHealth = {};
   if (!Array.isArray(parsed.autoSyncNotifications)) parsed.autoSyncNotifications = [];
+  if (!parsed.autoSyncVerifiedDates || typeof parsed.autoSyncVerifiedDates !== 'object') parsed.autoSyncVerifiedDates = {};
+  if (!parsed.autoSyncHttpCache || typeof parsed.autoSyncHttpCache !== 'object') parsed.autoSyncHttpCache = {};
+  if (!Array.isArray(parsed.autoSyncDeferredRetries)) parsed.autoSyncDeferredRetries = [];
 
   // Normalize legacy placeholder settings email on disk to urnxtfd@gmail.com
   const curEmail = String(parsed.settings?.email || '').trim().toLowerCase();
@@ -2790,13 +2800,52 @@ export function incrementFormDownloadClick(slug: string): FormDownloadStatsRecor
 // AUTOMATED DAILY CONTENT UPDATE SYSTEM — PERSISTENCE & UNIQUENESS
 // ============================================================
 
+export type AutoSyncPublishMode = 'draft_only' | 'smart_auto_publish' | 'paused';
+
 export interface AutoSyncSettings {
+  /** Legacy boolean synced with publishMode === 'smart_auto_publish' for backwards compatibility */
   autoPublishEnabled: boolean;
+  /** Safe 3-state publishing control: Draft Only (default), Smart Auto-Publish (strict 9-point gate), or Paused */
+  publishMode?: AutoSyncPublishMode;
   initialCutoffDateIst: string;
   overlapHours: number;
   scheduleHoursIst: number[];
   maxPostsPerRun: number;
   minAutoPublishConfidence: number;
+}
+
+export interface AutoSyncVerifiedDateRecord {
+  postDate: string;
+  documentDate?: string;
+  officialPublicationDate?: string;
+  source: string;
+  pdfSha256?: string;
+  verifiedAt: string;
+}
+
+export interface AutoSyncHttpCacheEntry {
+  url: string;
+  etag?: string;
+  lastModified?: string;
+  pdfSha256?: string;
+  pdfCreationDate?: string;
+  isImageOnlyPdf?: boolean;
+  ocrUsed?: boolean;
+  extractedTextSnippet?: string;
+  checkedAt: string;
+}
+
+export interface AutoSyncDeferredRetryRecord {
+  url: string;
+  sourceId: string;
+  sourceName: string;
+  title: string;
+  error: string;
+  errorCategory?: string;
+  attempts: number;
+  firstFailedAt: string;
+  lastTriedAt: string;
+  nextRetryAfter: string;
 }
 
 export type AutoSyncTriggerType =
@@ -2891,6 +2940,7 @@ export type AutoSyncErrorCategory =
 export type AutoSyncSourceStatus =
   | 'extracted'
   | 'central_fallback'
+  | 'login_only'
   | 'reachable_no_notices'
   | 'restricted'
   | 'failing'
@@ -2913,6 +2963,9 @@ export interface AutoSyncFailedSourceLog {
   usedCentralFallback?: boolean;
   robotsBlocked?: boolean;
   restricted?: boolean;
+  fallbackUrl?: string;
+  rawLinksDiscovered?: number;
+  directError?: string;
 }
 
 export interface AutoSyncSourceHealth {
@@ -2921,8 +2974,12 @@ export interface AutoSyncSourceHealth {
   url: string;
   group: 'core' | 'rrb_regional' | 'existing_portal';
   category: string;
+  /** Distinguishes genuine public notice feeds from verified candidate-login-only portals */
+  portalRole?: 'notice_feed' | 'login_only';
   lastRunId?: string;
   lastCheckedAt?: string;
+  /** Actual measured execution time for THIS single portal in milliseconds */
+  lastDurationMs?: number;
   /** Timestamp of the last scan where HTTP responded 200 OK directly (even if 0 notices extracted) */
   lastReachableAt?: string;
   /** Timestamp of the last REAL scan where this portal's OWN direct official URL extracted >= 1 notice (NEVER advanced by central fallback!) */
@@ -2965,6 +3022,7 @@ export interface AutoSyncBrokenLinkLog {
   statusCode?: number;
   error: string;
   errorCategory?: AutoSyncErrorCategory;
+  deferredRetryQueued?: boolean;
 }
 
 export interface AutoSyncNotificationRecord {
@@ -2989,7 +3047,10 @@ export interface AutoSyncRunRecord {
   isPartialRetry?: boolean;
   slotKey?: string;
   dryRun: boolean;
+  publishMode?: AutoSyncPublishMode;
   status: 'ok' | 'partial' | 'failed';
+  /** Plain-English explanation of WHY a run received 'partial' or 'failed' status */
+  partialReason?: string;
   windowStartIso: string;
   windowEndIso: string;
   sourcesChecked: number;
@@ -3001,6 +3062,8 @@ export interface AutoSyncRunRecord {
   sourcesTotalExtracting?: number;
   /** Strictly equals sourcesDirectExtracted (never inflates direct portal success with central fallbacks) */
   sourcesExtracted?: number;
+  /** Verified candidate login-only portals (e.g. cnr.nic.in, onlinerr.ignou.ac.in) — NEVER misreported as broken or empty feeds */
+  sourcesLoginOnly?: number;
   /** Sources that returned HTTP 200 OK directly but yielded 0 valid notices (e.g. JS SPA shell or empty page) */
   sourcesReachableNoNotices?: number;
   /** Sources returning HTTP 401/403/451 or disallowed by robots.txt */
@@ -3015,6 +3078,12 @@ export interface AutoSyncRunRecord {
   rawLinksBeforeFallbackDedup?: number;
   /** Count of unique verified notice URLs / canonical notices within the active window */
   uniqueVerifiedNoticesCount?: number;
+  /** Unique verified notices newly discovered (published + updated + saved/simulated drafts) */
+  newlyDiscoveredCount?: number;
+  /** Unique verified notices already present in DB (duplicates skipped) */
+  previouslyProcessedCount?: number;
+  /** Temporary link/PDF errors queued for deferred automatic recheck */
+  deferredRetriesQueuedCount?: number;
   candidatesExtracted: number;
   publishedCount: number;
   updatedCount: number;
@@ -3031,6 +3100,7 @@ export interface AutoSyncRunRecord {
   restrictedSources?: AutoSyncFailedSourceLog[];
   reachableEmptySources?: AutoSyncFailedSourceLog[];
   centralFallbackSources?: AutoSyncFailedSourceLog[];
+  loginOnlySources?: AutoSyncFailedSourceLog[];
   brokenLinks?: AutoSyncBrokenLinkLog[];
   backupPath?: string;
   storageMode?: 'db.json';
@@ -3039,11 +3109,12 @@ export interface AutoSyncRunRecord {
 
 export const DEFAULT_AUTO_SYNC_SETTINGS: AutoSyncSettings = {
   autoPublishEnabled: false,
+  publishMode: 'draft_only',
   initialCutoffDateIst: '2026-12-11',
   overlapHours: 48,
   scheduleHoursIst: [8, 14, 20],
   maxPostsPerRun: 40,
-  minAutoPublishConfidence: 78,
+  minAutoPublishConfidence: 95,
 };
 
 export const DEFAULT_AUTO_SYNC_STATE: AutoSyncState = {
@@ -3127,12 +3198,22 @@ export async function withAutoSyncDbLock<T>(
 
 export function getAutoSyncSettings(): AutoSyncSettings {
   const db = getDb();
+  const raw = (db.autoSyncSettings || {}) as Partial<AutoSyncSettings>;
+  const resolvedMode: AutoSyncPublishMode =
+    raw.publishMode === 'smart_auto_publish' || raw.publishMode === 'draft_only' || raw.publishMode === 'paused'
+      ? raw.publishMode
+      : raw.autoPublishEnabled
+      ? 'smart_auto_publish'
+      : 'draft_only';
   return {
     ...DEFAULT_AUTO_SYNC_SETTINGS,
-    ...(db.autoSyncSettings || {}),
+    ...raw,
+    publishMode: resolvedMode,
+    autoPublishEnabled: resolvedMode === 'smart_auto_publish',
+    minAutoPublishConfidence: Math.max(95, Number(raw.minAutoPublishConfidence ?? 95) || 95),
     scheduleHoursIst:
-      Array.isArray(db.autoSyncSettings?.scheduleHoursIst) && db.autoSyncSettings.scheduleHoursIst.length > 0
-        ? db.autoSyncSettings.scheduleHoursIst
+      Array.isArray(raw.scheduleHoursIst) && raw.scheduleHoursIst.length > 0
+        ? raw.scheduleHoursIst
         : [8, 14, 20],
   };
 }
@@ -3140,19 +3221,96 @@ export function getAutoSyncSettings(): AutoSyncSettings {
 export function updateAutoSyncSettings(partial: Partial<AutoSyncSettings>): AutoSyncSettings {
   const db = getDb();
   const current = getAutoSyncSettings();
+  let nextMode: AutoSyncPublishMode = current.publishMode || 'draft_only';
+  if (partial.publishMode === 'draft_only' || partial.publishMode === 'smart_auto_publish' || partial.publishMode === 'paused') {
+    nextMode = partial.publishMode;
+  } else if (typeof partial.autoPublishEnabled === 'boolean') {
+    nextMode = partial.autoPublishEnabled ? 'smart_auto_publish' : 'draft_only';
+  }
   const next: AutoSyncSettings = {
     ...current,
     ...partial,
+    publishMode: nextMode,
+    autoPublishEnabled: nextMode === 'smart_auto_publish',
     overlapHours: Math.max(1, Math.min(168, Number(partial.overlapHours ?? current.overlapHours) || 48)),
     maxPostsPerRun: Math.max(1, Math.min(100, Number(partial.maxPostsPerRun ?? current.maxPostsPerRun) || 40)),
+    // Smart Auto-Publish strictly enforces >= 95% confidence floor
     minAutoPublishConfidence: Math.max(
-      50,
-      Math.min(99, Number(partial.minAutoPublishConfidence ?? current.minAutoPublishConfidence) || 78)
+      95,
+      Math.min(99, Number(partial.minAutoPublishConfidence ?? current.minAutoPublishConfidence) || 95)
     ),
   };
   db.autoSyncSettings = next;
   saveDb(db);
   return next;
+}
+
+export function getAutoSyncVerifiedDates(): Record<string, AutoSyncVerifiedDateRecord> {
+  const db = getDb();
+  return db.autoSyncVerifiedDates && typeof db.autoSyncVerifiedDates === 'object'
+    ? db.autoSyncVerifiedDates
+    : {};
+}
+
+export function upsertAutoSyncVerifiedDates(entries: Record<string, AutoSyncVerifiedDateRecord>): void {
+  const keys = Object.keys(entries);
+  if (keys.length === 0) return;
+  const db = getDb();
+  if (!db.autoSyncVerifiedDates || typeof db.autoSyncVerifiedDates !== 'object') {
+    db.autoSyncVerifiedDates = {};
+  }
+  for (const k of keys) {
+    db.autoSyncVerifiedDates[k] = entries[k];
+  }
+  // Keep bounded to latest 1500 entries so db.json stays compact
+  const allKeys = Object.keys(db.autoSyncVerifiedDates);
+  if (allKeys.length > 1500) {
+    const sorted = allKeys.sort((a, b) =>
+      (db.autoSyncVerifiedDates![a]?.verifiedAt || '').localeCompare(db.autoSyncVerifiedDates![b]?.verifiedAt || '')
+    );
+    for (const oldKey of sorted.slice(0, allKeys.length - 1500)) {
+      delete db.autoSyncVerifiedDates[oldKey];
+    }
+  }
+  saveDb(db);
+}
+
+export function getAutoSyncHttpCache(): Record<string, AutoSyncHttpCacheEntry> {
+  const db = getDb();
+  return db.autoSyncHttpCache && typeof db.autoSyncHttpCache === 'object' ? db.autoSyncHttpCache : {};
+}
+
+export function upsertAutoSyncHttpCache(entries: Record<string, AutoSyncHttpCacheEntry>): void {
+  const keys = Object.keys(entries);
+  if (keys.length === 0) return;
+  const db = getDb();
+  if (!db.autoSyncHttpCache || typeof db.autoSyncHttpCache !== 'object') {
+    db.autoSyncHttpCache = {};
+  }
+  for (const k of keys) {
+    db.autoSyncHttpCache[k] = entries[k];
+  }
+  const allKeys = Object.keys(db.autoSyncHttpCache);
+  if (allKeys.length > 800) {
+    const sorted = allKeys.sort((a, b) =>
+      (db.autoSyncHttpCache![a]?.checkedAt || '').localeCompare(db.autoSyncHttpCache![b]?.checkedAt || '')
+    );
+    for (const oldKey of sorted.slice(0, allKeys.length - 800)) {
+      delete db.autoSyncHttpCache[oldKey];
+    }
+  }
+  saveDb(db);
+}
+
+export function getAutoSyncDeferredRetries(): AutoSyncDeferredRetryRecord[] {
+  const db = getDb();
+  return Array.isArray(db.autoSyncDeferredRetries) ? db.autoSyncDeferredRetries : [];
+}
+
+export function saveAutoSyncDeferredRetries(records: AutoSyncDeferredRetryRecord[]): void {
+  const db = getDb();
+  db.autoSyncDeferredRetries = records.slice(0, 60);
+  saveDb(db);
 }
 
 export function getAutoSyncState(): AutoSyncState {

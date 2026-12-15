@@ -26,6 +26,9 @@ import {
   StopCircle,
   Layers,
   CalendarClock,
+  Lock,
+  PauseCircle,
+  ClipboardCheck,
 } from 'lucide-react';
 
 function getStaffAuthHeaders(includeJson = false): Record<string, string> {
@@ -244,8 +247,29 @@ function formatSkippedSlotReason(reason?: string): string {
       return 'Recovered missed automatic slot';
     case 'active_scan_in_progress':
       return 'Skipped while active scan running';
+    case 'paused_by_admin':
+      return 'Paused by Admin (Pause Automation mode)';
     default:
       return reason || 'Scheduled slot event';
+  }
+}
+
+type PublishMode = 'draft_only' | 'smart_auto_publish' | 'paused';
+
+function formatDraftRecommendation(rec: string): { label: string; cls: string } {
+  switch (rec) {
+    case 'ready_to_publish':
+      return { label: 'Ready to Publish', cls: 'bg-emerald-50 text-emerald-800 border-emerald-200' };
+    case 'fix_metadata_then_publish':
+      return { label: 'Fix Metadata First', cls: 'bg-amber-50 text-amber-900 border-amber-200' };
+    case 'merge_into_existing':
+      return { label: 'Merge Into Existing', cls: 'bg-blue-50 text-blue-800 border-blue-200' };
+    case 'discard_false_positive':
+      return { label: 'Discard False Positive', cls: 'bg-rose-50 text-rose-800 border-rose-200' };
+    case 'discard_outdated_or_duplicate':
+      return { label: 'Discard Outdated / Duplicate', cls: 'bg-slate-100 text-slate-700 border-slate-300' };
+    default:
+      return { label: rec, cls: 'bg-slate-100 text-slate-700 border-slate-200' };
   }
 }
 
@@ -253,6 +277,7 @@ type DetailTab =
   | 'published'
   | 'updated'
   | 'drafts'
+  | 'draft_audit'
   | 'duplicates'
   | 'central_fallback'
   | 'failed'
@@ -265,6 +290,7 @@ type SourceFilter =
   | 'all'
   | 'extracted'
   | 'central_fallback'
+  | 'login_only'
   | 'reachable_no_notices'
   | 'restricted'
   | 'failing'
@@ -285,6 +311,9 @@ export default function AdminAutoSyncPanel() {
   const [activeTab, setActiveTab] = useState<DetailTab>('sources');
   const [sourceGroupFilter, setSourceGroupFilter] = useState<SourceFilter>('all');
   const [historyFilter, setHistoryFilter] = useState<'all' | 'auto'>('all');
+  const [draftAuditReport, setDraftAuditReport] = useState<any>(null);
+  const [runningDraftAudit, setRunningDraftAudit] = useState(false);
+  const [draftAuditLiveCheck, setDraftAuditLiveCheck] = useState(false);
   const [banner, setBanner] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
   const pollTickRef = useRef(0);
 
@@ -493,28 +522,51 @@ export default function AdminAutoSyncPanel() {
     }
   };
 
-  const toggleAutoPublish = async () => {
+  const updatePublishMode = async (nextMode: PublishMode) => {
     if (!statusData?.settings) return;
     setSavingToggle(true);
     setBanner(null);
-    const nextVal = !statusData.settings.autoPublishEnabled;
     const result = await safeFetchApiJson('/api/staff/auto-sync/settings', {
       method: 'POST',
       headers: getStaffAuthHeaders(true),
-      body: JSON.stringify({ autoPublishEnabled: nextVal }),
+      body: JSON.stringify({ publishMode: nextMode }),
     });
     if (result.ok && result.data?.success) {
       setStatusData((prev: any) => (prev ? { ...prev, settings: result.data.settings } : prev));
       setBanner({
-        type: 'success',
-        text: nextVal
-          ? 'Automatic publishing ENABLED for verified high-confidence official notices (uncertain notices still save as Drafts).'
-          : 'Automatic publishing PAUSED — all newly detected notices will save strictly as Drafts for manual review.',
+        type: nextMode === 'paused' ? 'warning' : 'success',
+        text:
+          nextMode === 'smart_auto_publish'
+            ? 'Smart Auto-Publish ENABLED — only verified notices passing all 9 strict quality, date, PDF/URL, category, and confidence (>=95%) checks publish automatically; all others save safely as Drafts.'
+            : nextMode === 'paused'
+            ? 'Automation PAUSED — scheduled 8 AM / 2 PM / 8 PM IST and Hostinger cron runs will skip until you switch back to Draft Only or Smart Auto-Publish.'
+            : 'Draft-Only Mode ACTIVE (Default) — all newly detected notices save strictly as Drafts for manual review.',
       });
     } else {
-      setBanner({ type: 'error', text: result.error || 'Could not update setting.' });
+      setBanner({ type: 'error', text: result.error || 'Could not update publishing mode.' });
     }
     setSavingToggle(false);
+  };
+
+  const runDraftReAudit = async (liveCheck = draftAuditLiveCheck) => {
+    setRunningDraftAudit(true);
+    setBanner(null);
+    const qs = liveCheck ? '?live=1' : '';
+    const result = await safeFetchApiJson(`/api/staff/auto-sync/draft-audit${qs}`, {
+      headers: getStaffAuthHeaders(),
+    });
+    if (result.ok && result.data?.success && result.data?.report) {
+      setDraftAuditReport(result.data.report);
+      setActiveTab('draft_audit');
+      const s = result.data.report.summary;
+      setBanner({
+        type: 'success',
+        text: `Non-destructive Draft Re-Audit completed for ${result.data.report.totalDraftsAudited} draft(s): ${s.readyToPublish} ready to publish, ${s.fixMetadataThenPublish} need metadata fix, ${s.mergeIntoExisting} merge candidates, ${s.discardFalsePositive + s.discardOutdatedOrDuplicate} recommended discards. Zero drafts were modified or deleted.`,
+      });
+    } else {
+      setBanner({ type: 'error', text: result.error || 'Failed to run existing draft re-audit.' });
+    }
+    setRunningDraftAudit(false);
   };
 
   const publishDraft = async (postId: string) => {
@@ -593,6 +645,7 @@ export default function AdminAutoSyncPanel() {
     workingIncludingFallbacks: 0,
     workingExtracted: 0,
     reachableNoNotices: 0,
+    loginOnly: 0,
     restricted: 0,
     failing: 0,
     pending: 0,
@@ -601,6 +654,13 @@ export default function AdminAutoSyncPanel() {
   };
   const directExtractedCount = summary.directExtracted ?? summary.workingExtracted ?? 0;
   const centralFallbackCount = summary.centralFallback ?? 0;
+  const loginOnlyCount = summary.loginOnly ?? 0;
+  const currentPublishMode: PublishMode =
+    settings?.publishMode === 'smart_auto_publish' || settings?.publishMode === 'paused'
+      ? settings.publishMode
+      : settings?.autoPublishEnabled
+      ? 'smart_auto_publish'
+      : 'draft_only';
 
   const failedSourceIds = sources
     .filter((s) => s.lastStatus === 'failing')
@@ -610,6 +670,7 @@ export default function AdminAutoSyncPanel() {
     if (sourceGroupFilter === 'all') return true;
     if (sourceGroupFilter === 'extracted') return s.lastStatus === 'extracted';
     if (sourceGroupFilter === 'central_fallback') return s.lastStatus === 'central_fallback';
+    if (sourceGroupFilter === 'login_only') return s.lastStatus === 'login_only';
     if (sourceGroupFilter === 'reachable_no_notices') return s.lastStatus === 'reachable_no_notices';
     if (sourceGroupFilter === 'restricted') return s.lastStatus === 'restricted';
     if (sourceGroupFilter === 'failing') return s.lastStatus === 'failing';
@@ -857,12 +918,18 @@ export default function AdminAutoSyncPanel() {
                 </h2>
                 <span
                   className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                    settings?.autoPublishEnabled
+                    currentPublishMode === 'smart_auto_publish'
                       ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : currentPublishMode === 'paused'
+                      ? 'bg-rose-50 text-rose-700 border border-rose-200'
                       : 'bg-amber-50 text-amber-800 border border-amber-200'
                   }`}
                 >
-                  {settings?.autoPublishEnabled ? 'Auto-Publish Active' : 'Draft-Only Mode'}
+                  {currentPublishMode === 'smart_auto_publish'
+                    ? 'Smart Auto-Publish (>=95%)'
+                    : currentPublishMode === 'paused'
+                    ? 'Automation Paused'
+                    : 'Draft-Only Mode (Default)'}
                 </span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-700">
                   {summary.total} Verified Portals
@@ -872,7 +939,11 @@ export default function AdminAutoSyncPanel() {
                 Scheduled daily at <strong>8:00 AM, 2:00 PM &amp; 8:00 PM IST</strong> &bull; Cutoff:{' '}
                 <strong>{settings?.initialCutoffDateIst || '2026-12-11'}</strong> onwards with{' '}
                 <strong>{settings?.overlapHours || 48}h overlap</strong> &bull; Next slot:{' '}
-                <strong>{statusData?.schedule?.nextSlotIstLabel || 'Loading…'}</strong>
+                <strong>
+                  {currentPublishMode === 'paused'
+                    ? 'Paused by Admin'
+                    : statusData?.schedule?.nextSlotIstLabel || 'Loading…'}
+                </strong>
               </p>
             </div>
           </div>
@@ -910,16 +981,12 @@ export default function AdminAutoSyncPanel() {
 
             <button
               type="button"
-              onClick={toggleAutoPublish}
-              disabled={savingToggle || !settings}
-              className={`px-3 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer disabled:opacity-50 ${
-                settings?.autoPublishEnabled
-                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-300'
-                  : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300'
-              }`}
+              onClick={() => runDraftReAudit(draftAuditLiveCheck)}
+              disabled={runningDraftAudit}
+              className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-900 text-xs font-bold border border-indigo-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span>{settings?.autoPublishEnabled ? 'Pause Auto-Publish' : 'Enable Auto-Publish'}</span>
+              {runningDraftAudit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ClipboardCheck className="w-3.5 h-3.5" />}
+              <span>Re-Audit Drafts</span>
             </button>
 
             <button
@@ -949,6 +1016,46 @@ export default function AdminAutoSyncPanel() {
               )}
               <span>Scan Now</span>
             </button>
+          </div>
+        </div>
+
+        {/* 3-State Publishing & Automation Safety Control */}
+        <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs">
+          <div className="flex items-center gap-2 text-slate-700">
+            <SlidersHorizontal className="w-4 h-4 text-[#102A43] shrink-0" />
+            <span>
+              <strong className="text-[#102A43]">Publishing Mode:</strong>{' '}
+              {currentPublishMode === 'draft_only'
+                ? 'All verified notices save safely as Drafts for manual Admin approval.'
+                : currentPublishMode === 'smart_auto_publish'
+                ? 'High-confidence notices (>=95%) passing all 9 verification gates publish live; all uncertain notices save as Drafts.'
+                : 'Automatic scheduled scans and Hostinger cron runs are paused until resumed.'}
+            </span>
+          </div>
+          <div className="inline-flex rounded-xl bg-white border border-slate-200 p-0.5 shrink-0">
+            {(
+              [
+                { id: 'draft_only', label: 'Draft Only', activeCls: 'bg-amber-100 text-amber-950 border-amber-300' },
+                { id: 'smart_auto_publish', label: 'Smart Auto-Publish', activeCls: 'bg-emerald-600 text-white border-emerald-600' },
+                { id: 'paused', label: 'Pause Automation', activeCls: 'bg-rose-600 text-white border-rose-600' },
+              ] as const
+            ).map((opt) => {
+              const active = currentPublishMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  disabled={savingToggle || !settings || active}
+                  onClick={() => updatePublishMode(opt.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer disabled:cursor-default flex items-center gap-1 ${
+                    active ? opt.activeCls : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {opt.id === 'paused' && <PauseCircle className="w-3 h-3" />}
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -1038,6 +1145,11 @@ export default function AdminAutoSyncPanel() {
                     <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
                       Central Fallback: {latestRunSummary.centralFallback}
                     </span>
+                    {(latestRunSummary.loginOnly ?? 0) > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300 font-semibold">
+                        Login-Only: {latestRunSummary.loginOnly}
+                      </span>
+                    )}
                     <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold">
                       Empty: {latestRunSummary.reachableNoNotices}
                     </span>
@@ -1054,7 +1166,10 @@ export default function AdminAutoSyncPanel() {
                   <div className="text-[10.5px] text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-0.5">
                     <span>
                       Unique Verified Notices (in window):{' '}
-                      <strong className="text-[#102A43]">{latestRunSummary.uniqueVerifiedNoticesCount ?? 0}</strong>
+                      <strong className="text-[#102A43]">{latestRunSummary.uniqueVerifiedNoticesCount ?? 0}</strong>{' '}
+                      <span className="text-slate-500">
+                        ({latestRunSummary.newlyDiscoveredCount ?? 0} new / {latestRunSummary.previouslyProcessedCount ?? 0} previously processed)
+                      </span>
                     </span>
                     <span>
                       Deduplicated Raw Links:{' '}
@@ -1068,6 +1183,11 @@ export default function AdminAutoSyncPanel() {
                         )}
                     </span>
                   </div>
+                  {latestRunSummary.partialReason && (
+                    <div className="text-[10.5px] bg-amber-50 border border-amber-200 text-amber-950 rounded-lg px-2 py-1">
+                      <strong>Status ({latestRunSummary.status}):</strong> {latestRunSummary.partialReason}
+                    </div>
+                  )}
                   <div className="text-[10px] text-slate-500">
                     Completed: <strong className="font-mono text-slate-700">{formatIst(latestRunSummary.completedAt)}</strong>
                   </div>
@@ -1096,6 +1216,11 @@ export default function AdminAutoSyncPanel() {
                 <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold">
                   Central Fallback: {centralFallbackCount}
                 </span>
+                {loginOnlyCount > 0 && (
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300 font-semibold">
+                    Login-Only: {loginOnlyCount}
+                  </span>
+                )}
                 <span className="px-2 py-0.5 rounded bg-sky-50 text-sky-800 border border-sky-200 font-semibold">
                   Empty: {summary.reachableNoNotices}
                 </span>
@@ -1269,6 +1394,10 @@ export default function AdminAutoSyncPanel() {
                 ? `Simulated Drafts (${latestRun?.simulatedDraftCandidatesCount ?? latestRun?.draftsCount ?? 0})`
                 : `Saved Drafts (${latestRun?.actualDraftsSavedCount ?? latestRun?.draftsCount ?? 0})`,
             },
+            {
+              id: 'draft_audit',
+              label: `Draft Re-Audit (${draftAuditReport?.totalDraftsAudited ?? dbInfo?.draftPostsCount ?? 0})`,
+            },
             { id: 'duplicates', label: `Duplicates (${latestRun?.duplicatesSkippedCount ?? 0})` },
             { id: 'broken', label: `Broken Links (${brokenLinks.length})` },
             { id: 'history', label: `Run History (${statusData?.runs?.length ?? 0})` },
@@ -1314,6 +1443,150 @@ export default function AdminAutoSyncPanel() {
               onPublishDraft={!latestRun?.dryRun ? publishDraft : undefined}
               publishingDraftId={publishingDraftId}
             />
+          )}
+
+          {activeTab === 'draft_audit' && (
+            <div className="space-y-3">
+              <div className="p-3 rounded-xl border border-indigo-200 bg-indigo-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                <div className="space-y-0.5">
+                  <div className="font-bold text-[#102A43] flex items-center gap-1.5">
+                    <ClipboardCheck className="w-4 h-4 text-indigo-700" />
+                    Non-Destructive Existing Draft Re-Audit Engine
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    Checks every saved draft against publication date accuracy, 11 Dec 2026 cutoff, false-positive filters, exact category mapping, and duplicate detection. Never auto-deletes or auto-publishes.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                  <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draftAuditLiveCheck}
+                      onChange={(e) => setDraftAuditLiveCheck(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    Verify Live Official URLs
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => runDraftReAudit(draftAuditLiveCheck)}
+                    disabled={runningDraftAudit}
+                    className="px-3 py-1.5 rounded-lg bg-[#102A43] hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {runningDraftAudit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ClipboardCheck className="w-3.5 h-3.5" />}
+                    <span>{draftAuditReport ? 'Re-Run Audit' : 'Run Draft Audit'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {draftAuditReport ? (
+                <>
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                    <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200">
+                      <div className="text-[10px] font-semibold text-emerald-700 uppercase">Ready to Publish</div>
+                      <div className="text-lg font-extrabold text-emerald-950">{draftAuditReport.summary?.readyToPublish ?? 0}</div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200">
+                      <div className="text-[10px] font-semibold text-amber-800 uppercase">Fix Metadata</div>
+                      <div className="text-lg font-extrabold text-amber-950">{draftAuditReport.summary?.fixMetadataThenPublish ?? 0}</div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-blue-50 border border-blue-200">
+                      <div className="text-[10px] font-semibold text-blue-700 uppercase">Merge Candidate</div>
+                      <div className="text-lg font-extrabold text-blue-950">{draftAuditReport.summary?.mergeIntoExisting ?? 0}</div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-200">
+                      <div className="text-[10px] font-semibold text-rose-700 uppercase">False Positive</div>
+                      <div className="text-lg font-extrabold text-rose-950">{draftAuditReport.summary?.discardFalsePositive ?? 0}</div>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-slate-100 border border-slate-300">
+                      <div className="text-[10px] font-semibold text-slate-600 uppercase">Outdated / Dup</div>
+                      <div className="text-lg font-extrabold text-slate-900">{draftAuditReport.summary?.discardOutdatedOrDuplicate ?? 0}</div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 max-h-96 overflow-y-auto">
+                    {(!draftAuditReport.drafts || draftAuditReport.drafts.length === 0) ? (
+                      <p className="text-xs text-slate-400 py-5 text-center">No drafts currently exist in persistent storage.</p>
+                    ) : (
+                      draftAuditReport.drafts.map((d: any) => {
+                        const rec = formatDraftRecommendation(d.recommendation);
+                        return (
+                          <div
+                            key={d.postId}
+                            className="p-3 rounded-xl border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-start justify-between gap-2.5 text-xs"
+                          >
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className={`px-2 py-0.5 rounded border text-[10px] font-bold ${rec.cls}`}>
+                                  {rec.label}
+                                </span>
+                                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                                  {d.currentCategory}
+                                  {d.categoryMismatch ? ` -> ${d.suggestedCategory} (${d.suggestedNoticeCategoryLabel})` : ''}
+                                </span>
+                                {d.postDate && (
+                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-50 border border-slate-200 text-slate-700">
+                                    Date: {d.postDate}
+                                  </span>
+                                )}
+                                {d.liveLinkStatus !== undefined && (
+                                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-900">
+                                    Link: {d.liveLinkStatus}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="font-bold text-[#102A43]">{d.title}</div>
+                              {d.officialUrl && (
+                                <div className="text-[10.5px] font-mono text-slate-500 truncate">{d.officialUrl}</div>
+                              )}
+                              {Array.isArray(d.issues) && d.issues.length > 0 && (
+                                <ul className="list-disc pl-4 text-[11px] text-amber-900 space-y-0.5">
+                                  {d.issues.map((iss: string, idx: number) => (
+                                    <li key={idx}>{iss}</li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {isSafeHttpUrl(d.officialUrl) && (
+                                <a
+                                  href={d.officialUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-blue-700 hover:bg-blue-50 flex items-center gap-1"
+                                >
+                                  <span>Source</span>
+                                  <ExternalLink className="w-3 h-3" />
+                                </a>
+                              )}
+                              {d.recommendation === 'ready_to_publish' && (
+                                <button
+                                  type="button"
+                                  disabled={publishingDraftId === d.postId}
+                                  onClick={() => publishDraft(d.postId)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                                >
+                                  {publishingDraftId === d.postId ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Upload className="w-3 h-3" />
+                                  )}
+                                  <span>Publish</span>
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </>
+              ) : (
+                <p className="text-xs text-slate-500 py-6 text-center">
+                  Click <strong>Run Draft Audit</strong> to inspect all saved drafts non-destructively.
+                </p>
+              )}
+            </div>
           )}
 
           {activeTab === 'duplicates' && (
@@ -1515,6 +1788,7 @@ export default function AdminAutoSyncPanel() {
                   { id: 'all', label: `All (${summary.total})` },
                   { id: 'extracted', label: `Direct Extracted (${directExtractedCount})` },
                   { id: 'central_fallback', label: `Central Fallback (${centralFallbackCount})` },
+                  { id: 'login_only', label: `Login-Only (${loginOnlyCount})` },
                   { id: 'reachable_no_notices', label: `Reachable Empty (${summary.reachableNoNotices})` },
                   { id: 'restricted', label: `Restricted (${summary.restricted})` },
                   { id: 'failing', label: `Failed (${summary.failing})` },
@@ -1607,6 +1881,11 @@ export default function AdminAutoSyncPanel() {
                           <span>
                             Links found: <strong>{src.rawLinksDiscoveredLastRun ?? 0}</strong> ({src.itemsFoundLastRun ?? 0} in window)
                           </span>
+                          {typeof src.lastDurationMs === 'number' && src.lastDurationMs > 0 && (
+                            <span>
+                              Scan time: <strong className="font-mono text-slate-700">{formatDurationMs(src.lastDurationMs)}</strong>
+                            </span>
+                          )}
                           {src.extractionMethodUsed && (
                             <span>
                               Adapter: <strong className="text-slate-700">{src.extractionMethodUsed}</strong>
@@ -1628,6 +1907,8 @@ export default function AdminAutoSyncPanel() {
                                 ? 'text-emerald-700'
                                 : src.lastStatus === 'central_fallback'
                                 ? 'text-indigo-800'
+                                : src.lastStatus === 'login_only'
+                                ? 'text-slate-700'
                                 : src.lastStatus === 'reachable_no_notices'
                                 ? 'text-sky-800'
                                 : src.lastStatus === 'restricted'
@@ -1648,6 +1929,10 @@ export default function AdminAutoSyncPanel() {
                         ) : src.lastStatus === 'central_fallback' ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-800 border border-indigo-200">
                             Central Fallback ({src.rawLinksDiscoveredLastRun || 0})
+                          </span>
+                        ) : src.lastStatus === 'login_only' ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-300 flex items-center gap-1">
+                            <Lock className="w-3 h-3" /> Login-Only
                           </span>
                         ) : src.lastStatus === 'reachable_no_notices' ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200">
@@ -1839,8 +2124,9 @@ export default function AdminAutoSyncPanel() {
                             <td className="py-2 px-2 whitespace-nowrap font-semibold text-slate-700">
                               {row.duplicatesSkippedCount}
                             </td>
-                            <td className="py-2 px-2.5 whitespace-nowrap">
+                            <td className="py-2 px-2.5">
                               <span
+                                title={row.partialReason || ''}
                                 className={`px-1.5 py-0.5 rounded text-[10px] uppercase font-bold ${
                                   row.status === 'ok'
                                     ? 'bg-emerald-50 text-emerald-700'
@@ -1851,6 +2137,11 @@ export default function AdminAutoSyncPanel() {
                               >
                                 {row.status}
                               </span>
+                              {row.partialReason && (
+                                <div className="text-[9.5px] text-amber-900 mt-0.5 max-w-[200px] leading-tight">
+                                  {row.partialReason}
+                                </div>
+                              )}
                             </td>
                           </tr>
                         ))}

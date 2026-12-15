@@ -6,7 +6,7 @@ import {
   getAutoSyncUniqueIndex,
   type AutoSyncUniqueIndex,
 } from '../dbServer';
-import type { ExtractedNoticeCandidate } from './pdfExtractor';
+import { extractExamSession, type ExtractedNoticeCandidate } from './pdfExtractor';
 
 export type DedupDecisionType =
   | 'duplicate_skip'
@@ -23,6 +23,12 @@ export interface DedupEvaluationResult {
   proposedSlug: string;
   urlHashes: string[];
   compositeKeys: string[];
+  /** True when title similarity is moderate (0.75-0.91) with different URL/PDF — saved as draft for review instead of silently discarded */
+  manualDedupReviewFlag?: boolean;
+  suspectedSimilarPostId?: string;
+  suspectedSimilarityScore?: number;
+  /** True when the same official URL now serves a different PDF SHA-256 hash (genuine revision/corrigendum) */
+  pdfRevisionDetected?: boolean;
 }
 
 const STOP_WORDS = new Set([
@@ -126,6 +132,7 @@ export function buildCompositeKeys(params: {
   org?: string;
   advtNo?: string;
   year?: string;
+  session?: string;
   stage?: string;
   rrbRegionTag?: string;
   title?: string;
@@ -133,6 +140,10 @@ export function buildCompositeKeys(params: {
   const baseOrgKey = normalizeOrgKey(params.org);
   const advtKey = normalizeAdvtNo(params.advtNo);
   const yearKey = String(params.year || '').replace(/[^0-9]/g, '').slice(0, 4);
+  const sessionKey = String(params.session || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '')
+    .slice(0, 16);
   const stageKey = normalizeStageGroup(params.stage);
   if (!baseOrgKey || !advtKey || advtKey.length < 3) {
     return {};
@@ -152,8 +163,8 @@ export function buildCompositeKeys(params: {
       ? `rrb_${params.rrbRegionTag.toLowerCase()}`
       : baseOrgKey;
 
-  const baseRecruitmentKey = `${baseOrgKey}|${advtKey}|${yearKey || 'any'}`;
-  const exactStageKey = `${orgKey}|${advtKey}|${yearKey || 'any'}|${stageKey}`;
+  const baseRecruitmentKey = `${baseOrgKey}|${advtKey}|${yearKey || 'any'}${sessionKey ? `|${sessionKey}` : ''}`;
+  const exactStageKey = `${orgKey}|${advtKey}|${yearKey || 'any'}${sessionKey ? `|${sessionKey}` : ''}|${stageKey}`;
   return { exactStageKey, baseRecruitmentKey };
 }
 
@@ -287,23 +298,40 @@ export function evaluateCandidateAgainstDatabase(
   const notifUrlHash = hashNormalizedUrl(candidate.officialNotificationUrl);
   const urlHashes = [notifUrlHash].filter(Boolean);
 
+  const candSession =
+    candidate.examSession ||
+    extractExamSession(`${candidate.title} ${candidate.advertisementNo || ''}`);
+  const candAdvtNorm = normalizeAdvtNo(candidate.advertisementNo);
+  const isUpdateOrExtension =
+    Boolean(candidate.isAmendmentOrExtension) ||
+    candidate.noticeCategoryLabel === 'Existing Article Update';
+
   const candidateKeys = buildCompositeKeys({
     org: candidate.org,
     advtNo: candidate.advertisementNo,
     year: candidate.examYear,
+    session: candSession,
     stage: candidate.stage,
     rrbRegionTag: candidate.rrbRegionTag,
     title: candidate.title,
   });
   const compositeKeys = candidateKeys.exactStageKey ? [candidateKeys.exactStageKey] : [];
 
+  const postsById = new Map<string, SarkariItem>();
+  for (const p of corpus.allPosts) {
+    if (p?.id) postsById.set(p.id.toLowerCase(), p);
+  }
+
   // Signal 1: Exact PDF SHA-256 hash match in unique index
+  // Prevents reprocessing an identical PDF even if the official portal's displayed date drifted!
   if (candidate.pdfSha256 && corpus.uniqueIndex.pdfHashes[candidate.pdfSha256]) {
     const existingId = corpus.uniqueIndex.pdfHashes[candidate.pdfSha256];
+    const matchedPost = postsById.get(existingId.toLowerCase());
     return {
       decision: 'duplicate_skip',
-      reason: `Exact PDF SHA-256 hash match (${candidate.pdfSha256.slice(0, 12)}…) with existing post "${existingId}"`,
+      reason: `Identical PDF SHA-256 hash (${candidate.pdfSha256.slice(0, 12)}…) matches existing post "${existingId}" — skipping unchanged notice even if website date drifted`,
       matchedPostId: existingId,
+      matchedPost,
       proposedSlug,
       urlHashes,
       compositeKeys,
@@ -311,25 +339,48 @@ export function evaluateCandidateAgainstDatabase(
   }
 
   // Signal 2: Exact canonical official notice URL hash match in unique index
+  // Phase 6: If the URL matches an existing post BUT a new, DIFFERENT PDF SHA-256 binary is served
+  // at that URL, detect it as a genuine official revision/update rather than blindly skipping!
   if (notifUrlHash && corpus.uniqueIndex.urlHashes[notifUrlHash]) {
     const existingId = corpus.uniqueIndex.urlHashes[notifUrlHash];
+    const matchedPost = postsById.get(existingId.toLowerCase());
+    const existingPdfHash = (matchedPost as any)?.pdfSha256 || (matchedPost as any)?.autoSyncMeta?.pdfSha256;
+    if (
+      matchedPost &&
+      candidate.pdfSha256 &&
+      existingPdfHash &&
+      existingPdfHash !== candidate.pdfSha256
+    ) {
+      return {
+        decision: 'update_existing',
+        reason: `Changed PDF detected at existing official URL for "${existingId}" (SHA-256 ${existingPdfHash.slice(0, 10)}… -> ${candidate.pdfSha256.slice(0, 10)}…) — updating existing article`,
+        matchedPostId: matchedPost.id,
+        matchedPost,
+        proposedSlug: matchedPost.id,
+        urlHashes,
+        compositeKeys,
+        pdfRevisionDetected: true,
+      };
+    }
     return {
       decision: 'duplicate_skip',
       reason: `Exact official notification URL already indexed for post "${existingId}"`,
       matchedPostId: existingId,
+      matchedPost,
       proposedSlug,
       urlHashes,
       compositeKeys,
     };
   }
 
-  // Signal 3: Exact composite key (org + advtNo + year + stage) match in unique index
-  if (candidateKeys.exactStageKey && corpus.uniqueIndex.compositeKeys[candidateKeys.exactStageKey] && !candidate.isAmendmentOrExtension) {
+  // Signal 3: Exact composite key (org + advtNo + year + session + stage) match in unique index
+  if (candidateKeys.exactStageKey && corpus.uniqueIndex.compositeKeys[candidateKeys.exactStageKey] && !isUpdateOrExtension) {
     const existingId = corpus.uniqueIndex.compositeKeys[candidateKeys.exactStageKey];
     return {
       decision: 'duplicate_skip',
       reason: `Composite key (${candidateKeys.exactStageKey}) already exists for post "${existingId}"`,
       matchedPostId: existingId,
+      matchedPost: postsById.get(existingId.toLowerCase()),
       proposedSlug,
       urlHashes,
       compositeKeys,
@@ -354,13 +405,14 @@ export function evaluateCandidateAgainstDatabase(
 
   let bestAmendmentTarget: { post: SarkariItem; score: number; reason: string } | null = null;
   let relatedParentPost: SarkariItem | undefined;
+  let suspectedSimilarMatch: { post: SarkariItem; score: number } | undefined;
 
   for (const post of corpus.allPosts) {
     if (!post?.id) continue;
 
     // 1. Exact slug check across ALL posts (including drafts & archived)
     if (post.id.toLowerCase() === proposedSlugKey) {
-      if (candidate.isAmendmentOrExtension) {
+      if (isUpdateOrExtension) {
         bestAmendmentTarget = { post, score: 1, reason: `Exact slug match for amendment/extension (${post.id})` };
         break;
       }
@@ -375,7 +427,21 @@ export function evaluateCandidateAgainstDatabase(
       };
     }
 
-    // 2. Exact official notification URL match across ALL posts & amendment URLs
+    // 2. Stored PDF hash check on existing post metadata (checked BEFORE URL to catch same-PDF re-uploads too)
+    const existingPdfHash = (post as any)?.pdfSha256 || (post as any)?.autoSyncMeta?.pdfSha256;
+    if (candidate.pdfSha256 && existingPdfHash && existingPdfHash === candidate.pdfSha256) {
+      return {
+        decision: 'duplicate_skip',
+        reason: `Identical PDF SHA-256 hash matches existing post "${post.id}" — skipping unchanged notice`,
+        matchedPostId: post.id,
+        matchedPost: post,
+        proposedSlug,
+        urlHashes,
+        compositeKeys,
+      };
+    }
+
+    // 3. Exact official notification URL match across ALL posts & amendment URLs
     if (candHasSpecificUrl && candNormUrl) {
       const postUrls = [
         post.officialNotificationUrl,
@@ -387,6 +453,19 @@ export function evaluateCandidateAgainstDatabase(
         .map((u) => normalizeOfficialUrl(u));
 
       if (postUrls.includes(candNormUrl)) {
+        // Phase 6: Detect changed PDF binary served at the exact same official URL
+        if (candidate.pdfSha256 && existingPdfHash && existingPdfHash !== candidate.pdfSha256) {
+          return {
+            decision: 'update_existing',
+            reason: `Changed PDF revision detected at existing official URL for "${post.id}" (SHA-256 ${existingPdfHash.slice(0, 10)}… -> ${candidate.pdfSha256.slice(0, 10)}…)`,
+            matchedPostId: post.id,
+            matchedPost: post,
+            proposedSlug: post.id,
+            urlHashes,
+            compositeKeys,
+            pdfRevisionDetected: true,
+          };
+        }
         return {
           decision: 'duplicate_skip',
           reason: `Official notification URL already present on existing post "${post.id}"`,
@@ -399,37 +478,28 @@ export function evaluateCandidateAgainstDatabase(
       }
     }
 
-    // 3. Stored PDF hash check on existing post metadata
-    const existingPdfHash = (post as any).pdfSha256;
-    if (candidate.pdfSha256 && existingPdfHash && existingPdfHash === candidate.pdfSha256) {
-      return {
-        decision: 'duplicate_skip',
-        reason: `PDF SHA-256 hash matches existing post "${post.id}"`,
-        matchedPostId: post.id,
-        matchedPost: post,
-        proposedSlug,
-        urlHashes,
-        compositeKeys,
-      };
-    }
-
     const postOrg = normalizeOrgKey(post.org || post.institution || post.department || post.category);
     const postStage = normalizeStageGroup(post.stage || post.noticeType || post.category);
     const postYear =
       post.recruitmentYear ||
       post.title?.match(/\b(202[4-9]|2030)\b/)?.[1] ||
       post.postDate?.match(/\b(202[4-9]|2030)\b/)?.[1];
+    const postSession =
+      (post as any).examSession ||
+      extractExamSession(`${post.title || ''} ${post.advertisementNo || ''}`);
+    const postAdvtNorm = normalizeAdvtNo(post.advertisementNo || post.verification?.advertisementNo);
 
     const postKeys = buildCompositeKeys({
       org: postOrg,
       advtNo: post.advertisementNo || post.verification?.advertisementNo,
       year: postYear,
+      session: postSession,
       stage: postStage,
       rrbRegionTag: (post as any).rrbRegionTag,
       title: post.title,
     });
 
-    // 4. Composite key comparison: same org + advtNo + year
+    // 4. Composite key comparison: same org + advtNo + year + session
     if (
       candidateKeys.baseRecruitmentKey &&
       postKeys.baseRecruitmentKey &&
@@ -438,7 +508,7 @@ export function evaluateCandidateAgainstDatabase(
       const sameExactStageKey =
         Boolean(candidateKeys.exactStageKey) &&
         candidateKeys.exactStageKey === postKeys.exactStageKey;
-      if (candidate.isAmendmentOrExtension && (postStage === candStage || postStage === 'recruitment')) {
+      if (isUpdateOrExtension && (postStage === candStage || postStage === 'recruitment' || postStage === 'admission')) {
         bestAmendmentTarget = {
           post,
           score: 0.98,
@@ -462,12 +532,20 @@ export function evaluateCandidateAgainstDatabase(
       }
     }
 
-    // 5. Title similarity check (within same org or globally very high similarity)
+    // 5. Phase 6 multi-signal title similarity check:
+    // NEVER automatically discard solely on 78% title similarity when URLs/PDFs/AdvtNos/sessions differ!
     const sim = computeTitleSimilarity(candidate.title, post.title || '');
     const sameOrg = candOrg === postOrg || candOrg === 'other' || postOrg === 'other';
     const sameYear = !candidate.examYear || !postYear || candidate.examYear === postYear;
+    const sameSession = !candSession || !postSession || candSession === postSession;
+    const sameRegion =
+      !candidate.rrbRegionTag ||
+      !(post as any).rrbRegionTag ||
+      candidate.rrbRegionTag === (post as any).rrbRegionTag;
+    const conflictingAdvtNumbers =
+      Boolean(candAdvtNorm) && Boolean(postAdvtNorm) && candAdvtNorm !== postAdvtNorm;
 
-    if (candidate.isAmendmentOrExtension && sameOrg && sameYear && sim >= 0.52) {
+    if (isUpdateOrExtension && sameOrg && sameYear && sameSession && !conflictingAdvtNumbers && sim >= 0.55) {
       if (!bestAmendmentTarget || sim > bestAmendmentTarget.score) {
         bestAmendmentTarget = {
           post,
@@ -478,10 +556,16 @@ export function evaluateCandidateAgainstDatabase(
       continue;
     }
 
-    if (sameOrg && sameYear && postStage === candStage && sim >= 0.78) {
+    if (conflictingAdvtNumbers) {
+      // Distinct official advertisement / notification numbers are NEVER duplicates!
+      continue;
+    }
+
+    // Strict auto-skip requires >= 92% title similarity + matching org, year, session, region, and stage
+    if (sameOrg && sameYear && sameSession && sameRegion && postStage === candStage && sim >= 0.92) {
       return {
         decision: 'duplicate_skip',
-        reason: `High title similarity (${(sim * 100).toFixed(0)}%) within same org/year/stage against "${post.id}"`,
+        reason: `Near-identical notice (${(sim * 100).toFixed(0)}% similarity) with matching org/year/session/stage against "${post.id}"`,
         matchedPostId: post.id,
         matchedPost: post,
         proposedSlug,
@@ -490,20 +574,8 @@ export function evaluateCandidateAgainstDatabase(
       };
     }
 
-    if (sim >= 0.90 && postStage === candStage) {
-      return {
-        decision: 'duplicate_skip',
-        reason: `Near-identical title (${(sim * 100).toFixed(0)}%) matches existing post "${post.id}" (${post.publicationStatus || 'published'})`,
-        matchedPostId: post.id,
-        matchedPost: post,
-        proposedSlug,
-        urlHashes,
-        compositeKeys,
-      };
-    }
-
-    // Catch exact / near-exact title duplicates against legacy static articles or drafts even if inferred stage differs
-    if (sim >= 0.94 && !candidate.isAmendmentOrExtension) {
+    // Exact / near-exact title duplicates against legacy static articles or drafts (>= 96%)
+    if (sim >= 0.96 && sameYear && sameSession && !isUpdateOrExtension) {
       return {
         decision: 'duplicate_skip',
         reason: `Exact/near-identical title (${(sim * 100).toFixed(0)}%) already exists on post "${post.id}" (${post.publicationStatus || 'published'})`,
@@ -513,6 +585,14 @@ export function evaluateCandidateAgainstDatabase(
         urlHashes,
         compositeKeys,
       };
+    }
+
+    // Moderate similarity (75%-91%) with DIFFERENT URL & DIFFERENT/unmatched PDF:
+    // Flag for manual staff draft review instead of silently discarding a potentially distinct notice!
+    if (sameOrg && sameYear && sameSession && postStage === candStage && sim >= 0.75 && sim < 0.92) {
+      if (!suspectedSimilarMatch || sim > suspectedSimilarMatch.score) {
+        suspectedSimilarMatch = { post, score: sim };
+      }
     }
   }
 
@@ -538,14 +618,30 @@ export function evaluateCandidateAgainstDatabase(
       proposedSlug,
       urlHashes,
       compositeKeys,
+      ...(suspectedSimilarMatch
+        ? {
+            manualDedupReviewFlag: true,
+            suspectedSimilarPostId: suspectedSimilarMatch.post.id,
+            suspectedSimilarityScore: suspectedSimilarMatch.score,
+          }
+        : {}),
     };
   }
 
   return {
     decision: 'publish_new',
-    reason: 'Verified unique notice across all 7 deduplication checks',
+    reason: suspectedSimilarMatch
+      ? `Unique URL/PDF notice flagged for manual similarity review (${(suspectedSimilarMatch.score * 100).toFixed(0)}% title overlap with "${suspectedSimilarMatch.post.id}")`
+      : 'Verified unique notice across all deduplication signals (URL, PDF SHA-256, Advt No., org, year, session, stage, region)',
     proposedSlug,
     urlHashes,
     compositeKeys,
+    ...(suspectedSimilarMatch
+      ? {
+          manualDedupReviewFlag: true,
+          suspectedSimilarPostId: suspectedSimilarMatch.post.id,
+          suspectedSimilarityScore: suspectedSimilarMatch.score,
+        }
+      : {}),
   };
 }

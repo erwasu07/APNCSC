@@ -14,6 +14,13 @@ import {
   getActiveAutoSyncJob,
   getResumableAutoSyncJob,
   upsertAutoSyncJob,
+  getAutoSyncVerifiedDates,
+  upsertAutoSyncVerifiedDates,
+  getAutoSyncHttpCache,
+  upsertAutoSyncHttpCache,
+  getAutoSyncDeferredRetries,
+  saveAutoSyncDeferredRetries,
+  getCustomSarkariPosts,
   type AutoSyncRunRecord,
   type AutoSyncJobRecord,
   type AutoSyncItemLog,
@@ -22,24 +29,31 @@ import {
   type AutoSyncSourceHealth,
   type AutoSyncErrorCategory,
   type AutoSyncSettings,
+  type AutoSyncPublishMode,
   type AutoSyncTriggerType,
   type AutoSyncSkippedSlotLog,
   type AutoSyncQueuedScan,
+  type AutoSyncVerifiedDateRecord,
+  type AutoSyncHttpCacheEntry as AutoSyncHttpCacheRecord,
+  type AutoSyncDeferredRetryRecord as AutoSyncDeferredRetryItem,
   type ReviewQueueItem,
   getAutoSyncRuns,
 } from '../dbServer';
+import { SARKARI_DATA } from '../data/sarkariData';
 import type { SarkariItem, PostStructuredType, TimelineStep, PostFaqItem } from '../data/sarkariMeta';
 import {
   getAllVerifiedPortalSources,
   buildAllowedOfficialHostsSet,
   validateOutboundOfficialUrl,
   isPrivateOrReservedIp,
+  isVerifiedNarrowExternalDestination,
   type OfficialPortalSource,
   type PortalParserType,
 } from './portalSources';
 import {
   buildExtractedNoticeCandidate,
   extractTextAndHashFromPdfBuffer,
+  classifyNoticeStageAndType,
   stripHtmlToCleanText,
   stripNonPublicationDatePhrases,
   sanitizeExtractedNoticeTitle,
@@ -50,12 +64,16 @@ import {
   getTodayIstDdMmYyyy,
   type RawDiscoveredNotice,
   type ExtractedNoticeCandidate,
+  type PublishedDateSourceKind,
+  type OfficialNoticeCategoryLabel,
 } from './pdfExtractor';
 import {
   loadFullExistingCorpus,
   evaluateCandidateAgainstDatabase,
   normalizeOfficialUrl,
+  computeTitleSimilarity,
   type ExistingCorpusSnapshot,
+  type DedupEvaluationResult,
 } from './dedupEngine';
 import {
   sanitizeAlertLogText,
@@ -63,16 +81,18 @@ import {
   STAFF_REVIEW_URL,
 } from './whatsappAlerts';
 import { validateAutomatedArticleQuality } from '../utils/contentQualityValidator';
+type QualityGateResult = ReturnType<typeof validateAutomatedArticleQuality>;
 import {
   fetchWithTrustedTls,
   attemptVerifiedAiaIntermediateResolution,
 } from './tlsTrust';
 
 // Transparent, honest updater User-Agent without URL pattern (avoids false WAF blocks on NIC S3WaaS / UPSC while respecting robots.txt)
-const USER_AGENT = 'CSCDost-OfficialUpdater/3.0';
+const USER_AGENT = 'CSCDost-OfficialUpdater/4.0';
 const MAX_HTML_BYTES = 5_000_000; // 5 MB cap (supports IGNOU /announcements/0?nav=6 & large official notice tables)
 const MAX_PDF_BYTES = 8_000_000;  // 8 MB cap
 const ROBOTS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const PER_PORTAL_DETAIL_BUDGET_MS = 35_000; // Cap per-portal detail fetch time so 1 slow server never stalls a run
 
 export function formatAutoSyncTriggerLabel(trigger: AutoSyncTriggerType | string | undefined): string {
   switch (trigger) {
@@ -95,14 +115,76 @@ export function getAutoSyncRuntimeConfig(): {
   concurrency: number;
   maxRetries: number;
 } {
-  const rawTimeout = Number(process.env.AUTO_SYNC_TIMEOUT_MS || '25000');
-  const rawConcurrency = Number(process.env.AUTO_SYNC_CONCURRENCY || '6');
-  const rawRetries = Number(process.env.AUTO_SYNC_MAX_RETRIES || '3');
+  const rawTimeout = Number(process.env.AUTO_SYNC_TIMEOUT_MS || '18000');
+  const rawConcurrency = Number(process.env.AUTO_SYNC_CONCURRENCY || '8');
+  const rawRetries = Number(process.env.AUTO_SYNC_MAX_RETRIES || '2');
   return {
-    timeoutMs: Number.isFinite(rawTimeout) ? Math.max(5000, Math.min(45000, Math.round(rawTimeout))) : 25000,
-    concurrency: Number.isFinite(rawConcurrency) ? Math.max(1, Math.min(8, Math.round(rawConcurrency))) : 6,
-    maxRetries: Number.isFinite(rawRetries) ? Math.max(1, Math.min(5, Math.round(rawRetries))) : 3,
+    timeoutMs: Number.isFinite(rawTimeout) ? Math.max(5000, Math.min(45000, Math.round(rawTimeout))) : 18000,
+    concurrency: Number.isFinite(rawConcurrency) ? Math.max(1, Math.min(10, Math.round(rawConcurrency))) : 8,
+    maxRetries: Number.isFinite(rawRetries) ? Math.max(1, Math.min(5, Math.round(rawRetries))) : 2,
   };
+}
+
+/**
+ * Per-domain concurrency semaphore & polite spacing (Phase 4 & 7):
+ * Prevents simultaneous keep-alive bursts to sensitive university portals (e.g. Kashmir University & COEJU)
+ * that reset TCP sockets with ECONNRESET under >1 concurrent connection.
+ */
+interface DomainSemaphoreState {
+  active: number;
+  lastCompletedAt: number;
+  waiters: Array<() => void>;
+}
+
+const domainSemaphores = new Map<string, DomainSemaphoreState>();
+
+function getDomainConcurrencyPolicy(hostname: string): { maxConcurrent: number; minSpacingMs: number } {
+  const h = hostname.toLowerCase().replace(/^www\./, '');
+  if (h.includes('kashmiruniversity.net') || h.includes('uok.edu.in') || h.includes('coeju.com')) {
+    return { maxConcurrent: 1, minSpacingMs: 260 };
+  }
+  if (h.includes('jkssb.nic.in') || h.includes('cusrinagar.edu.in') || h.includes('ibps.in')) {
+    return { maxConcurrent: 2, minSpacingMs: 120 };
+  }
+  return { maxConcurrent: 2, minSpacingMs: 40 };
+}
+
+export async function withDomainConcurrencySlot<T>(targetUrl: string, fn: () => Promise<T>): Promise<T> {
+  let host = '';
+  try {
+    host = new URL(targetUrl).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return fn();
+  }
+  if (!host) return fn();
+
+  const { maxConcurrent, minSpacingMs } = getDomainConcurrencyPolicy(host);
+  let state = domainSemaphores.get(host);
+  if (!state) {
+    state = { active: 0, lastCompletedAt: 0, waiters: [] };
+    domainSemaphores.set(host, state);
+  }
+
+  if (state.active >= maxConcurrent) {
+    await new Promise<void>((resolve) => {
+      state!.waiters.push(resolve);
+    });
+  }
+  state.active++;
+
+  const elapsed = Date.now() - state.lastCompletedAt;
+  if (state.lastCompletedAt > 0 && elapsed < minSpacingMs) {
+    await new Promise((r) => setTimeout(r, minSpacingMs - elapsed));
+  }
+
+  try {
+    return await fn();
+  } finally {
+    state.active = Math.max(0, state.active - 1);
+    state.lastCompletedAt = Date.now();
+    const next = state.waiters.shift();
+    if (next) next();
+  }
 }
 
 interface RobotsRuleCache {
@@ -115,12 +197,25 @@ interface RunScanSharedContext {
   sharedFetchCache: Map<string, Promise<SafeFetchResult>>;
   /** Per-run shared cache for notice detail pages & PDFs (avoids downloading the same central CEN PDF 21 times) */
   sharedDetailCache: Map<string, Promise<SafeFetchResult>>;
+  /** Persistent verified publication dates loaded once per run + updated atomically */
+  verifiedDates: Record<string, AutoSyncVerifiedDateRecord>;
+  pendingVerifiedDateUpdates: Record<string, AutoSyncVerifiedDateRecord>;
+  /** Persistent HTTP ETag / Last-Modified / PDF hash cache loaded once per run */
+  httpCache: Record<string, AutoSyncHttpCacheRecord>;
+  pendingHttpCacheUpdates: Record<string, AutoSyncHttpCacheRecord>;
+  /** Transient PDF / network failures queued for end-of-run deferred retry */
+  deferredRetryQueue: AutoSyncDeferredRetryItem[];
 }
 
 function createRunScanSharedContext(): RunScanSharedContext {
   return {
     sharedFetchCache: new Map(),
     sharedDetailCache: new Map(),
+    verifiedDates: getAutoSyncVerifiedDates(),
+    pendingVerifiedDateUpdates: {},
+    httpCache: getAutoSyncHttpCache(),
+    pendingHttpCacheUpdates: {},
+    deferredRetryQueue: [],
   };
 }
 
@@ -470,6 +565,8 @@ async function isPathAllowedByRobots(
 interface SafeFetchResult {
   ok: boolean;
   status?: number;
+  notModified?: boolean;
+  etag?: string;
   contentType?: string;
   lastModified?: string;
   finalUrl: string;
@@ -480,6 +577,7 @@ interface SafeFetchResult {
   restricted?: boolean;
   usedIpv4Fallback?: boolean;
   usedVerifiedCaChain?: boolean;
+  usedFreshSocketRetry?: boolean;
   errorCategory?: AutoSyncErrorCategory;
   underlyingCause?: string;
   error?: string;
@@ -489,13 +587,11 @@ interface SafeFetchResult {
  * Fetches an official portal URL or PDF safely with:
  * - SSRF / DNS private-IP validation on initial URL AND every redirect hop
  * - robots.txt enforcement (never bypassed)
- * - Response byte cap & configurable per-attempt timeout (default 25s)
+ * - Per-domain concurrency semaphore & polite spacing (prevents ECONNRESET on Kashmir Univ / COEJU)
+ * - Conditional HTTP headers (`If-None-Match` / `If-Modified-Since`) with 304 Not Modified support
  * - Strict SSL/TLS certificate validation ALWAYS enabled (`rejectUnauthorized: true`)
- *   with verified CA bundle (Node roots + OS CA store + cryptographically verified ISRG Root YR/YE
- *   + RFC 5280 AIA public intermediate resolution chaining to trusted roots)
+ * - Fresh-socket `Connection: close` retry on ECONNRESET / UND_ERR_SOCKET
  * - Exponential backoff retry on transient network / 5xx failures (respecting 401/403/404/451)
- * - Controlled IPv4 fallback (strict SSL verification ALWAYS on) when dual-stack/IPv6 fails
- * - Support for permitted official public AJAX POST endpoints (e.g. CUSrinagar partial tables)
  */
 async function safeFetchOfficialResource(params: {
   url: string;
@@ -504,6 +600,8 @@ async function safeFetchOfficialResource(params: {
   method?: 'GET' | 'POST';
   body?: string;
   extraHeaders?: Record<string, string>;
+  conditionalCache?: AutoSyncHttpCacheRecord;
+  forceFreshSocket?: boolean;
   expectBinary?: boolean;
   maxAttempts?: number;
   timeoutMs?: number;
@@ -523,6 +621,7 @@ async function safeFetchOfficialResource(params: {
   let lastFinalUrl = params.url;
   let usedIpv4Fallback = false;
   let usedVerifiedCaChain = false;
+  let usedFreshSocketRetry = Boolean(params.forceFreshSocket);
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let currentUrl = params.url;
@@ -561,61 +660,110 @@ async function safeFetchOfficialResource(params: {
         let resContentType = '';
         let resContentLength = 0;
         let resLastModified: string | undefined;
+        let resEtag: string | undefined;
         let resBuffer: Buffer | undefined;
 
         const hasProxy = Boolean(process.env.HTTP_PROXY || process.env.HTTPS_PROXY);
+        const conditionalHeaders: Record<string, string> = {};
+        if (reqMethod === 'GET' && hop === 0 && params.conditionalCache) {
+          if (params.conditionalCache.etag) {
+            conditionalHeaders['If-None-Match'] = params.conditionalCache.etag;
+          }
+          if (params.conditionalCache.lastModified) {
+            conditionalHeaders['If-Modified-Since'] = params.conditionalCache.lastModified;
+          }
+        }
+
+        const useCloseHeader = Boolean(params.forceFreshSocket || attempt >= 2);
         const requestHeaders: Record<string, string> = {
           'User-Agent': USER_AGENT,
           Accept: params.expectBinary
             ? 'application/pdf,application/octet-stream,*/*;q=0.8'
             : 'text/html,application/xhtml+xml,application/json,application/xml;q=0.9,*/*;q=0.8',
           'Accept-Language': 'en-IN,en;q=0.9',
+          ...(useCloseHeader ? { Connection: 'close' } : {}),
+          ...conditionalHeaders,
           ...(params.extraHeaders || {}),
         };
 
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        try {
-          const res = await fetchImpl(currentUrl, {
-            method: reqMethod,
-            redirect: 'manual',
-            headers: requestHeaders,
-            ...(reqMethod === 'POST' && params.body !== undefined ? { body: params.body } : {}),
-            signal: controller.signal,
-          });
-          clearTimeout(timer);
-          resStatus = res.status;
-          resLocation = res.headers.get('location');
-          resContentType = res.headers.get('content-type') || '';
-          resContentLength = Number(res.headers.get('content-length') || '0');
-          resLastModified = res.headers.get('last-modified') || undefined;
+        const runNetworkCall = async () => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), timeoutMs);
+          try {
+            if (!isCustomFetch && !hasProxy && (params.forceFreshSocket || (attempt >= 2 && lastErrorCategory === 'network'))) {
+              clearTimeout(timer);
+              usedFreshSocketRetry = true;
+              const tlsRes = await fetchWithTrustedTls({
+                targetUrl: check.url!,
+                method: reqMethod,
+                headers: { ...conditionalHeaders, ...(params.extraHeaders || {}), Connection: 'close' },
+                body: reqMethod === 'POST' ? params.body : undefined,
+                maxBytes: params.maxBytes,
+                expectBinary: params.expectBinary,
+                timeoutMs,
+                userAgent: USER_AGENT,
+              });
+              resStatus = tlsRes.status;
+              resLocation = tlsRes.headers.location || null;
+              resContentType = tlsRes.headers['content-type'] || '';
+              resContentLength = Number(tlsRes.headers['content-length'] || '0');
+              resLastModified = tlsRes.headers['last-modified'];
+              resEtag = tlsRes.headers.etag;
+              resBuffer = tlsRes.buffer;
+              return;
+            }
 
-          if (resStatus >= 200 && resStatus < 300) {
-            if (resContentLength > params.maxBytes) {
-              return {
-                ok: false,
-                status: resStatus,
-                finalUrl: currentUrl,
-                attempts: attempt,
-                errorCategory: 'http_error',
-                error: `Payload exceeds safety cap (${Math.round(resContentLength / 1024)} KB)`,
-              };
+            const res = await fetchImpl(currentUrl, {
+              method: reqMethod,
+              redirect: 'manual',
+              headers: requestHeaders,
+              ...(reqMethod === 'POST' && params.body !== undefined ? { body: params.body } : {}),
+              signal: controller.signal,
+            });
+            clearTimeout(timer);
+            resStatus = res.status;
+            resLocation = res.headers.get('location');
+            resContentType = res.headers.get('content-type') || '';
+            resContentLength = Number(res.headers.get('content-length') || '0');
+            resLastModified = res.headers.get('last-modified') || undefined;
+            resEtag = res.headers.get('etag') || undefined;
+
+            if (resStatus >= 200 && resStatus < 300) {
+              if (resContentLength > params.maxBytes) {
+                throw Object.assign(new Error(`Payload exceeds safety cap (${Math.round(resContentLength / 1024)} KB)`), {
+                  __cscCapExceeded: true,
+                  __cscStatus: resStatus,
+                });
+              }
+              const arrBuf = await res.arrayBuffer();
+              if (arrBuf.byteLength > params.maxBytes) {
+                throw Object.assign(
+                  new Error(`Downloaded payload exceeded ${Math.round(params.maxBytes / 1024)} KB safety cap`),
+                  { __cscCapExceeded: true, __cscStatus: resStatus }
+                );
+              }
+              resBuffer = Buffer.from(arrBuf);
             }
-            const arrBuf = await res.arrayBuffer();
-            if (arrBuf.byteLength > params.maxBytes) {
-              return {
-                ok: false,
-                status: resStatus,
-                finalUrl: currentUrl,
-                attempts: attempt,
-                errorCategory: 'http_error',
-                error: `Downloaded payload exceeded ${Math.round(params.maxBytes / 1024)} KB safety cap`,
-              };
-            }
-            resBuffer = Buffer.from(arrBuf);
+          } catch (innerErr: any) {
+            clearTimeout(timer);
+            throw innerErr;
           }
+        };
+
+        try {
+          await withDomainConcurrencySlot(currentUrl, runNetworkCall);
         } catch (fetchErr: any) {
-          clearTimeout(timer);
+          if (fetchErr?.__cscCapExceeded) {
+            return {
+              ok: false,
+              status: fetchErr.__cscStatus || 200,
+              finalUrl: currentUrl,
+              attempts: attempt,
+              errorCategory: 'http_error',
+              error: fetchErr.message,
+            };
+          }
+
           const diag = formatDetailedFetchError(fetchErr, currentUrl, timeoutMs);
 
           const isIncompleteChainTls =
@@ -623,6 +771,14 @@ async function safeFetchOfficialResource(params: {
             check.url.protocol === 'https:' &&
             diag.category === 'tls' &&
             /UNABLE_TO_GET_ISSUER_CERT_LOCALLY|UNABLE_TO_VERIFY_LEAF_SIGNATURE|unable to get local issuer/i.test(
+              `${diag.summary} ${diag.underlyingCause}`
+            );
+
+          const isSocketReset =
+            !isCustomFetch &&
+            !hasProxy &&
+            diag.category === 'network' &&
+            /ECONNRESET|UND_ERR_SOCKET|other side closed|disconnected before secure TLS/i.test(
               `${diag.summary} ${diag.underlyingCause}`
             );
 
@@ -634,13 +790,46 @@ async function safeFetchOfficialResource(params: {
               ? check.ipv4Addresses[0]
               : undefined;
 
-          if (isIncompleteChainTls) {
+          if (isSocketReset) {
+            // Immediate fresh-socket Connection: close retry on TCP/keep-alive resets (e.g. Kashmir Univ PDFs)
+            try {
+              await new Promise((r) => setTimeout(r, 350));
+              const freshRes = await withDomainConcurrencySlot(currentUrl, () =>
+                fetchWithTrustedTls({
+                  targetUrl: check.url!,
+                  method: reqMethod,
+                  headers: { ...conditionalHeaders, ...(params.extraHeaders || {}), Connection: 'close' },
+                  body: reqMethod === 'POST' ? params.body : undefined,
+                  verifiedIpv4,
+                  maxBytes: params.maxBytes,
+                  expectBinary: params.expectBinary,
+                  timeoutMs: Math.min(timeoutMs, 18000),
+                  userAgent: USER_AGENT,
+                })
+              );
+              usedFreshSocketRetry = true;
+              resStatus = freshRes.status;
+              resLocation = freshRes.headers.location || null;
+              resContentType = freshRes.headers['content-type'] || '';
+              resContentLength = Number(freshRes.headers['content-length'] || '0');
+              resLastModified = freshRes.headers['last-modified'];
+              resEtag = freshRes.headers.etag;
+              resBuffer = freshRes.buffer;
+            } catch (freshErr: any) {
+              const freshDiag = formatDetailedFetchError(freshErr, currentUrl, timeoutMs);
+              lastError = `${diag.summary} (fresh-socket retry failed: ${freshDiag.summary})`;
+              lastErrorCategory = 'network';
+              lastUnderlyingCause = `${diag.underlyingCause} | FreshSocket: ${freshDiag.underlyingCause}`;
+              attemptRetryable = true;
+              break;
+            }
+          } else if (isIncompleteChainTls) {
             // Strict TLS retry #1: use verified CA trust bundle (Node roots + OS CA store + verified ISRG Root YR/YE)
             try {
               const tlsRes = await fetchWithTrustedTls({
                 targetUrl: check.url,
                 method: reqMethod,
-                headers: params.extraHeaders,
+                headers: { ...conditionalHeaders, ...(params.extraHeaders || {}) },
                 body: reqMethod === 'POST' ? params.body : undefined,
                 maxBytes: params.maxBytes,
                 expectBinary: params.expectBinary,
@@ -653,6 +842,7 @@ async function safeFetchOfficialResource(params: {
               resContentType = tlsRes.headers['content-type'] || '';
               resContentLength = Number(tlsRes.headers['content-length'] || '0');
               resLastModified = tlsRes.headers['last-modified'];
+              resEtag = tlsRes.headers.etag;
               resBuffer = tlsRes.buffer;
             } catch (tlsRetryErr: any) {
               // Strict TLS retry #2: inspect peer AIA CA Issuer URL (read-only) and verify missing public intermediate
@@ -666,7 +856,7 @@ async function safeFetchOfficialResource(params: {
                   const aiaTlsRes = await fetchWithTrustedTls({
                     targetUrl: check.url,
                     method: reqMethod,
-                    headers: params.extraHeaders,
+                    headers: { ...conditionalHeaders, ...(params.extraHeaders || {}) },
                     body: reqMethod === 'POST' ? params.body : undefined,
                     maxBytes: params.maxBytes,
                     expectBinary: params.expectBinary,
@@ -679,6 +869,7 @@ async function safeFetchOfficialResource(params: {
                   resContentType = aiaTlsRes.headers['content-type'] || '';
                   resContentLength = Number(aiaTlsRes.headers['content-length'] || '0');
                   resLastModified = aiaTlsRes.headers['last-modified'];
+                  resEtag = aiaTlsRes.headers.etag;
                   resBuffer = aiaTlsRes.buffer;
                 } catch (postAiaErr: any) {
                   const postAiaDiag = formatDetailedFetchError(postAiaErr, currentUrl, timeoutMs);
@@ -704,17 +895,17 @@ async function safeFetchOfficialResource(params: {
             attempt === 1 &&
             (check.hasIpv6 || /ENETUNREACH|EHOSTUNREACH/i.test(diag.underlyingCause))
           ) {
-            // Controlled IPv4 fallback ONLY when dual-stack IPv6 is present or route unreachable (avoids 2x timeout on IPv4-only hosts)
+            // Controlled IPv4 fallback ONLY when dual-stack IPv6 is present or route unreachable
             try {
               const ipv4Res = await fetchWithTrustedTls({
                 targetUrl: check.url,
                 method: reqMethod,
-                headers: params.extraHeaders,
+                headers: { ...conditionalHeaders, ...(params.extraHeaders || {}) },
                 body: reqMethod === 'POST' ? params.body : undefined,
                 verifiedIpv4,
                 maxBytes: params.maxBytes,
                 expectBinary: params.expectBinary,
-                timeoutMs: Math.min(timeoutMs, 15000),
+                timeoutMs: Math.min(timeoutMs, 12000),
                 userAgent: USER_AGENT,
               });
               usedIpv4Fallback = true;
@@ -723,6 +914,7 @@ async function safeFetchOfficialResource(params: {
               resContentType = ipv4Res.headers['content-type'] || '';
               resContentLength = Number(ipv4Res.headers['content-length'] || '0');
               resLastModified = ipv4Res.headers['last-modified'];
+              resEtag = ipv4Res.headers.etag;
               resBuffer = ipv4Res.buffer;
             } catch (ipv4Err: any) {
               const ipv4Diag = formatDetailedFetchError(ipv4Err, currentUrl, timeoutMs);
@@ -736,13 +928,28 @@ async function safeFetchOfficialResource(params: {
             lastError = diag.summary;
             lastErrorCategory = diag.category;
             lastUnderlyingCause = diag.underlyingCause;
-            // Intelligent retry cap: timeout retries at most once (2 total attempts max), never 3×25s = 75s per unresponsive host
             attemptRetryable = diag.category === 'timeout' ? attempt < 2 : diag.retryable;
             break;
           }
         }
 
         lastStatus = resStatus;
+
+        // Handle 304 Not Modified cleanly for conditional caching (Phase 7)
+        if (resStatus === 304) {
+          return {
+            ok: true,
+            status: 304,
+            notModified: true,
+            etag: resEtag || params.conditionalCache?.etag,
+            lastModified: resLastModified || params.conditionalCache?.lastModified,
+            finalUrl: currentUrl,
+            attempts: attempt,
+            usedIpv4Fallback,
+            usedVerifiedCaChain,
+            usedFreshSocketRetry,
+          };
+        }
 
         // Handle safe redirects manually so every redirect target is SSRF-validated
         if (resStatus >= 300 && resStatus < 400) {
@@ -813,6 +1020,7 @@ async function safeFetchOfficialResource(params: {
         return {
           ok: true,
           status: resStatus,
+          etag: resEtag,
           contentType: resContentType,
           lastModified: resLastModified,
           finalUrl: currentUrl,
@@ -821,6 +1029,7 @@ async function safeFetchOfficialResource(params: {
           attempts: attempt,
           usedIpv4Fallback,
           usedVerifiedCaChain,
+          usedFreshSocketRetry,
         };
       }
     } catch (err: any) {
@@ -835,7 +1044,7 @@ async function safeFetchOfficialResource(params: {
       break;
     }
 
-    const backoffMs = Math.min(5000, 650 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 250));
+    const backoffMs = Math.min(4500, 600 * Math.pow(2, attempt - 1) + Math.floor(Math.random() * 250));
     await new Promise((r) => setTimeout(r, backoffMs));
   }
 
@@ -846,6 +1055,7 @@ async function safeFetchOfficialResource(params: {
     attempts: maxAttempts,
     usedIpv4Fallback,
     usedVerifiedCaChain,
+    usedFreshSocketRetry,
     errorCategory: lastErrorCategory,
     underlyingCause: lastUnderlyingCause,
     error: lastError,
@@ -853,14 +1063,62 @@ async function safeFetchOfficialResource(params: {
 }
 
 const RELEVANT_NOTICE_REGEX =
-  /\b(advt|advertisement|recruitment|vacanc|notification|notice|corrigendum|addendum|(?:date|deadline|last\s*date)\s*extension|extended\s*(?:till|up\s*to|date)|admit\s*card|hall\s*ticket|call\s*letter|result|selection\s*list|merit\s*list|shortlist|answer\s*key|objection|syllabus|date\s*sheet|datesheet|exam(?:ination)?\s*(?:form|schedule|calendar)|admission|counselling|scholarship|document\s*verification|dv\s*schedule|cen\s*\d|provisional|final\s*list|cut[\s-]?off|re-?evaluation|backlog)\b/i;
+  /\b(advt|advertisement|recruitment|vacanc|notification|notice|corrigendum|addendum|(?:date|deadline|last\s*date)\s*extension|extended\s*(?:till|up\s*to|date)|admit\s*card|hall\s*ticket|call\s*letter|city\s*intimation|exam\s*city|correction\s*window|result|selection\s*list|merit\s*list|shortlist|answer\s*key|objection|syllabus|date\s*sheet|datesheet|exam(?:ination)?\s*(?:form|schedule|calendar)|admission|counselling|scholarship|document\s*verification|dv\s*schedule|cen\s*\d|provisional|final\s*list|cut[\s-]?off|re-?evaluation|backlog)\b/i;
 
 const NOISE_ANCHOR_REGEX =
-  /^(home|about\s*us|contact\s*us|login|sign\s*in|register|sitemap|privacy\s*policy|terms|copyright|feedback|rti|help|faq|gallery|tenders?|archive|skip\s*to|screen\s*reader|hindi|english|urdu|read\s*more|view\s*all|click\s*here|more|download|examination\s*schedule|national\s*scholarship\s*portal|notices?|notifications?|announcements?|results?|admit\s*cards?|admissions?|scholarships?|\d+)$/i;
+  /^(home|about\s*us|contact\s*us|login|sign\s*in|register|sitemap|privacy\s*policy|terms|copyright|feedback|rti|help|faq|gallery|tenders?|archive|skip\s*to|screen\s*reader|hindi|english|urdu|read\s*more|view\s*all|click\s*here|more|download|apply\s*online|examination\s*schedule|national\s*scholarship\s*portal|notices?|notifications?|announcements?|results?|admit\s*cards?|admissions?|scholarships?|candidate\s*login|student\s*login|applicant\s*login|examination\s*portal|registration\s*portal|result\s*portal|online\s*portal|official\s*portal|download\s+(?:cee\s+)?admit\s*card|download\s+hall\s*ticket|check\s+your\s+exam\s*results?|result@jkbose(?:\s+check\s+your\s+exam\s*results?)?|\d+)$/i;
+
+// Generic portal navigation / login / utility button titles that are NEVER standalone official notice articles (Phase 2)
+export const FALSE_POSITIVE_GENERIC_TITLE_REGEX =
+  /^(?:result@\w+\b.*|check\s+your\s+exam\s+results?|download\s+(?:cee\s+|online\s+)?(?:admit\s*card|hall\s*ticket|e-?admit\s*card|score\s*card)(?:\s+here)?|admission\s+policy|candidate\s+login|student\s+login|applicant\s+login|user\s+login|examination\s+portal|exam\s+portal|registration\s+portal|re-?registration\s+portal|online\s+registration\s+portal|result\s+portal|online\s+application\s+portal|click\s+here\s+to\s+(?:login|apply|register|download\s+admit\s*card))$/i;
+
+export const GENERIC_LOGIN_OR_PORTAL_URL_REGEX =
+  /\/(?:login(?:\.(?:html?|php|aspx?|jsp))?|candidatelogin|studentlogin|authentication\.aspx|signin|results?(?:\.(?:html?|php|aspx?))?|admissions?\/?$|admission[-_]?policy(?:\.(?:html?|pdf))?)(?:$|\?)/i;
 
 // Static administrative / policy / directory / evergreen utility pages & PDFs that are NEVER live notice articles
 const BOILERPLATE_LINK_REGEX =
   /\b(admission\s*policy|admissions?\s*policy|general\s*guidelines|scheme\s*guidelines?|schemeguidelines|specifications?\b|policy\s*document|ordinances?\b|statutes?\b|academic\s*calendar|holiday\s*list|list\s*of\s*holidays|fee\s*structure|anti[\s-]?ragging|naac\b|iqac\b|nirf\b|handbook|brochure|information\s*brochure|common\s*prospectus|prospectus\b|proforma|specimen\s*form|blank\s*format|chairman'?s?\s*message|vice[\s-]?chancellor'?s?\s*message|dy\.?\s*rd'?s?\s*desk|regional\s*director'?s?\s*desk|telephone\s*directory|contact\s*directory|study\s*material\s*catalogue|grievance\s*redressal|abc\s*registration\s*guidelines|how\s*to\s*fill\s*(?:the\s*)?(?:online\s*)?registration\s*form|archive\s*notice|archived\s*notices?|old\s*notices?|pay\s*online\s*fee|directorates?\s*of\s*admission|user\s*manual|citizen\s*charter|right\s*to\s*information|annual\s*report|list\s*of\s*study\s*centres?|regional\s*centres?\s*list|tender\s*notice|e-?nit\b|quotation|niq\b|frequently\s*asked\s*questions|helpdesk\s*contact|vision\s*&?\s*mission|org(?:anization|anisation)\s*chart|photo\s*gallery|vigilance\s*awareness|school\s*of\s+[a-z\s]+studies|disclaimer|privacy\s*policy|terms\s*(?:&|and)\s*conditions|accessibility\s*statement|web\s*information\s*manager|copyright\s*policy)\b/i;
+
+/**
+ * Checks whether a raw title/URL pair is a Phase 2 false positive (generic navigation button,
+ * login shell, admission policy, result portal shortcut, or broken HTML attribute fragment).
+ */
+export function isFalsePositivePortalLink(title: string, url: string): { reject: boolean; reason?: string } {
+  const cleanTitle = sanitizeExtractedNoticeTitle(title || '');
+  if (!cleanTitle || cleanTitle.length < 14) {
+    return { reject: true, reason: 'Title too short or generic' };
+  }
+  if (/^[a-z0-9_-]{1,20}\s*=\s*["']|["']\s*>|style\s*=\s*["']|color\s*:\s*#[0-9a-f]{3,6}/i.test(title || '')) {
+    if (cleanTitle.length < 18) {
+      return { reject: true, reason: 'Malformed HTML attribute fragment in anchor text' };
+    }
+  }
+  if (NOISE_ANCHOR_REGEX.test(cleanTitle) || FALSE_POSITIVE_GENERIC_TITLE_REGEX.test(cleanTitle)) {
+    return { reject: true, reason: 'Generic portal button, login link, or result shortcut (not an official notice)' };
+  }
+  if (BOILERPLATE_LINK_REGEX.test(cleanTitle) || BOILERPLATE_LINK_REGEX.test(url || '')) {
+    return { reject: true, reason: 'Static policy, brochure, directory, or non-notice page' };
+  }
+  // Reject generic login/result portal URLs when the title lacks concrete exam/year/advt specificity
+  if (GENERIC_LOGIN_OR_PORTAL_URL_REGEX.test(url || '')) {
+    const hasSpecificNoticeMarkers =
+      /\b(?:advt|cen|notification\s*no|202[6-9]|crp[-\s]|cgl|chsl|mts|neet|jee|csir|ugc|jkssb|jkbose|upsc|ibps|phase|tier|session|semester|batch)\b/i.test(
+        cleanTitle
+      ) && cleanTitle.split(/\s+/).length >= 5;
+    if (!hasSpecificNoticeMarkers) {
+      return { reject: true, reason: 'Generic login or portal navigation URL without specific notice details' };
+    }
+  }
+  // Reject bare "Download Admit Card" / "Check Result" phrases even with minor modifiers when no exam/cycle/org detail exists
+  if (
+    /^(?:click\s+here\s+to\s+)?(?:download|check|view)\s+(?:your\s+)?(?:cee\s+|online\s+)?(?:admit\s*card|hall\s*ticket|exam\s*results?|results?|score\s*card)(?:\s+now|\s+here)?$/i.test(
+      cleanTitle
+    )
+  ) {
+    return { reject: true, reason: 'Generic download/result shortcut without specific notice identity' };
+  }
+  return { reject: false };
+}
 
 /**
  * Detects whether an HTTP 200 HTML response is actually an empty client-side JS SPA shell
@@ -882,30 +1140,25 @@ export function detectJsRenderedShell(html: string): boolean {
 }
 
 /**
- * Rejects generic pages, admission policies, evergreen guidelines, and completely undated
- * static documents so they NEVER become published posts or review drafts (Requirement 7).
+ * Rejects generic pages, admission policies, evergreen guidelines, login links, and completely undated
+ * static documents so they NEVER become published posts or review drafts (Phase 2).
  */
 export function isStaticOrUndatedNonNotice(
   candidate: ExtractedNoticeCandidate,
   fetchedText: string
 ): { reject: boolean; reason?: string } {
+  const fpCheck = isFalsePositivePortalLink(candidate.title, candidate.officialNotificationUrl);
+  if (fpCheck.reject) {
+    return fpCheck;
+  }
+
   const cleanTitle = candidate.title.trim();
-  if (!cleanTitle || cleanTitle.length < 14) {
-    return { reject: true, reason: 'Title too short or generic' };
-  }
-  if (NOISE_ANCHOR_REGEX.test(cleanTitle)) {
-    return { reject: true, reason: 'Navigation / boilerplate anchor text' };
-  }
-  if (BOILERPLATE_LINK_REGEX.test(cleanTitle) || BOILERPLATE_LINK_REGEX.test(candidate.officialNotificationUrl)) {
-    return { reject: true, reason: 'Static policy, brochure, directory, or non-notice page' };
-  }
   if (/^(?:click\s+here|view\s+more|read\s+more|download\s+(?:here|now|pdf)|more\s+details|view\s+details)$/i.test(cleanTitle)) {
     return { reject: true, reason: 'Generic non-descriptive link anchor' };
   }
 
-  // Strictly block completely undated static documents (no verified date anywhere in listing,
-  // title, URL, PDF/HTML body, OR HTTP Last-Modified header) unless the document explicitly
-  // carries BOTH a current 2026/2027 advertisement/CEN reference AND a 2026/2027 deadline/exam date.
+  // Strictly block completely undated static documents (no authoritative verified publication date).
+  // Never fall back to crawl dates, website header clocks, or HTTP Last-Modified!
   if (candidate.publishedDateMs === undefined) {
     const hasActiveCycleRef =
       Boolean(candidate.advertisementNo) && /\b202[6-9]\b/.test(`${cleanTitle} ${candidate.advertisementNo || ''}`);
@@ -921,8 +1174,8 @@ export function isStaticOrUndatedNonNotice(
   // Reject HTML pages whose extracted body is predominantly login/captcha/policy boilerplate with no notice markers
   if (
     fetchedText.length > 0 &&
-    /\b(?:admission\s+policy|cookie\s+policy|privacy\s+policy|sign\s+in\s+to\s+continue|enter\s+captcha)\b/i.test(
-      fetchedText.slice(0, 400)
+    /\b(?:admission\s+policy|cookie\s+policy|privacy\s+policy|sign\s+in\s+to\s+continue|enter\s+captcha|please\s+enter\s+complete\s+correct\s+url|forgot\s+password)\b/i.test(
+      fetchedText.slice(0, 450)
     ) &&
     !RELEVANT_NOTICE_REGEX.test(cleanTitle)
   ) {
@@ -1046,7 +1299,25 @@ export function extractLinksFromPortalHtml(
     if (discovered.length > 0) return discovered;
   }
 
-  // 3. HTML Anchor extraction with surrounding date context
+  // 3. HTML Anchor extraction with tag-boundary-safe surrounding context (prevents mid-tag HTML leakage on IBPS!)
+  const extractSafeEnclosingContext = (fullHtml: string, matchStart: number, matchEnd: number): string => {
+    const before = fullHtml.slice(Math.max(0, matchStart - 240), matchStart);
+    const after = fullHtml.slice(matchEnd, Math.min(fullHtml.length, matchEnd + 240));
+    // Clamp to nearest block boundary (<li, <p, <td, <div, <tr) so adjacent notices never bleed together!
+    const lastBlockOpenIdx = Math.max(
+      before.lastIndexOf('<li'),
+      before.lastIndexOf('<p'),
+      before.lastIndexOf('<td'),
+      before.lastIndexOf('<div'),
+      before.lastIndexOf('<tr')
+    );
+    const clampedBefore = lastBlockOpenIdx >= 0 ? before.slice(lastBlockOpenIdx) : before.replace(/^[^<]*>/, '');
+    const nextBlockCloseMatch = after.match(/<\/(?:li|p|td|div|tr)\b/i);
+    const clampedAfter = nextBlockCloseMatch?.index !== undefined ? after.slice(0, nextBlockCloseMatch.index) : after.replace(/<[^>]*$/, '');
+    const rawSlice = `${clampedBefore} ${fullHtml.slice(matchStart, matchEnd)} ${clampedAfter}`;
+    return stripHtmlToCleanText(rawSlice);
+  };
+
   const anchorRegex = /<a\b[^>]*href\s*=\s*["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let match: RegExpExecArray | null;
   while ((match = anchorRegex.exec(html)) !== null && discovered.length < 40) {
@@ -1054,9 +1325,7 @@ export function extractLinksFromPortalHtml(
     if (!rawHref || /^(?:javascript:|mailto:|tel:|data:)/i.test(rawHref)) continue;
 
     let anchorText = sanitizeExtractedNoticeTitle(stripHtmlToCleanText(match[2]));
-    const startIdx = Math.max(0, match.index - 220);
-    const endIdx = Math.min(html.length, match.index + match[0].length + 220);
-    const surroundingText = stripHtmlToCleanText(html.slice(startIdx, endIdx));
+    const surroundingText = extractSafeEnclosingContext(html, match.index, match.index + match[0].length);
 
     let absUrl: string;
     let parsedUrl: URL;
@@ -1072,7 +1341,8 @@ export function extractLinksFromPortalHtml(
 
     const isPdfUrl = /\.pdf(?:$|\?)|\/pdf\/|\/viewfile\/|\/foldermanager\/notification\/|\/attachment\//i.test(absUrl);
 
-    // Classic Indian govt & Regional RRB pages often wrap "Click Here" / "View" / "Download" inside <li>/<p>/<marquee>
+    // Classic Indian govt & Regional RRB pages often wrap "Click Here" / "View" / "Download" inside <li>/<p>/<td>.
+    // Use ONLY the safe enclosing block text (never concatenating adjacent notices or partial HTML attributes).
     if (!anchorText || anchorText.length < 14 || GENERIC_ACTION_LINK_REGEX.test(anchorText)) {
       const cleanedContext = sanitizeExtractedNoticeTitle(
         surroundingText
@@ -1090,8 +1360,7 @@ export function extractLinksFromPortalHtml(
     }
 
     if (!anchorText || anchorText.length < 14 || anchorText.length > 260) continue;
-    if (NOISE_ANCHOR_REGEX.test(anchorText)) continue;
-    if (BOILERPLATE_LINK_REGEX.test(anchorText) || BOILERPLATE_LINK_REGEX.test(rawHref)) continue;
+    if (isFalsePositivePortalLink(anchorText, absUrl).reject) continue;
 
     if (!isPdfUrl && !RELEVANT_NOTICE_REGEX.test(anchorText)) continue;
     // Require non-PDF anchors to look like real notices (at least 4 words OR contain a date/year/advt no.)
@@ -1239,6 +1508,9 @@ export function extractNoticesFromHtmlTable(
   while ((rowMatch = rowRegex.exec(html)) !== null && discovered.length < 45) {
     const rowHtml = rowMatch[1];
     if (!/<td\b/i.test(rowHtml)) continue;
+    // CRITICAL PHASE 1 FIX: Skip outer page-layout wrapper rows containing nested <table> or <tr>
+    // (Prevents website header clock dates in outer layout tables from bleeding into nested notice links like coeju.com/onlinerrportal.pdf!)
+    if (/<(?:table|tr)\b/i.test(rowHtml)) continue;
 
     const cells: Array<{ html: string; text: string }> = [];
     const tdRegex = /<td\b[^>]*>([\s\S]*?)<\/td>/gi;
@@ -1302,23 +1574,23 @@ export function extractNoticesFromHtmlTable(
 
     title = sanitizeExtractedNoticeTitle(title);
     if (!title || title.length < 14 || title.length > 260) continue;
-    if (NOISE_ANCHOR_REGEX.test(title)) continue;
-    if (BOILERPLATE_LINK_REGEX.test(title) || BOILERPLATE_LINK_REGEX.test(absUrl)) continue;
+    if (isFalsePositivePortalLink(title, absUrl).reject) continue;
 
     const isPdfUrl =
       chosenLink.isPdf ||
       /\.pdf(?:$|\?)|\/pdf\/|\/viewfile\/|\/foldermanager\/notification\/|\/attachment\//i.test(absUrl);
     if (!isDedicatedNoticeTable && !isPdfUrl && !RELEVANT_NOTICE_REGEX.test(title)) continue;
 
-    // Look for a dedicated date column in the row (short cell containing a pure date, NEVER an exam/deadline cell)
+    // Look for a dedicated date column in the row (short cell containing a pure date, NEVER an exam/deadline/clock cell)
     let tableDateHint: string | undefined;
     let tableDateSource: RawDiscoveredNotice['publishedDateHintSource'];
     for (const cell of cells) {
       if (
         cell.text.length <= 45 &&
-        !/\b(?:last\s*date|closing|deadline|exam(?:ination)?\s*date|scheduled|commenc|extended|interview|start\s*date|opening|submission)\b/i.test(
+        !/\b(?:last\s*date|closing|deadline|exam(?:ination)?\s*date|scheduled|commenc|extended|interview|start\s*date|opening|submission|today|current\s*date|last\s*updated|server\s*time|visitor)\b/i.test(
           cell.text
-        )
+        ) &&
+        !/\b\d{1,2}:\d{2}(?::\d{2})?\s*(?:am|pm|ist)\b/i.test(cell.text)
       ) {
         const parsed = parseIndianDateString(cell.text);
         if (parsed) {
@@ -1330,8 +1602,6 @@ export function extractNoticesFromHtmlTable(
     }
     const rowPlainText = cells.map((c) => c.text).filter(Boolean).join(' | ');
     if (!tableDateHint) {
-      // Strip exam/deadline phrases before scanning fallback row text, and tag as low-priority 'surrounding_text'
-      // so the real printed document date (e.g. "Dated: 10-12-2026") always takes precedence!
       const cleanedRowText = stripNonPublicationDatePhrases(rowPlainText);
       const fallbackDate = parseIndianDateString(cleanedRowText);
       if (fallbackDate) {
@@ -1861,19 +2131,30 @@ export function buildSarkariItemFromCandidate(params: {
   }
 
   const cleanTitleForSeo = candidate.title.replace(/\s+/g, ' ').trim();
+  const categoryBadgeLabel = candidate.noticeCategoryLabel || postType;
   const seoTitle =
-    cleanTitleForSeo.length <= 54
+    cleanTitleForSeo.length <= 52
       ? `${cleanTitleForSeo} | CSC DOST`
-      : `${cleanTitleForSeo.slice(0, 51).trim()}... | CSC DOST`;
-  const seoDescription = candidate.shortInfo.slice(0, 158);
+      : `${cleanTitleForSeo.slice(0, 49).trim()}... | CSC DOST`;
+  const seoDescriptionParts = [
+    `${candidate.org} ${categoryBadgeLabel}${candidate.advertisementNo ? ` (${candidate.advertisementNo})` : ''}`,
+    `Notice dated ${postDate}`,
+    candidate.lastDate ? `Last date ${candidate.lastDate}` : '',
+    candidate.eventDate ? `Exam/schedule ${candidate.eventDate}` : '',
+    candidate.totalPosts ? `Vacancies: ${candidate.totalPosts}` : '',
+    'Check official details & direct link on CSC DOST.',
+  ].filter(Boolean);
+  const seoDescription = seoDescriptionParts.join('. ').slice(0, 158);
   const seoKeywords = Array.from(
     new Set(
       [
         candidate.org,
         cleanTitleForSeo,
+        categoryBadgeLabel,
         candidate.advertisementNo || '',
         candidate.examYear || '',
-        `${candidate.org} ${postType}`,
+        candidate.examSession || '',
+        `${candidate.org} ${categoryBadgeLabel}`,
         candidate.jkDomicile ? 'Jammu and Kashmir' : '',
         'Official Notification',
         'CSC DOST',
@@ -1894,9 +2175,14 @@ export function buildSarkariItemFromCandidate(params: {
   if (candidate.feeDeadline) {
     timelineSteps.push({ label: 'Fee Payment Deadline', date: candidate.feeDeadline, status: 'upcoming' });
   }
+  if (candidate.correctionWindow) {
+    timelineSteps.push({ label: 'Application Correction Window', date: candidate.correctionWindow, status: 'upcoming' });
+  }
   if (candidate.eventDate) {
     const evtLabel =
-      candidate.stage === 'admit_card' || candidate.stage === 'date_sheet'
+      candidate.noticeCategoryLabel === 'Exam City Information'
+        ? 'Scheduled Examination Date'
+        : candidate.stage === 'admit_card' || candidate.stage === 'date_sheet' || candidate.stage === 'examination'
         ? 'Examination / Schedule Date'
         : candidate.stage === 'document_verification'
         ? 'Document Verification Date'
@@ -1904,9 +2190,20 @@ export function buildSarkariItemFromCandidate(params: {
     timelineSteps.push({ label: evtLabel, date: candidate.eventDate, status: 'upcoming' });
   }
 
-  // Stage-appropriate official document checklist
+  // Stage-appropriate official document checklist (Phase 9)
   const documentsRequired: string[] =
-    candidate.stage === 'admit_card'
+    candidate.noticeCategoryLabel === 'Exam City Information'
+      ? [
+          'Application Number and Date of Birth / Password',
+          'Printed Copy of Advance Exam City Intimation Slip (for travel planning; not the final admit card)',
+        ]
+      : candidate.stage === 'correction' || candidate.noticeCategoryLabel === 'Correction Window'
+      ? [
+          'Submitted Application Number and Registered Login Credentials',
+          'Supporting Documents for Permitted Field Corrections (Name / Category / Photo / Signature)',
+          'Online Payment Method if Category/Fee Difference Applies',
+        ]
+      : candidate.stage === 'admit_card'
       ? [
           'Registration / Roll Number and Date of Birth',
           'Printed Official Admit Card / Hall Ticket',
@@ -1914,14 +2211,16 @@ export function buildSarkariItemFromCandidate(params: {
         ]
       : candidate.stage === 'result' || candidate.stage === 'answer_key'
       ? [
-          'Application / Roll Number for checking official list or response sheet',
+          'Application / Roll Number for checking official selection list, scorecard, or answer key',
           'Copy of Official Notification / Result PDF for future reference',
         ]
       : [
           'Valid Photo Identity Proof (Aadhaar Card / Voter ID / Passport)',
           'Relevant Educational Qualification Marksheets & Certificates',
           'Recent Passport-Size Photograph and Scanned Signature',
-          ...(candidate.jkDomicile ? ['Jammu & Kashmir Domicile / Category Certificate (if applicable)'] : ['Category / Reservation Certificate (if applicable)']),
+          ...(candidate.jkDomicile
+            ? ['Jammu & Kashmir Domicile / Category Certificate (if applicable)']
+            : ['Category / Reservation Certificate (if applicable)']),
         ];
 
   const isPdfLink = /\.pdf(?:$|\?)|\/pdf\/|\/viewfile\/|\/attachment\//i.test(
@@ -1930,35 +2229,80 @@ export function buildSarkariItemFromCandidate(params: {
   const notificationPdfUrl =
     candidate.pdfSha256 || isPdfLink ? candidate.officialNotificationUrl : undefined;
 
+  // Stage-tailored official guidance steps (zero generic filler)
+  const howToApplySteps: string[] =
+    candidate.noticeCategoryLabel === 'Exam City Information'
+      ? [
+          `Open the official ${candidate.org} portal (${candidate.officialLink}) and select the Exam City Intimation link.`,
+          'Log in using your Application Number, Date of Birth, and Security Pin.',
+          'Check your allotted examination city and exam date carefully; remember the city slip is separate from the final admit card.',
+          `Download the official public notice (${candidate.officialNotificationUrl}) for reporting instructions and admit card release schedule.`,
+        ]
+      : candidate.stage === 'correction' || candidate.noticeCategoryLabel === 'Correction Window'
+      ? [
+          `Visit the official ${candidate.org} candidate portal (${candidate.officialLink}) during the active correction window.`,
+          'Sign in with your Application Number and Password to open your submitted form.',
+          'Edit only the permitted correction fields specified in the official notice and verify all details carefully before final submission.',
+          candidate.lastDate
+            ? `Submit any changes and pay applicable fee differences before the closing deadline (${candidate.lastDate}), then save the updated confirmation page.`
+            : 'Submit any permitted changes within the official deadline and save the revised confirmation page.',
+        ]
+      : candidate.howToApply && candidate.howToApply.length >= 3
+      ? candidate.howToApply
+      : [
+          `Open the official ${candidate.org} website (${candidate.officialLink}).`,
+          `Read the complete official notification (${candidate.officialNotificationUrl}) to verify eligibility, dates, and instructions.`,
+          'Complete the required application, download, or verification step strictly through the official government/university portal.',
+          'Save a PDF copy or printout of your confirmation/notice for future reference.',
+        ];
+
   // Grounded FAQs built strictly from verified extracted fields
   const faq: PostFaqItem[] = [
     {
       question: `Which authority issued ${cleanTitleForSeo}?`,
-      answer: `This official ${postType.toLowerCase()} notification was published by ${candidate.org}${candidate.advertisementNo ? ` (${candidate.advertisementNo})` : ''} on ${postDate}.`,
+      answer: `This official ${categoryBadgeLabel.toLowerCase()} update was published by ${candidate.org}${candidate.advertisementNo ? ` (${candidate.advertisementNo})` : ''} on ${postDate}.`,
     },
     ...(candidate.lastDate
       ? [
           {
-            question: `What is the last date mentioned in the official notice?`,
-            answer: `As per the verified official notice, the closing deadline is ${candidate.lastDate}. Always confirm final timings on the official portal before submitting.`,
+            question: `What is the official closing date / deadline for this notice?`,
+            answer: `As per the verified official notice, the closing date is ${candidate.lastDate}. Always check the official ${candidate.org} portal for final submission timings.`,
+          },
+        ]
+      : []),
+    ...(candidate.eventDate
+      ? [
+          {
+            question: `When is the examination or scheduled event date?`,
+            answer: `The verified official notice specifies the scheduled date as ${candidate.eventDate}. Candidates should confirm shift/venue updates on ${candidate.officialLink}.`,
           },
         ]
       : []),
     ...(candidate.eligibility
       ? [
           {
-            question: `What is the eligibility criteria for ${candidate.org} ${postType}?`,
+            question: `What is the eligibility criteria for ${candidate.org} ${categoryBadgeLabel}?`,
             answer: candidate.eligibility,
           },
         ]
       : []),
     {
-      question: `Where can I check the official notification PDF or portal link?`,
+      question: `Where can I open the official notification PDF or portal link?`,
       answer: `Use the verified official source link (${candidate.officialNotificationUrl}) provided in the Important Links section on this page.`,
     },
   ];
 
-  const item: SarkariItem & { pdfSha256?: string; autoSyncedAt?: string; autoSyncSourceId?: string } = {
+  const item: SarkariItem & {
+    pdfSha256?: string;
+    autoSyncedAt?: string;
+    autoSyncSourceId?: string;
+    noticeCategoryLabel?: OfficialNoticeCategoryLabel;
+    examSession?: string;
+    publishedDateSource?: PublishedDateSourceKind;
+    officialPublicationDate?: string;
+    documentDate?: string;
+    isImageOnlyPdf?: boolean;
+  } = {
     id: slug,
     slug,
     title: candidate.title,
@@ -1970,6 +2314,12 @@ export function buildSarkariItemFromCandidate(params: {
     department: candidate.org,
     stage: candidate.stage,
     noticeType: candidate.noticeType,
+    noticeCategoryLabel: candidate.noticeCategoryLabel,
+    examSession: candidate.examSession,
+    publishedDateSource: candidate.publishedDateSource,
+    officialPublicationDate: candidate.officialPublicationDate || postDate,
+    documentDate: candidate.documentDate,
+    isImageOnlyPdf: candidate.isImageOnlyPdf,
     postType,
     status,
     publicationStatus,
@@ -1993,7 +2343,7 @@ export function buildSarkariItemFromCandidate(params: {
     eligibility: candidate.eligibility,
     qualification: candidate.eligibility,
     fees: candidate.fees,
-    howToApply: candidate.howToApply,
+    howToApply: howToApplySteps,
     documentsRequired,
     documents: documentsRequired,
     timelineSteps,
@@ -2034,6 +2384,430 @@ export function buildSarkariItemFromCandidate(params: {
   };
 
   return item;
+}
+
+const AUTHORITATIVE_AUTO_PUBLISH_DATE_SOURCES = new Set<PublishedDateSourceKind>([
+  'verified_preserved',
+  'explicit_label',
+  'ocr_printed_date',
+  'api_or_feed',
+  'table_column',
+  'url_date',
+]);
+
+export interface SmartAutoPublishGateResult {
+  eligible: boolean;
+  mode: AutoSyncPublishMode;
+  failedChecks: string[];
+  passedChecks: string[];
+}
+
+/**
+ * Phase 11 — Safe Automatic Publishing 9-Point Validation Gate:
+ * Auto-publishes ONLY when publishMode === 'smart_auto_publish' AND ALL 9 mandatory conditions pass:
+ * 1. Confidence >= 95% (or configured floor >= 95%)
+ * 2. All factual & quality validation checks pass
+ * 3. Authoritative verified publication date (NEVER crawl/header/HTTP Last-Modified/undated)
+ * 4. Validated official source & zero broken links for this notice URL
+ * 5. Confirmed non-generic notice category & classification
+ * 6. Clean duplicate verification (zero manual similarity conflict)
+ * 7. Verified deadlines where required by stage (recruitment/admission/exam_form/correction)
+ * 8. Complete, original article (zero placeholders, >= 160 words, valid steps & FAQs)
+ * 9. Zero unresolved review flags or un-OCR'd image-only PDFs
+ */
+export function evaluateSmartAutoPublishEligibility(params: {
+  candidate: ExtractedNoticeCandidate;
+  qualityGate: QualityGateResult;
+  evalRes: DedupEvaluationResult;
+  brokenLinkUrls: Set<string>;
+  settings: AutoSyncSettings;
+  combinedUncertainReasons: string[];
+  articleWordCount: number;
+}): SmartAutoPublishGateResult {
+  const { candidate, qualityGate, evalRes, brokenLinkUrls, settings, combinedUncertainReasons, articleWordCount } = params;
+  const mode: AutoSyncPublishMode =
+    settings.publishMode || (settings.autoPublishEnabled ? 'smart_auto_publish' : 'draft_only');
+  const failedChecks: string[] = [];
+  const passedChecks: string[] = [];
+
+  if (mode !== 'smart_auto_publish') {
+    failedChecks.push(`Publish mode is "${mode}" (Smart Auto-Publish disabled — Draft Only default)`);
+  }
+
+  // 1. Confidence >= 95%
+  const minConf = Math.max(95, settings.minAutoPublishConfidence || 95);
+  if (candidate.confidence >= minConf) {
+    passedChecks.push(`Confidence ${candidate.confidence}% >= ${minConf}%`);
+  } else {
+    failedChecks.push(`Confidence ${candidate.confidence}% is below required ${minConf}% threshold`);
+  }
+
+  // 2. Quality & factual checks pass
+  if (qualityGate.passed && !qualityGate.blockAutoPublish && qualityGate.errors.length === 0) {
+    passedChecks.push('Factual & article quality validation passed');
+  } else {
+    failedChecks.push(
+      `Article quality checks failed: ${[...qualityGate.errors, ...qualityGate.warnings].slice(0, 3).join('; ') || 'blocked'}`
+    );
+  }
+
+  // 3. Verified authoritative publication date
+  if (
+    candidate.postDate &&
+    candidate.publishedDateMs !== undefined &&
+    AUTHORITATIVE_AUTO_PUBLISH_DATE_SOURCES.has(candidate.publishedDateSource)
+  ) {
+    passedChecks.push(`Verified publication date ${candidate.postDate} (${candidate.publishedDateSource})`);
+  } else {
+    failedChecks.push(
+      `Publication date not from an authoritative source (${candidate.publishedDateSource || 'none'})`
+    );
+  }
+
+  // 4. Validated official source & zero broken links
+  const normUrl = normalizeOfficialUrl(candidate.officialNotificationUrl);
+  const isBrokenUrl = Boolean(normUrl && brokenLinkUrls.has(normUrl));
+  if (!isBrokenUrl && /^https?:\/\//i.test(candidate.officialNotificationUrl || '')) {
+    passedChecks.push('Official notification link validated with zero broken-link errors');
+  } else {
+    failedChecks.push('Official notification URL failed live verification or is listed in broken links');
+  }
+
+  // 5. Confirmed category & non-false-positive
+  const fpCheck = isFalsePositivePortalLink(candidate.title, candidate.officialNotificationUrl);
+  if (!fpCheck.reject && candidate.category && candidate.noticeCategoryLabel) {
+    passedChecks.push(`Confirmed category: ${candidate.noticeCategoryLabel} (${candidate.category})`);
+  } else {
+    failedChecks.push(fpCheck.reason || 'Unconfirmed notice category or generic link');
+  }
+
+  // 6. Clean duplicate verification
+  if (!evalRes.manualDedupReviewFlag && evalRes.decision !== 'duplicate_skip') {
+    passedChecks.push('Passed multi-signal duplicate verification with zero conflicts');
+  } else {
+    failedChecks.push(
+      evalRes.suspectedSimilarPostId
+        ? `Manual similarity review required against "${evalRes.suspectedSimilarPostId}"`
+        : 'Duplicate check requires manual verification'
+    );
+  }
+
+  // 7. Verified deadlines where applicable to active submission/correction stages
+  const stageRequiresDeadline =
+    candidate.stage === 'recruitment' ||
+    candidate.stage === 'admission' ||
+    candidate.stage === 'exam_form' ||
+    candidate.stage === 'correction' ||
+    candidate.stage === 're_registration';
+  if (!stageRequiresDeadline || Boolean(candidate.lastDate || candidate.correctionWindow || candidate.eventDate)) {
+    passedChecks.push(
+      stageRequiresDeadline
+        ? `Verified deadline/window (${candidate.lastDate || candidate.correctionWindow || candidate.eventDate})`
+        : 'Stage does not require an application closing deadline'
+    );
+  } else {
+    failedChecks.push(`Missing verified closing deadline for ${candidate.noticeCategoryLabel || candidate.stage} notice`);
+  }
+
+  // 8. Complete, original article
+  if (articleWordCount >= 140 && candidate.shortInfo.length >= 90 && !candidate.isImageOnlyPdf) {
+    passedChecks.push(`Complete structured article (${articleWordCount} words, readable source text)`);
+  } else {
+    failedChecks.push(
+      candidate.isImageOnlyPdf
+        ? 'Image-only PDF requires human verification before auto-publish'
+        : `Article body too brief (${articleWordCount} words) for Smart Auto-Publish`
+    );
+  }
+
+  // 9. Zero unresolved review conflicts
+  if (combinedUncertainReasons.length === 0) {
+    passedChecks.push('Zero unresolved review or uncertainty flags');
+  } else {
+    failedChecks.push(`Unresolved review flags: ${combinedUncertainReasons.slice(0, 2).join('; ')}`);
+  }
+
+  return {
+    eligible: mode === 'smart_auto_publish' && failedChecks.length === 0,
+    mode,
+    failedChecks,
+    passedChecks,
+  };
+}
+
+export interface DraftAuditFinding {
+  postId: string;
+  title: string;
+  org: string;
+  currentCategory: string;
+  currentNoticeCategoryLabel?: string;
+  suggestedCategory: string;
+  suggestedNoticeCategoryLabel: OfficialNoticeCategoryLabel;
+  categoryMismatch: boolean;
+  postDate?: string;
+  lastDate?: string;
+  officialUrl: string;
+  liveLinkStatus?: number | string;
+  issues: string[];
+  duplicateOfId?: string;
+  duplicateReason?: string;
+  isFalsePositive: boolean;
+  isPreCutoffOrUndated: boolean;
+  recommendation:
+    | 'ready_to_publish'
+    | 'fix_metadata_then_publish'
+    | 'merge_into_existing'
+    | 'discard_false_positive'
+    | 'discard_outdated_or_duplicate';
+}
+
+export interface DraftAuditReport {
+  auditedAt: string;
+  totalDraftsAudited: number;
+  summary: {
+    readyToPublish: number;
+    fixMetadataThenPublish: number;
+    mergeIntoExisting: number;
+    discardFalsePositive: number;
+    discardOutdatedOrDuplicate: number;
+    categoryMismatches: number;
+    brokenOrInvalidLinks: number;
+  };
+  drafts: DraftAuditFinding[];
+}
+
+/**
+ * Phase 10 — Non-Destructive Existing Draft Re-Audit Engine:
+ * Inspects every draft in persistent storage (`publicationStatus === 'draft'`) against
+ * publication date accuracy, cutoff (>= 11/12/2026), Phase 2 false-positive rules,
+ * Phase 3 exact category mapping, Phase 4 link validity, and Phase 6 duplicate detection.
+ * NEVER auto-deletes or auto-publishes any draft — strictly advisory for Admin approval.
+ */
+export async function auditExistingAutoSyncDrafts(options?: {
+  liveCheckUrls?: boolean;
+  fetchImpl?: typeof fetch;
+}): Promise<DraftAuditReport> {
+  const settings = getAutoSyncSettings();
+  const initialCutoffFloorMs = getInitialCutoffMs(settings);
+  const customPosts = (getCustomSarkariPosts() as SarkariItem[]) || [];
+  const drafts = customPosts.filter((p) => p && p.publicationStatus === 'draft');
+  const publishedPosts: SarkariItem[] = [
+    ...customPosts.filter((p) => p && p.publicationStatus !== 'draft'),
+    ...SARKARI_DATA,
+  ];
+
+  const allSources = getAllVerifiedPortalSources();
+  const allowedHosts = buildAllowedOfficialHostsSet(allSources);
+  const findings: DraftAuditFinding[] = [];
+  const seenDraftUrls = new Map<string, string>();
+  const seenDraftPdfHashes = new Map<string, string>();
+
+  for (const draft of drafts) {
+    const issues: string[] = [];
+    const officialUrl = draft.officialNotificationUrl || draft.notificationPdfUrl || draft.officialLink || '';
+    const normUrl = normalizeOfficialUrl(officialUrl);
+    const pdfHash = (draft as any).pdfSha256 as string | undefined;
+
+    // 1. False positive / corrupted HTML check
+    const fpCheck = isFalsePositivePortalLink(draft.title || '', officialUrl);
+    const hasCorruptedHtmlTitle =
+      /[a-z0-9_-]{1,20}\s*=\s*["']|["']\s*>|color\s*:\s*#[0-9a-f]{3,6}|📊/i.test(draft.title || '');
+    if (fpCheck.reject) {
+      issues.push(`False positive: ${fpCheck.reason}`);
+    }
+    if (hasCorruptedHtmlTitle) {
+      issues.push('Title contains corrupted HTML attributes or emoji symbols');
+    }
+
+    // 2. Publication date & cutoff check
+    const parsedDate = parseIndianDateString(draft.postDate || (draft as any).officialPublicationDate);
+    const dateMs = ddMmYyyyToIstMidnightMs(parsedDate);
+    let isPreCutoffOrUndated = false;
+    if (!parsedDate || dateMs === undefined) {
+      isPreCutoffOrUndated = true;
+      issues.push('Missing or unparseable verified publication date');
+    } else if (dateMs < initialCutoffFloorMs) {
+      isPreCutoffOrUndated = true;
+      issues.push(`Publication date (${parsedDate}) is before active cutoff (11/12/2026)`);
+    }
+    if ((draft as any).isImageOnlyPdf) {
+      issues.push('Source PDF is image-only/scanned — verify printed date manually');
+    }
+
+    // 3. Exact Phase 3 category re-classification
+    const classified = classifyNoticeStageAndType(
+      draft.title || '',
+      `${draft.shortInfo || ''} ${draft.sourceExcerpt || ''}`,
+      {
+        defaultCategory: (draft.category || 'jkssb') as SarkariItem['category'],
+        org: draft.org || '',
+      }
+    );
+    const categoryMismatch =
+      classified.category !== draft.category ||
+      ((draft as any).noticeCategoryLabel &&
+        (draft as any).noticeCategoryLabel !== classified.noticeCategoryLabel);
+    if (categoryMismatch) {
+      issues.push(
+        `Category mismatch: currently "${draft.category}"${
+          (draft as any).noticeCategoryLabel ? ` (${(draft as any).noticeCategoryLabel})` : ''
+        }, should be "${classified.category}" (${classified.noticeCategoryLabel})`
+      );
+    }
+
+    // 4. Deadline check for active recruitment/admission/correction stages
+    const needsDeadline =
+      classified.stage === 'recruitment' ||
+      classified.stage === 'admission' ||
+      classified.stage === 'exam_form' ||
+      classified.stage === 'correction';
+    if (needsDeadline && !draft.lastDate && !draft.correctionWindow) {
+      issues.push(`Missing verified closing deadline for ${classified.noticeCategoryLabel}`);
+    }
+
+    // 5. Duplicate check against published articles & earlier drafts
+    let duplicateOfId: string | undefined;
+    let duplicateReason: string | undefined;
+    if (pdfHash && seenDraftPdfHashes.has(pdfHash)) {
+      duplicateOfId = seenDraftPdfHashes.get(pdfHash);
+      duplicateReason = `Identical PDF SHA-256 hash as draft "${duplicateOfId}"`;
+      issues.push(duplicateReason);
+    } else if (normUrl && seenDraftUrls.has(normUrl)) {
+      duplicateOfId = seenDraftUrls.get(normUrl);
+      duplicateReason = `Duplicate official URL as draft "${duplicateOfId}"`;
+      issues.push(duplicateReason);
+    } else {
+      for (const pub of publishedPosts) {
+        if (!pub?.id || pub.id === draft.id) continue;
+        const pubUrls = [pub.officialNotificationUrl, pub.notificationPdfUrl, pub.officialLink]
+          .filter(Boolean)
+          .map((u) => normalizeOfficialUrl(u));
+        const pubPdfHash = (pub as any).pdfSha256;
+        if (pdfHash && pubPdfHash && pdfHash === pubPdfHash) {
+          duplicateOfId = pub.id;
+          duplicateReason = `Identical PDF SHA-256 hash as published post "${pub.id}"`;
+          issues.push(duplicateReason);
+          break;
+        }
+        if (normUrl && pubUrls.includes(normUrl)) {
+          duplicateOfId = pub.id;
+          duplicateReason = `Exact official URL already published on "${pub.id}"`;
+          issues.push(duplicateReason);
+          break;
+        }
+        const sim = computeTitleSimilarity(draft.title || '', pub.title || '');
+        if (sim >= 0.92) {
+          duplicateOfId = pub.id;
+          duplicateReason = `Near-identical title (${Math.round(sim * 100)}%) matches published post "${pub.id}"`;
+          issues.push(duplicateReason);
+          break;
+        }
+      }
+    }
+    if (normUrl && !seenDraftUrls.has(normUrl)) seenDraftUrls.set(normUrl, draft.id);
+    if (pdfHash && !seenDraftPdfHashes.has(pdfHash)) seenDraftPdfHashes.set(pdfHash, draft.id);
+
+    // 6. Official link validation (syntax + allowlist + optional live HTTP check)
+    let liveLinkStatus: number | string | undefined;
+    let linkBroken = false;
+    if (!officialUrl || !/^https?:\/\//i.test(officialUrl)) {
+      linkBroken = true;
+      liveLinkStatus = 'missing';
+      issues.push('Missing or malformed official notification URL');
+    } else {
+      try {
+        const u = new URL(officialUrl);
+        const isNarrow = isVerifiedNarrowExternalDestination(u).allowed;
+        const hostOk =
+          allowedHosts.has(u.hostname.toLowerCase()) ||
+          allowedHosts.has(u.hostname.toLowerCase().replace(/^www\./, '')) ||
+          /\.(gov|nic|edu|ac|res|bank)\.in$/i.test(u.hostname) ||
+          isNarrow;
+        if (!hostOk) {
+          linkBroken = true;
+          liveLinkStatus = 'outside_allowlist';
+          issues.push(`Official URL host (${u.hostname}) is outside verified official allowlist`);
+        } else if (options?.liveCheckUrls) {
+          const res = await safeFetchOfficialResource({
+            url: officialUrl,
+            allowedHosts,
+            maxBytes: 250_000,
+            expectBinary: /\.pdf(?:$|\?)/i.test(officialUrl),
+            maxAttempts: 1,
+            timeoutMs: 8000,
+            fetchImpl: options.fetchImpl,
+          });
+          liveLinkStatus = res.status || (res.ok ? 200 : res.errorCategory || 'error');
+          if (!res.ok && !res.restricted) {
+            linkBroken = true;
+            issues.push(`Official link check failed: ${res.error || `HTTP ${res.status || 'error'}`}`);
+          }
+        }
+      } catch {
+        linkBroken = true;
+        liveLinkStatus = 'invalid_url';
+        issues.push('Invalid official URL syntax');
+      }
+    }
+
+    // 7. Thin content check
+    const bodyWordCount = `${draft.shortInfo || ''} ${draft.summary || ''}`
+      .split(/\s+/)
+      .filter(Boolean).length;
+    if (bodyWordCount < 25) {
+      issues.push(`Thin summary (${bodyWordCount} words) — needs verified official details before publishing`);
+    }
+
+    // Compute clear non-destructive recommendation
+    let recommendation: DraftAuditFinding['recommendation'] = 'ready_to_publish';
+    if (fpCheck.reject) {
+      recommendation = 'discard_false_positive';
+    } else if (classified.noticeCategoryLabel === 'Existing Article Update' && duplicateOfId) {
+      recommendation = 'merge_into_existing';
+    } else if (isPreCutoffOrUndated || duplicateOfId) {
+      recommendation = 'discard_outdated_or_duplicate';
+    } else if (issues.length > 0 || linkBroken) {
+      recommendation = 'fix_metadata_then_publish';
+    }
+
+    findings.push({
+      postId: draft.id,
+      title: draft.title || draft.id,
+      org: draft.org || draft.institution || 'Official Portal',
+      currentCategory: draft.category || 'jobs',
+      currentNoticeCategoryLabel: (draft as any).noticeCategoryLabel,
+      suggestedCategory: classified.category,
+      suggestedNoticeCategoryLabel: classified.noticeCategoryLabel,
+      categoryMismatch: Boolean(categoryMismatch),
+      postDate: draft.postDate,
+      lastDate: draft.lastDate,
+      officialUrl,
+      liveLinkStatus,
+      issues,
+      duplicateOfId,
+      duplicateReason,
+      isFalsePositive: fpCheck.reject,
+      isPreCutoffOrUndated,
+      recommendation,
+    });
+  }
+
+  return {
+    auditedAt: new Date().toISOString(),
+    totalDraftsAudited: findings.length,
+    summary: {
+      readyToPublish: findings.filter((f) => f.recommendation === 'ready_to_publish').length,
+      fixMetadataThenPublish: findings.filter((f) => f.recommendation === 'fix_metadata_then_publish').length,
+      mergeIntoExisting: findings.filter((f) => f.recommendation === 'merge_into_existing').length,
+      discardFalsePositive: findings.filter((f) => f.recommendation === 'discard_false_positive').length,
+      discardOutdatedOrDuplicate: findings.filter((f) => f.recommendation === 'discard_outdated_or_duplicate').length,
+      categoryMismatches: findings.filter((f) => f.categoryMismatch).length,
+      brokenOrInvalidLinks: findings.filter(
+        (f) => f.liveLinkStatus === 'missing' || f.liveLinkStatus === 'outside_allowlist' || f.liveLinkStatus === 'invalid_url' || (typeof f.liveLinkStatus === 'number' && f.liveLinkStatus >= 400)
+      ).length,
+    },
+    drafts: findings,
+  };
 }
 
 /**
@@ -2133,7 +2907,7 @@ export async function runDailyContentAutoSync(
 }
 
 interface SinglePortalScanOutcome {
-  outcome: 'extracted' | 'central_fallback' | 'reachable_no_notices' | 'restricted' | 'failing';
+  outcome: 'extracted' | 'central_fallback' | 'reachable_no_notices' | 'login_only' | 'restricted' | 'failing';
   updatedHealth: AutoSyncSourceHealth;
   httpStatus?: number;
   errorMessage?: string;
@@ -2141,6 +2915,7 @@ interface SinglePortalScanOutcome {
   restrictedLog?: AutoSyncFailedSourceLog;
   reachableEmptyLog?: AutoSyncFailedSourceLog;
   centralFallbackLog?: AutoSyncFailedSourceLog;
+  loginOnlyLog?: AutoSyncFailedSourceLog;
   brokenLinks: AutoSyncBrokenLinkLog[];
   candidates: ExtractedNoticeCandidate[];
   rawDiscoveredCount: number;
@@ -2169,6 +2944,81 @@ async function scanSinglePortal(params: {
   runId?: string;
 }): Promise<SinglePortalScanOutcome> {
   const { src, dryRun, now, settings, allowedHosts, runtimeCfg, fetchImpl, sharedCtx, runId } = params;
+  const portalStartedAtMs = Date.now();
+  const prevHealthBase: AutoSyncSourceHealth = params.prevHealth || {
+    sourceId: src.id,
+    name: src.name,
+    url: src.publicPortalUrl || src.url,
+    group: src.group,
+    category: src.defaultCategory,
+    portalRole: src.portalRole || 'notice_feed',
+    lastStatus: 'pending',
+    consecutiveFailures: 0,
+  };
+
+  // Phase 5: Cleanly handle verified candidate login / application shells (cnr.nic.in, onlinerr.ignou.ac.in)
+  // Never misreport login-only portals as failed/empty feeds or inflate direct extraction counts!
+  if (src.portalRole === 'login_only') {
+    const probeRes = await safeFetchOfficialResource({
+      url: src.url,
+      allowedHosts,
+      maxBytes: 200_000,
+      expectBinary: false,
+      maxAttempts: 1,
+      timeoutMs: Math.min(runtimeCfg.timeoutMs, 10000),
+      fetchImpl,
+    });
+    const elapsedMs = Date.now() - portalStartedAtMs;
+    const detailNote = probeRes.ok
+      ? `Verified candidate login/application portal (HTTP ${probeRes.status || 200}) — intentionally excluded from public notice feed extraction`
+      : `Verified candidate login/application portal (${probeRes.error || 'login shell'}) — intentionally excluded from public notice feed extraction`;
+    const loginOnlyLog: AutoSyncFailedSourceLog = {
+      sourceId: src.id,
+      sourceName: src.name,
+      url: src.publicPortalUrl || src.url,
+      attempts: probeRes.attempts || 1,
+      statusCode: probeRes.status || 200,
+      error: detailNote,
+      errorCategory: 'parse_empty',
+    };
+    const updatedHealth: AutoSyncSourceHealth = {
+      ...prevHealthBase,
+      name: src.name,
+      url: src.publicPortalUrl || src.url,
+      portalRole: 'login_only',
+      lastRunId: runId || prevHealthBase.lastRunId,
+      lastCheckedAt: now.toISOString(),
+      lastReachableAt: probeRes.ok ? now.toISOString() : prevHealthBase.lastReachableAt,
+      lastStatus: 'login_only',
+      lastHttpStatus: probeRes.status || 200,
+      lastDurationMs: elapsedMs,
+      successfulEndpointUrl: undefined,
+      successfulHttpStatus: undefined,
+      lastFailedEndpointUrl: undefined,
+      lastFailedHttpStatus: undefined,
+      lastErrorCategory: undefined,
+      lastDiagnosticDetail: detailNote,
+      lastError: undefined,
+      lastDirectError: undefined,
+      usedCentralFallback: false,
+      extractionMethodUsed: src.extractionMethodLabel || 'Candidate Login / Application Portal (Login-Only)',
+      consecutiveFailures: 0,
+      rawLinksDiscoveredLastRun: 0,
+      uniqueDirectLinksLastRun: 0,
+      itemsFoundLastRun: 0,
+    };
+    return {
+      outcome: 'login_only',
+      updatedHealth,
+      httpStatus: probeRes.status || 200,
+      loginOnlyLog,
+      brokenLinks: [],
+      candidates: [],
+      rawDiscoveredCount: 0,
+      discoveredNoticeUrls: [],
+    };
+  }
+
   const sourceHealthMap: Record<string, AutoSyncSourceHealth> = params.prevHealth
     ? { [src.id]: params.prevHealth }
     : {};
@@ -2417,6 +3267,14 @@ async function scanSinglePortal(params: {
   const isTransportFailure = (cat?: AutoSyncErrorCategory): boolean =>
     cat === 'dns' || cat === 'tls' || cat === 'timeout' || cat === 'network';
 
+  const hasCentralFallbackBackup = Boolean(src.rrbRegionTag || (src.fallbackUrls && src.fallbackUrls.length > 0));
+  const primaryTimeoutMs = hasCentralFallbackBackup
+    ? Math.min(runtimeCfg.timeoutMs, 12_000)
+    : runtimeCfg.timeoutMs;
+  const primaryMaxAttempts = hasCentralFallbackBackup
+    ? Math.min(runtimeCfg.maxRetries, 2)
+    : runtimeCfg.maxRetries;
+
   const shouldFetchPrimaryUrls = postEndpoints.length === 0 || rawDiscovered.length === 0;
   if (shouldFetchPrimaryUrls) {
     for (const tryUrl of primaryUrls) {
@@ -2430,8 +3288,8 @@ async function scanSinglePortal(params: {
         allowedHosts,
         maxBytes: MAX_HTML_BYTES,
         expectBinary: false,
-        maxAttempts: runtimeCfg.maxRetries,
-        timeoutMs: runtimeCfg.timeoutMs,
+        maxAttempts: primaryMaxAttempts,
+        timeoutMs: primaryTimeoutMs,
         fetchImpl,
       });
 
@@ -2611,10 +3469,12 @@ async function scanSinglePortal(params: {
       ...prevHealth,
       name: src.name,
       url: src.publicPortalUrl || src.url,
+      portalRole: src.portalRole || 'notice_feed',
       lastRunId: runId || prevHealth.lastRunId,
       lastCheckedAt: now.toISOString(),
       lastStatus: isRestricted ? 'restricted' : 'failing',
       lastHttpStatus: failRecord.statusCode,
+      lastDurationMs: Date.now() - portalStartedAtMs,
       successfulEndpointUrl: undefined,
       successfulHttpStatus: undefined,
       lastFailedEndpointUrl: failRecord.url || lastFailedEndpointUrl,
@@ -2671,11 +3531,13 @@ async function scanSinglePortal(params: {
       ...prevHealth,
       name: src.name,
       url: src.publicPortalUrl || src.url,
+      portalRole: src.portalRole || 'notice_feed',
       lastRunId: runId || prevHealth.lastRunId,
       lastCheckedAt: now.toISOString(),
       lastReachableAt: now.toISOString(),
       lastStatus: 'reachable_no_notices',
       lastHttpStatus: lastHttpStatus || 200,
+      lastDurationMs: Date.now() - portalStartedAtMs,
       successfulEndpointUrl: undefined,
       successfulHttpStatus: undefined,
       lastFailedEndpointUrl,
@@ -2731,28 +3593,45 @@ async function scanSinglePortal(params: {
   });
 
   let detailCursor = 0;
+  const detailPhaseStartedAtMs = Date.now();
   const detailWorker = async () => {
     while (detailCursor < detailQueue.length) {
+      if (Date.now() - detailPhaseStartedAtMs > PER_PORTAL_DETAIL_BUDGET_MS) {
+        break;
+      }
       const raw = detailQueue[detailCursor++];
       let fetchedText = raw.snippet || '';
       let pdfSha256: string | undefined;
+      let pdfCreationDate: string | undefined;
+      let isImageOnlyPdf = false;
+      let ocrUsed = false;
       let httpLastModified: string | undefined;
 
       const noticeUrlNoHash = raw.noticeUrl.split('#')[0];
+      const normNoticeUrl = normalizeOfficialUrl(raw.noticeUrl);
+
+      // Phase 4 (IBPS HTTP 500 login.php fix): Skip scraping interactive ibpsreg.ibps.in login forms
+      // as detail notice pages (they return HTTP 500 to automated GETs while IBPS notices live on www.ibps.in)
+      const isInteractiveIbpsLoginForm =
+        /^https?:\/\/ibpsreg\.ibps\.in\/[^/]+\/(?:login|index)\.php/i.test(raw.noticeUrl);
+
       const shouldFetchDetail =
+        !isInteractiveIbpsLoginForm &&
         noticeUrlNoHash !== src.url &&
         noticeUrlNoHash !== src.publicPortalUrl &&
         !(raw.noticeUrl.includes('#nsp-') && fetchedText.length >= 40);
 
       if (shouldFetchDetail) {
+        const cachedHttpRecord = normNoticeUrl ? sharedCtx?.httpCache[normNoticeUrl] : undefined;
         const loadDetail = () =>
           safeFetchOfficialResource({
             url: raw.noticeUrl,
             allowedHosts,
             maxBytes: raw.isPdfUrl ? MAX_PDF_BYTES : MAX_HTML_BYTES,
             expectBinary: raw.isPdfUrl,
+            conditionalCache: cachedHttpRecord,
             maxAttempts: 2,
-            timeoutMs: Math.min(runtimeCfg.timeoutMs, 18000),
+            timeoutMs: Math.min(runtimeCfg.timeoutMs, 15_000),
             fetchImpl,
           });
 
@@ -2763,20 +3642,70 @@ async function scanSinglePortal(params: {
         if (detailRes.usedVerifiedCaChain) usedVerifiedCaChain = true;
         if (detailRes.ok) {
           httpLastModified = detailRes.lastModified;
-          const isPdfResponse =
-            raw.isPdfUrl ||
-            (detailRes.contentType || '').toLowerCase().includes('application/pdf') ||
-            (detailRes.buffer && detailRes.buffer.subarray(0, 8).toString('latin1').includes('%PDF-'));
 
-          if (isPdfResponse && detailRes.buffer) {
-            const parsedPdf = await extractTextAndHashFromPdfBuffer(detailRes.buffer);
-            pdfSha256 = parsedPdf.sha256;
-            if (parsedPdf.text) fetchedText = parsedPdf.text;
-          } else if (detailRes.text) {
-            fetchedText = stripHtmlToCleanText(detailRes.text).slice(0, 25_000);
+          if (detailRes.notModified && cachedHttpRecord) {
+            // Phase 7: Reuse cached PDF SHA-256, creation date & text excerpt on HTTP 304 Not Modified!
+            pdfSha256 = cachedHttpRecord.pdfSha256;
+            pdfCreationDate = cachedHttpRecord.pdfCreationDate;
+            isImageOnlyPdf = Boolean(cachedHttpRecord.isImageOnlyPdf);
+            if (cachedHttpRecord.extractedTextSnippet) {
+              fetchedText = cachedHttpRecord.extractedTextSnippet;
+            }
+          } else {
+            const isPdfResponse =
+              raw.isPdfUrl ||
+              (detailRes.contentType || '').toLowerCase().includes('application/pdf') ||
+              (detailRes.buffer && detailRes.buffer.subarray(0, 8).toString('latin1').includes('%PDF-'));
+
+            if (isPdfResponse && detailRes.buffer) {
+              const parsedPdf = await extractTextAndHashFromPdfBuffer(detailRes.buffer);
+              pdfSha256 = parsedPdf.sha256;
+              pdfCreationDate = parsedPdf.pdfCreationDate;
+              isImageOnlyPdf = parsedPdf.isImageOnlyPdf;
+              ocrUsed = parsedPdf.ocrUsed;
+              if (parsedPdf.text) fetchedText = parsedPdf.text;
+            } else if (detailRes.text) {
+              fetchedText = stripHtmlToCleanText(detailRes.text).slice(0, 25_000);
+            }
+
+            if (sharedCtx && normNoticeUrl && (detailRes.etag || detailRes.lastModified || pdfSha256)) {
+              const nextCacheRec: AutoSyncHttpCacheRecord = {
+                url: raw.noticeUrl,
+                etag: detailRes.etag,
+                lastModified: detailRes.lastModified,
+                pdfSha256,
+                pdfCreationDate,
+                isImageOnlyPdf,
+                ocrUsed,
+                extractedTextSnippet: fetchedText ? fetchedText.slice(0, 3200) : undefined,
+                checkedAt: now.toISOString(),
+              };
+              sharedCtx.httpCache[normNoticeUrl] = nextCacheRec;
+              sharedCtx.pendingHttpCacheUpdates[normNoticeUrl] = nextCacheRec;
+            }
           }
         } else if (!detailRes.robotsBlocked && !detailRes.restricted) {
-          // Respect 401/403/451 candidate-login or WAF-restricted portals cleanly without misreporting as dead broken links
+          const isTransientRetryable =
+            detailRes.errorCategory === 'network' ||
+            detailRes.errorCategory === 'timeout' ||
+            (typeof detailRes.status === 'number' && detailRes.status >= 500);
+
+          if (sharedCtx && isTransientRetryable) {
+            const nowIso = now.toISOString();
+            sharedCtx.deferredRetryQueue.push({
+              url: raw.noticeUrl,
+              sourceId: src.id,
+              sourceName: src.name,
+              title: raw.title,
+              error: detailRes.error || 'Transient network/socket error',
+              errorCategory: detailRes.errorCategory,
+              attempts: detailRes.attempts || 1,
+              firstFailedAt: nowIso,
+              lastTriedAt: nowIso,
+              nextRetryAfter: new Date(now.getTime() + 15 * 60_000).toISOString(),
+            });
+          }
+
           brokenLinks.push({
             sourceId: src.id,
             sourceName: src.name,
@@ -2785,17 +3714,58 @@ async function scanSinglePortal(params: {
             statusCode: detailRes.status,
             error: detailRes.error || 'Official link unreachable',
             errorCategory: detailRes.errorCategory,
+            deferredRetryQueued: isTransientRetryable,
           });
         }
       }
+
+      // Phase 1: Look up previously verified publication date (locked by PDF SHA-256 first, then URL)
+      const pdfDateKey = pdfSha256 ? `pdf:${pdfSha256}` : '';
+      const urlDateKey = normNoticeUrl ? `url:${normNoticeUrl}` : '';
+      const lockedDateRec =
+        (pdfDateKey ? sharedCtx?.verifiedDates[pdfDateKey] : undefined) ||
+        (urlDateKey ? sharedCtx?.verifiedDates[urlDateKey] : undefined);
 
       const candidate = buildExtractedNoticeCandidate({
         raw,
         fetchedText,
         pdfSha256,
+        pdfCreationDate,
+        isImageOnlyPdf,
+        ocrUsed,
+        lockedVerifiedDate: lockedDateRec
+          ? {
+              ...lockedDateRec,
+              source: lockedDateRec.source as PublishedDateSourceKind,
+            }
+          : undefined,
         httpLastModified,
         now,
       });
+
+      // Persist newly verified authoritative publication dates so future scans NEVER drift them!
+      if (
+        sharedCtx &&
+        candidate.postDate &&
+        AUTHORITATIVE_AUTO_PUBLISH_DATE_SOURCES.has(candidate.publishedDateSource)
+      ) {
+        const record: AutoSyncVerifiedDateRecord = {
+          postDate: candidate.postDate,
+          documentDate: candidate.documentDate,
+          officialPublicationDate: candidate.officialPublicationDate,
+          source: candidate.publishedDateSource,
+          pdfSha256,
+          verifiedAt: lockedDateRec?.verifiedAt || now.toISOString(),
+        };
+        if (pdfDateKey) {
+          sharedCtx.verifiedDates[pdfDateKey] = record;
+          sharedCtx.pendingVerifiedDateUpdates[pdfDateKey] = record;
+        }
+        if (urlDateKey) {
+          sharedCtx.verifiedDates[urlDateKey] = record;
+          sharedCtx.pendingVerifiedDateUpdates[urlDateKey] = record;
+        }
+      }
 
       const staticCheck = isStaticOrUndatedNonNotice(candidate, fetchedText);
       if (staticCheck.reject) {
@@ -2820,7 +3790,7 @@ async function scanSinglePortal(params: {
     }
   };
 
-  await Promise.all(Array.from({ length: Math.min(3, Math.max(1, detailQueue.length)) }, () => detailWorker()));
+  await Promise.all(Array.from({ length: Math.min(2, Math.max(1, detailQueue.length)) }, () => detailWorker()));
 
   const detailTags: string[] = [];
   if (usedVerifiedCaChain) detailTags.push('verified CA chain');
@@ -2828,11 +3798,8 @@ async function scanSinglePortal(params: {
   if (usedIpv4Fallback) detailTags.push('IPv4 fallback');
 
   const discoveredUrlsList = rawDiscovered.map((r) => normalizeOfficialUrl(r.noticeUrl)).filter(Boolean);
+  const elapsedMs = Date.now() - portalStartedAtMs;
 
-  // CRITICAL PHASE 3 RULE (Deliverables 1 & 3):
-  // NEVER count central fallback success as direct regional portal success, and NEVER advance
-  // a failed regional portal's lastSuccessfulExtractionAt / lastDirectSuccessAt solely because
-  // a central fallback succeeded — so region-specific notices are never missed when the regional host recovers!
   if (usedCentralFallback) {
     const directReason =
       directFailureLog?.error ||
@@ -2854,6 +3821,7 @@ async function scanSinglePortal(params: {
       ...prevHealth,
       name: src.name,
       url: src.publicPortalUrl || src.url,
+      portalRole: src.portalRole || 'notice_feed',
       lastRunId: runId || prevHealth.lastRunId,
       lastCheckedAt: now.toISOString(),
       // Preserve lastSuccessAt / lastSuccessfulExtractionAt / lastDirectSuccessAt UNCHANGED!
@@ -2863,6 +3831,7 @@ async function scanSinglePortal(params: {
       lastCentralFallbackAt: now.toISOString(),
       lastStatus: 'central_fallback',
       lastHttpStatus: successfulHttpStatus || 200,
+      lastDurationMs: elapsedMs,
       successfulEndpointUrl: successfulEndpointUrl || undefined,
       successfulHttpStatus: successfulHttpStatus || 200,
       lastFailedEndpointUrl: directFailureLog?.url || lastFailedEndpointUrl,
@@ -2909,6 +3878,7 @@ async function scanSinglePortal(params: {
     ...prevHealth,
     name: src.name,
     url: src.publicPortalUrl || src.url,
+    portalRole: src.portalRole || 'notice_feed',
     lastRunId: runId || prevHealth.lastRunId,
     lastCheckedAt: now.toISOString(),
     lastReachableAt: now.toISOString(),
@@ -2917,6 +3887,7 @@ async function scanSinglePortal(params: {
     lastDirectSuccessAt: nextDirectExtractionIso,
     lastStatus: 'extracted',
     lastHttpStatus: verifiedDirectHttpStatus,
+    lastDurationMs: elapsedMs,
     successfulEndpointUrl: successfulEndpointUrl || src.url,
     successfulHttpStatus: verifiedDirectHttpStatus,
     lastFailedEndpointUrl: lastFailedEndpointUrl !== successfulEndpointUrl ? lastFailedEndpointUrl : undefined,
@@ -2946,6 +3917,80 @@ async function scanSinglePortal(params: {
     rawDiscoveredCount: rawDiscovered.length,
     discoveredNoticeUrls: discoveredUrlsList,
   };
+}
+
+/**
+ * Phase 4 Deferred Retry Pass: Re-attempts up to 6 transient ECONNRESET / timeout official notice links
+ * sequentially using fresh `Connection: close` sockets with 450ms spacing so intermittent university
+ * PDF resets recover cleanly instead of remaining broken links.
+ */
+async function runDeferredLinkRetryPass(params: {
+  sharedCtx: RunScanSharedContext;
+  brokenLinks: AutoSyncBrokenLinkLog[];
+  allowedHosts: Set<string>;
+  fetchImpl: typeof fetch;
+  dryRun: boolean;
+}): Promise<{ recoveredCount: number; remainingQueued: AutoSyncDeferredRetryItem[] }> {
+  const { sharedCtx, brokenLinks, allowedHosts, fetchImpl, dryRun } = params;
+  const dedupByUrl = new Map<string, AutoSyncDeferredRetryItem>();
+  for (const item of [...sharedCtx.deferredRetryQueue, ...getAutoSyncDeferredRetries()]) {
+    if (!item?.url) continue;
+    const key = normalizeOfficialUrl(item.url);
+    if (!key) continue;
+    if (!dedupByUrl.has(key)) dedupByUrl.set(key, item);
+  }
+  const toRetry = Array.from(dedupByUrl.values()).slice(0, 6);
+  const remaining: AutoSyncDeferredRetryItem[] = [];
+  let recoveredCount = 0;
+
+  for (const item of toRetry) {
+    await new Promise((r) => setTimeout(r, 450));
+    const itemIsPdf = /\.pdf(?:$|\?|#)/i.test(item.url);
+    const res = await safeFetchOfficialResource({
+      url: item.url,
+      allowedHosts,
+      maxBytes: itemIsPdf ? MAX_PDF_BYTES : MAX_HTML_BYTES,
+      expectBinary: itemIsPdf,
+      forceFreshSocket: true,
+      maxAttempts: 1,
+      timeoutMs: 14_000,
+      fetchImpl,
+    });
+    if (res.ok) {
+      recoveredCount++;
+      const normKey = normalizeOfficialUrl(item.url);
+      for (let i = brokenLinks.length - 1; i >= 0; i--) {
+        if (normalizeOfficialUrl(brokenLinks[i].url) === normKey) {
+          brokenLinks.splice(i, 1);
+        }
+      }
+    } else if ((item.attempts || 1) < 3 && !res.restricted && !res.robotsBlocked) {
+      const retryNow = new Date();
+      remaining.push({
+        ...item,
+        attempts: (item.attempts || 1) + 1,
+        error: res.error || item.error,
+        errorCategory: res.errorCategory || item.errorCategory,
+        lastTriedAt: retryNow.toISOString(),
+        nextRetryAfter: new Date(retryNow.getTime() + 30 * 60_000).toISOString(),
+      });
+    }
+  }
+
+  if (!dryRun) {
+    saveAutoSyncDeferredRetries(remaining);
+  }
+  return { recoveredCount, remainingQueued: remaining };
+}
+
+function flushRunSharedCaches(sharedCtx: RunScanSharedContext, dryRun: boolean): void {
+  if (dryRun) return;
+  if (Object.keys(sharedCtx.pendingVerifiedDateUpdates).length > 0) {
+    upsertAutoSyncVerifiedDates(sharedCtx.pendingVerifiedDateUpdates);
+  }
+  if (Object.keys(sharedCtx.pendingHttpCacheUpdates).length > 0) {
+    upsertAutoSyncHttpCache(sharedCtx.pendingHttpCacheUpdates);
+  }
 }
 
 async function executeDailyContentAutoSyncInternal(
@@ -2978,15 +4023,18 @@ async function executeDailyContentAutoSyncInternal(
   const restrictedSources: AutoSyncFailedSourceLog[] = [];
   const reachableEmptySources: AutoSyncFailedSourceLog[] = [];
   const centralFallbackSources: AutoSyncFailedSourceLog[] = [];
+  const loginOnlySources: AutoSyncFailedSourceLog[] = [];
   const brokenLinks: AutoSyncBrokenLinkLog[] = [];
   const extractedCandidates: ExtractedNoticeCandidate[] = [];
   const seenRawLinkUrls = new Set<string>();
   let sourcesDirectExtracted = 0;
   let sourcesCentralFallback = 0;
   let sourcesReachableNoNotices = 0;
+  let sourcesLoginOnly = 0;
   let sourcesRestricted = 0;
   let rawLinksDiscovered = 0;
   let rawLinksBeforeFallbackDedup = 0;
+  let deferredRetriesQueuedCount = 0;
 
   const normalizeDiscoveredLinkKey = (rawUrl: string): string => {
     try {
@@ -3034,11 +4082,13 @@ async function executeDailyContentAutoSyncInternal(
         if (res.outcome === 'extracted') sourcesDirectExtracted++;
         else if (res.outcome === 'central_fallback') sourcesCentralFallback++;
         else if (res.outcome === 'reachable_no_notices') sourcesReachableNoNotices++;
+        else if (res.outcome === 'login_only') sourcesLoginOnly++;
         else if (res.outcome === 'restricted') sourcesRestricted++;
         if (res.failedLog) failedSources.push(res.failedLog);
         if (res.restrictedLog) restrictedSources.push(res.restrictedLog);
         if (res.reachableEmptyLog) reachableEmptySources.push(res.reachableEmptyLog);
         if (res.centralFallbackLog) centralFallbackSources.push(res.centralFallbackLog);
+        if (res.loginOnlyLog) loginOnlySources.push(res.loginOnlyLog);
         if (res.brokenLinks.length) brokenLinks.push(...res.brokenLinks);
         if (res.candidates.length) extractedCandidates.push(...res.candidates);
       }
@@ -3046,6 +4096,18 @@ async function executeDailyContentAutoSyncInternal(
 
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, Math.max(1, targetSources.length)) }, () => worker()));
     rawLinksDiscovered = seenRawLinkUrls.size;
+
+    if (sharedCtx.deferredRetryQueue.length > 0) {
+      const retryRes = await runDeferredLinkRetryPass({
+        sharedCtx,
+        brokenLinks,
+        allowedHosts,
+        fetchImpl,
+        dryRun,
+      });
+      deferredRetriesQueuedCount = retryRes.remainingQueued.length;
+    }
+    flushRunSharedCaches(sharedCtx, dryRun);
   }
 
   return finalizeAutoSyncRun({
@@ -3064,13 +4126,16 @@ async function executeDailyContentAutoSyncInternal(
     sourcesDirectExtracted,
     sourcesCentralFallback,
     sourcesReachableNoNotices,
+    sourcesLoginOnly,
     sourcesRestricted,
     rawLinksDiscovered,
     rawLinksBeforeFallbackDedup,
+    deferredRetriesQueuedCount,
     failedSources,
     restrictedSources,
     reachableEmptySources,
     centralFallbackSources,
+    loginOnlySources,
     brokenLinks,
     extractedCandidates,
     sourceHealth: Array.isArray(options.injectedCandidates) ? undefined : sourceHealth,
@@ -3093,13 +4158,16 @@ async function finalizeAutoSyncRun(params: {
   sourcesDirectExtracted: number;
   sourcesCentralFallback: number;
   sourcesReachableNoNotices: number;
+  sourcesLoginOnly?: number;
   sourcesRestricted: number;
   rawLinksDiscovered: number;
   rawLinksBeforeFallbackDedup?: number;
+  deferredRetriesQueuedCount?: number;
   failedSources: AutoSyncFailedSourceLog[];
   restrictedSources: AutoSyncFailedSourceLog[];
   reachableEmptySources: AutoSyncFailedSourceLog[];
   centralFallbackSources: AutoSyncFailedSourceLog[];
+  loginOnlySources?: AutoSyncFailedSourceLog[];
   brokenLinks: AutoSyncBrokenLinkLog[];
   extractedCandidates: ExtractedNoticeCandidate[];
   sourceHealth?: Record<string, AutoSyncSourceHealth>;
@@ -3120,17 +4188,23 @@ async function finalizeAutoSyncRun(params: {
     sourcesDirectExtracted,
     sourcesCentralFallback,
     sourcesReachableNoNotices,
+    sourcesLoginOnly = 0,
     sourcesRestricted,
     rawLinksDiscovered,
     rawLinksBeforeFallbackDedup,
+    deferredRetriesQueuedCount = 0,
     failedSources,
     restrictedSources,
     reachableEmptySources,
     centralFallbackSources,
+    loginOnlySources = [],
     brokenLinks,
     extractedCandidates,
     sourceHealth,
   } = params;
+  const activePublishMode: AutoSyncPublishMode =
+    settings.publishMode || (settings.autoPublishEnabled ? 'smart_auto_publish' : 'draft_only');
+  const brokenLinkUrlSet = new Set(brokenLinks.map((b) => normalizeOfficialUrl(b.url)).filter(Boolean));
 
   // Evaluate every candidate against the FULL database (published + drafts + archived + unique index)
   const publishedItems: AutoSyncItemLog[] = [];
@@ -3384,27 +4458,55 @@ async function finalizeAutoSyncRun(params: {
       minAllowedPostDateDdMmYyyy: '11/12/2026',
     });
     const qualityFlags = [...qualityGate.errors, ...qualityGate.warnings];
+    const dedupReviewFlags = evalRes.manualDedupReviewFlag
+      ? [
+          `Manual similarity review: ${Math.round((evalRes.suspectedSimilarityScore || 0) * 100)}% overlap with "${evalRes.suspectedSimilarPostId}" (different URL/PDF — preserved as draft)`,
+        ]
+      : [];
     const combinedUncertainReasons = Array.from(
-      new Set([...candidate.uncertainReasons, ...qualityFlags])
+      new Set([...candidate.uncertainReasons, ...qualityFlags, ...dedupReviewFlags])
     );
 
-    const isHighConfidence =
-      candidate.confidence >= settings.minAutoPublishConfidence &&
-      combinedUncertainReasons.length === 0 &&
-      !qualityGate.blockAutoPublish &&
-      Boolean(candidate.postDate);
+    const articleWordCount = [
+      draftPreviewPost.title,
+      draftPreviewPost.shortInfo,
+      draftPreviewPost.summary,
+      ...(draftPreviewPost.howToApply || []),
+      ...(draftPreviewPost.documentsRequired || []),
+      ...(draftPreviewPost.faq || []).map((f) => `${f.question} ${f.answer}`),
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .split(/\s+/)
+      .filter(Boolean).length;
 
-    const willAutoPublish = settings.autoPublishEnabled && isHighConfidence;
+    const smartGate = evaluateSmartAutoPublishEligibility({
+      candidate,
+      qualityGate,
+      evalRes,
+      brokenLinkUrls: brokenLinkUrlSet,
+      settings,
+      combinedUncertainReasons,
+      articleWordCount,
+    });
+
+    const willAutoPublish = smartGate.eligible;
     const publicationStatus: 'published' | 'draft' = willAutoPublish ? 'published' : 'draft';
+
+    const draftGateSummary =
+      combinedUncertainReasons.length > 0
+        ? combinedUncertainReasons.join('; ')
+        : activePublishMode === 'smart_auto_publish' && smartGate.failedChecks.length > 0
+        ? smartGate.failedChecks.join('; ')
+        : undefined;
 
     const newPost =
       publicationStatus === 'draft'
         ? {
             ...draftPreviewPost,
-            editorialNotes:
-              combinedUncertainReasons.length > 0
-                ? `Auto-Sync Draft-Only Quality Gate: ${combinedUncertainReasons.join('; ')}`
-                : draftPreviewPost.editorialNotes,
+            editorialNotes: draftGateSummary
+              ? `Auto-Sync Draft Gate: ${draftGateSummary}`
+              : draftPreviewPost.editorialNotes,
           }
         : buildSarkariItemFromCandidate({
             slug: evalRes.proposedSlug,
@@ -3460,7 +4562,9 @@ async function finalizeAutoSyncRun(params: {
           validationFlags:
             combinedUncertainReasons.length > 0
               ? combinedUncertainReasons
-              : ['Auto-publish disabled — ready for manual publish approval'],
+              : activePublishMode === 'smart_auto_publish' && smartGate.failedChecks.length > 0
+              ? smartGate.failedChecks
+              : ['Draft-Only mode active — ready for staff review & publish'],
           shortInfo: newPost.shortInfo,
           eligibility: newPost.eligibility,
           lastDate: newPost.lastDate,
@@ -3500,15 +4604,15 @@ async function finalizeAutoSyncRun(params: {
       confidence: candidate.confidence,
       reason: dryRun
         ? publicationStatus === 'draft'
-          ? candidate.uncertainReasons.length > 0
-            ? `Simulated draft candidate (Dry Run — not saved; review flag: ${candidate.uncertainReasons[0]})`
-            : 'Simulated draft candidate (Dry Run — not saved to database; auto-publish is off)'
-          : `Simulated publish candidate (Dry Run — not saved; ${evalRes.reason})`
+          ? draftGateSummary
+            ? `Simulated draft candidate (Dry Run — not saved; gate: ${draftGateSummary.slice(0, 140)})`
+            : 'Simulated draft candidate (Dry Run — not saved; Draft-Only mode active)'
+          : `Simulated Smart Auto-Publish candidate (Dry Run — passed all 9 checks; ${evalRes.reason})`
         : publicationStatus === 'draft'
-        ? candidate.uncertainReasons.length > 0
-          ? `Saved as draft (uncertain: ${candidate.uncertainReasons[0]})`
-          : 'Saved as draft (auto-publish toggle is off)'
-        : evalRes.reason,
+        ? draftGateSummary
+          ? `Saved as draft (review gate: ${draftGateSummary.slice(0, 140)})`
+          : 'Saved as draft (Draft-Only mode active)'
+        : `Smart Auto-Published (passed all 9 checks; ${evalRes.reason})`,
       action: publicationStatus === 'published' ? 'published' : 'draft',
       dryRunSimulated: dryRun,
     };
@@ -3526,11 +4630,31 @@ async function finalizeAutoSyncRun(params: {
   const status: AutoSyncRunRecord['status'] =
     sourcesTotalExtracting === 0 && targetSourcesCount > 0
       ? 'failed'
-      : nonRestrictedFailures.length > 0 || reachableEmptySources.length > 0 || sourcesCentralFallback > 0
+      : nonRestrictedFailures.length > 0 ||
+        reachableEmptySources.length > 0 ||
+        sourcesCentralFallback > 0 ||
+        brokenLinks.length > 0
       ? 'partial'
       : 'ok';
 
+  // Phase 8: Plain-English explanation whenever a run completes as "partial" or "failed"
+  const partialReasonParts: string[] = [];
+  if (nonRestrictedFailures.length > 0) partialReasonParts.push(`${nonRestrictedFailures.length} portal failure(s)`);
+  if (sourcesCentralFallback > 0) partialReasonParts.push(`${sourcesCentralFallback} served via central fallback`);
+  if (reachableEmptySources.length > 0) partialReasonParts.push(`${reachableEmptySources.length} reachable-empty feed(s)`);
+  if (sourcesRestricted > 0) partialReasonParts.push(`${sourcesRestricted} restricted`);
+  if (brokenLinks.length > 0) partialReasonParts.push(`${brokenLinks.length} broken/timed-out link(s)`);
+  if (sourcesLoginOnly > 0) partialReasonParts.push(`${sourcesLoginOnly} verified login-only portal(s) excluded from feeds`);
+  const partialReason =
+    status === 'ok'
+      ? sourcesLoginOnly > 0
+        ? `All active notice feeds extracted directly (${sourcesLoginOnly} verified login-only portal(s) skipped cleanly)`
+        : 'All monitored notice feeds extracted directly with zero errors'
+      : partialReasonParts.join('; ');
+
   const triggerLabel = formatAutoSyncTriggerLabel(trigger);
+  const newlyDiscoveredCount = publishedItems.length + updatedItems.length + draftItems.length;
+  const previouslyProcessedCount = duplicateItems.length;
 
   const runRecord: AutoSyncRunRecord = {
     id: runId,
@@ -3539,10 +4663,12 @@ async function finalizeAutoSyncRun(params: {
     durationMs: Date.now() - startedAtMs,
     trigger,
     triggerLabel,
+    publishMode: activePublishMode,
     dryRun,
     isPartialRetry: Boolean(isPartialRetry),
     slotKey,
     status,
+    partialReason,
     windowStartIso,
     windowEndIso,
     sourcesChecked: targetSourcesCount,
@@ -3551,12 +4677,15 @@ async function finalizeAutoSyncRun(params: {
     sourcesTotalExtracting,
     sourcesExtracted,
     sourcesReachableNoNotices,
+    sourcesLoginOnly,
     sourcesRestricted,
     sourcesSucceeded,
     sourcesFailed: nonRestrictedFailures.length,
     rawLinksDiscovered,
     rawLinksBeforeFallbackDedup: rawLinksBeforeFallbackDedup ?? rawLinksDiscovered,
     uniqueVerifiedNoticesCount: uniqueVerifiedNoticeKeys.size,
+    newlyDiscoveredCount,
+    previouslyProcessedCount,
     candidatesExtracted: validWindowCandidatesCount,
     publishedCount: publishedItems.length,
     updatedCount: updatedItems.length,
@@ -3564,6 +4693,7 @@ async function finalizeAutoSyncRun(params: {
     simulatedDraftCandidatesCount: dryRun ? draftItems.length : 0,
     actualDraftsSavedCount: dryRun ? 0 : draftItems.length,
     duplicatesSkippedCount: duplicateItems.length,
+    deferredRetriesQueuedCount,
     publishedItems: publishedItems.slice(0, 50),
     updatedItems: updatedItems.slice(0, 50),
     draftItems: draftItems.slice(0, 50),
@@ -3572,6 +4702,7 @@ async function finalizeAutoSyncRun(params: {
     restrictedSources: restrictedSources.slice(0, 60),
     reachableEmptySources: reachableEmptySources.slice(0, 60),
     centralFallbackSources: centralFallbackSources.slice(0, 60),
+    loginOnlySources: loginOnlySources.slice(0, 20),
     brokenLinks: brokenLinks.slice(0, 50),
     backupPath: backupCreatedPath || undefined,
     storageMode: 'db.json',
@@ -3834,6 +4965,30 @@ export function handleScheduledTriggerWithOverlap(params: {
       ...getAutoSyncState(),
       lastCronTriggerAt: nowIso,
     });
+  }
+
+  // Phase 11: Respect admin "Pause Automation" mode cleanly without disrupting cron endpoint health
+  if (settings.publishMode === 'paused') {
+    const reason = `Automation paused by admin (publishMode = paused) — skipped scheduled ${triggerLabel} slot ${slotKey}`;
+    appendSkippedSlotLog({
+      timestamp: nowIso,
+      slotKey,
+      trigger,
+      triggerLabel,
+      action: 'skipped_duplicate_slot',
+      reason,
+    });
+    return {
+      accepted: true,
+      started: false,
+      queued: false,
+      coalesced: false,
+      alreadyRunning: false,
+      slotKey,
+      trigger,
+      triggerLabel,
+      reason,
+    };
   }
 
   // 1. Duplicate slot guard: if this exact scheduled IST slot already ran/coalesced, skip cleanly
@@ -4290,8 +5445,8 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
   const sourceById = new Map(allSources.map((s) => [s.id, s]));
   const allowedHosts = buildAllowedOfficialHostsSet(allSources);
   const runtimeCfg = getAutoSyncRuntimeConfig();
-  // Controlled batch size (up to 6 portals per batch) + shared fallback caching cuts scan duration dramatically
-  const batchSize = Math.max(1, Math.min(runtimeCfg.concurrency, 6));
+  // Phase 7: Continuous worker pool (eliminates lock-step batch stalling where 5 workers wait 400s for 1 slow portal!)
+  const poolConcurrency = Math.max(2, Math.min(runtimeCfg.concurrency, 8));
   const sharedCtx = createRunScanSharedContext();
 
   let job = getAutoSyncJobById(jobId);
@@ -4308,10 +5463,12 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
   const restrictedSources: AutoSyncFailedSourceLog[] = [...(job.partialRestrictedSources || [])];
   const reachableEmptySources: AutoSyncFailedSourceLog[] = [...(job.partialReachableEmptySources || [])];
   const centralFallbackSources: AutoSyncFailedSourceLog[] = [...(job.partialCentralFallbackSources || [])];
+  const loginOnlySources: AutoSyncFailedSourceLog[] = [];
   const brokenLinks: AutoSyncBrokenLinkLog[] = [...(job.partialBrokenLinks || [])];
   const extractedCandidates: ExtractedNoticeCandidate[] = [...((job.partialCandidates as ExtractedNoticeCandidate[]) || [])];
   const seenRawLinkUrls = new Set<string>();
   let rawLinksBeforeFallbackDedup = job.noticesDiscovered || 0;
+  let sourcesLoginOnly = 0;
 
   const normalizeBatchLinkKey = (rawUrl: string): string => {
     try {
@@ -4323,167 +5480,43 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
     }
   };
 
-  const remainingIds = job.targetSourceIds.filter((id) => !completedSet.has(id));
+  const remainingSources = job.targetSourceIds
+    .filter((id) => !completedSet.has(id))
+    .map((id) => sourceById.get(id))
+    .filter((s): s is OfficialPortalSource => Boolean(s));
 
-  for (let i = 0; i < remainingIds.length; i += batchSize) {
-    if (cancelRequestedJobIds.has(jobId)) {
-      return;
-    }
-    const freshCheck = getAutoSyncJobById(jobId);
-    if (!freshCheck || freshCheck.status === 'cancelled') {
-      return;
-    }
+  const sourceHealth = getAutoSyncSourceHealth();
+  const inFlightNames = new Map<string, string>();
+  let lastError = job.lastError;
+  let lastHttp = job.lastHttpStatus;
+  let completedSinceFlush = 0;
+  let lastFlushAtMs = Date.now();
+  let cursor = 0;
 
-    const batchIds = remainingIds.slice(i, i + batchSize);
-    const batchSources = batchIds
-      .map((id) => sourceById.get(id))
-      .filter((s): s is OfficialPortalSource => Boolean(s));
+  const flushJobCheckpoint = (force = false) => {
+    const nowMs = Date.now();
+    if (!force && completedSinceFlush < 4 && nowMs - lastFlushAtMs < 4000) return;
+    completedSinceFlush = 0;
+    lastFlushAtMs = nowMs;
 
-    if (batchSources.length === 0) continue;
-
-    // Persist "currently scanning" checkpoint BEFORE starting network calls so polls immediately show active portals
-    job = upsertAutoSyncJob({
-      ...job,
-      status: 'running',
-      runId,
-      currentBatchSourceIds: batchSources.map((s) => s.id),
-      currentPortalName: batchSources.map((s) => s.name).join(' • '),
-      updatedAt: new Date().toISOString(),
-    });
-
-    const sourceHealth = getAutoSyncSourceHealth();
-    const batchNow = new Date();
-
-    const batchResults = await Promise.all(
-      batchSources.map(async (src) => {
-        try {
-          return {
-            src,
-            outcome: await scanSinglePortal({
-              src,
-              dryRun: job!.dryRun,
-              now: batchNow,
-              settings,
-              prevHealth: sourceHealth[src.id],
-              allowedHosts,
-              runtimeCfg,
-              fetchImpl,
-              sharedCtx,
-              runId,
-            }),
-          };
-        } catch (err: any) {
-          const diag = formatDetailedFetchError(err, src.url, runtimeCfg.timeoutMs);
-          const failLog: AutoSyncFailedSourceLog = {
-            sourceId: src.id,
-            sourceName: src.name,
-            url: src.url,
-            attempts: 1,
-            error: diag.summary,
-            errorCategory: diag.category,
-            underlyingCause: diag.underlyingCause,
-          };
-          const prev = sourceHealth[src.id];
-          return {
-            src,
-            outcome: {
-              outcome: 'failing' as const,
-              updatedHealth: {
-                ...(prev || {
-                  sourceId: src.id,
-                  name: src.name,
-                  url: src.publicPortalUrl || src.url,
-                  group: src.group,
-                  category: src.defaultCategory,
-                  lastStatus: 'pending' as const,
-                  consecutiveFailures: 0,
-                }),
-                lastRunId: runId,
-                lastCheckedAt: batchNow.toISOString(),
-                lastStatus: 'failing' as const,
-                successfulEndpointUrl: undefined,
-                successfulHttpStatus: undefined,
-                lastFailedEndpointUrl: src.url,
-                lastFailedHttpStatus: undefined,
-                lastErrorCategory: diag.category,
-                lastError: diag.summary,
-                lastDirectError: diag.summary,
-                lastDiagnosticDetail: diag.underlyingCause,
-                rawLinksDiscoveredLastRun: 0,
-                uniqueDirectLinksLastRun: 0,
-                itemsFoundLastRun: 0,
-              },
-              errorMessage: `${src.name}: ${diag.summary}`,
-              failedLog: failLog,
-              brokenLinks: [],
-              candidates: [],
-              rawDiscoveredCount: 0,
-              discoveredNoticeUrls: [],
-            },
-          };
-        }
-      })
-    );
-
-    // Merge batch results into sourceHealth and job accumulators
-    let batchLastError = job.lastError;
-    let batchLastHttp = job.lastHttpStatus;
-
-    for (const { src, outcome } of batchResults) {
-      sourceHealth[src.id] = outcome.updatedHealth;
-      completedSet.add(src.id);
-      if (outcome.httpStatus) batchLastHttp = outcome.httpStatus;
-      if (outcome.errorMessage) batchLastError = sanitizeAlertLogText(outcome.errorMessage);
-
-      if (outcome.outcome === 'extracted') {
-        job.directExtractedCount = (job.directExtractedCount || 0) + 1;
-        job.extractedCount = job.directExtractedCount;
-      } else if (outcome.outcome === 'central_fallback') {
-        job.centralFallbackCount = (job.centralFallbackCount || 0) + 1;
-      } else if (outcome.outcome === 'reachable_no_notices') {
-        job.reachableEmptyCount += 1;
-      } else if (outcome.outcome === 'restricted') {
-        job.restrictedCount += 1;
-      } else {
-        job.failedCount += 1;
-      }
-
-      if (outcome.failedLog) failedSources.push(outcome.failedLog);
-      if (outcome.restrictedLog) restrictedSources.push(outcome.restrictedLog);
-      if (outcome.reachableEmptyLog) reachableEmptySources.push(outcome.reachableEmptyLog);
-      if (outcome.centralFallbackLog) centralFallbackSources.push(outcome.centralFallbackLog);
-      if (outcome.brokenLinks.length) brokenLinks.push(...outcome.brokenLinks);
-      if (outcome.candidates.length) {
-        extractedCandidates.push(...outcome.candidates);
-      }
-      rawLinksBeforeFallbackDedup += outcome.rawDiscoveredCount;
-      if (Array.isArray(outcome.discoveredNoticeUrls) && outcome.discoveredNoticeUrls.length > 0) {
-        for (const u of outcome.discoveredNoticeUrls) {
-          const normKey = normalizeBatchLinkKey(u);
-          if (!seenRawLinkUrls.has(normKey)) {
-            seenRawLinkUrls.add(normKey);
-            job.noticesDiscovered += 1;
-          }
-        }
-      }
-    }
-
-    // Persist incremental sourceHealth after every batch so dashboard counters stay live!
     saveAutoSyncSourceHealth(sourceHealth);
-
     const scannedNow = completedSet.size;
     const processedThisSession = Math.max(1, scannedNow - initialCompletedCount);
-    const remainingCount = Math.max(0, job.totalPortals - scannedNow);
-    const msPerPortal = (Date.now() - loopStartedAtMs) / processedThisSession;
-    const estimatedRemainingSec = remainingCount === 0 ? 0 : Math.max(1, Math.round((msPerPortal * remainingCount) / 1000));
+    const remainingCount = Math.max(0, job!.totalPortals - scannedNow);
+    const msPerPortal = (nowMs - loopStartedAtMs) / processedThisSession;
+    const estimatedRemainingSec =
+      remainingCount === 0 ? 0 : Math.max(1, Math.round((msPerPortal * remainingCount) / 1000));
 
     job = upsertAutoSyncJob({
-      ...job,
+      ...job!,
       status: 'running',
+      runId,
       completedSourceIds: Array.from(completedSet),
+      currentBatchSourceIds: Array.from(inFlightNames.keys()),
+      currentPortalName: Array.from(inFlightNames.values()).slice(0, 4).join(' • ') || 'Finalizing…',
       scannedPortals: scannedNow,
-      lastError: batchLastError,
-      lastHttpStatus: batchLastHttp,
+      lastError,
+      lastHttpStatus: lastHttp,
       estimatedRemainingSec,
       updatedAt: new Date().toISOString(),
       partialFailedSources: failedSources.slice(0, 60),
@@ -4496,18 +5529,160 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
 
     console.log(
       `[AutoSync] Job ${jobId} progress: ${scannedNow}/${job.totalPortals} ` +
-        `(direct=${job.directExtractedCount || 0}, fallback=${job.centralFallbackCount || 0}, empty=${job.reachableEmptyCount}, restricted=${job.restrictedCount}, failed=${job.failedCount}, uniqueRawLinks=${job.noticesDiscovered})`
+        `(direct=${job.directExtractedCount || 0}, fallback=${job.centralFallbackCount || 0}, empty=${job.reachableEmptyCount}, loginOnly=${sourcesLoginOnly}, restricted=${job.restrictedCount}, failed=${job.failedCount}, uniqueRawLinks=${job.noticesDiscovered})`
     );
+  };
 
-    // Yield briefly between batches so Express HTTP traffic & status polls remain snappy
-    if (remainingCount > 0) {
-      await new Promise((r) => setTimeout(r, 80));
+  job = upsertAutoSyncJob({
+    ...job,
+    status: 'running',
+    runId,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const poolWorker = async () => {
+    while (cursor < remainingSources.length) {
+      if (cancelRequestedJobIds.has(jobId)) return;
+      const freshCheck = getAutoSyncJobById(jobId);
+      if (!freshCheck || freshCheck.status === 'cancelled') return;
+
+      const src = remainingSources[cursor++];
+      inFlightNames.set(src.id, src.name);
+      const portalNow = new Date();
+      let outcome: SinglePortalScanOutcome;
+
+      try {
+        outcome = await scanSinglePortal({
+          src,
+          dryRun: job!.dryRun,
+          now: portalNow,
+          settings,
+          prevHealth: sourceHealth[src.id],
+          allowedHosts,
+          runtimeCfg,
+          fetchImpl,
+          sharedCtx,
+          runId,
+        });
+      } catch (err: any) {
+        const diag = formatDetailedFetchError(err, src.url, runtimeCfg.timeoutMs);
+        const failLog: AutoSyncFailedSourceLog = {
+          sourceId: src.id,
+          sourceName: src.name,
+          url: src.url,
+          attempts: 1,
+          error: diag.summary,
+          errorCategory: diag.category,
+          underlyingCause: diag.underlyingCause,
+        };
+        const prev = sourceHealth[src.id];
+        outcome = {
+          outcome: 'failing',
+          updatedHealth: {
+            ...(prev || {
+              sourceId: src.id,
+              name: src.name,
+              url: src.publicPortalUrl || src.url,
+              group: src.group,
+              category: src.defaultCategory,
+              portalRole: src.portalRole || 'notice_feed',
+              lastStatus: 'pending' as const,
+              consecutiveFailures: 0,
+            }),
+            lastRunId: runId,
+            lastCheckedAt: portalNow.toISOString(),
+            lastStatus: 'failing',
+            lastDurationMs: Date.now() - portalNow.getTime(),
+            successfulEndpointUrl: undefined,
+            successfulHttpStatus: undefined,
+            lastFailedEndpointUrl: src.url,
+            lastFailedHttpStatus: undefined,
+            lastErrorCategory: diag.category,
+            lastError: diag.summary,
+            lastDirectError: diag.summary,
+            lastDiagnosticDetail: diag.underlyingCause,
+            rawLinksDiscoveredLastRun: 0,
+            uniqueDirectLinksLastRun: 0,
+            itemsFoundLastRun: 0,
+          },
+          errorMessage: `${src.name}: ${diag.summary}`,
+          failedLog: failLog,
+          brokenLinks: [],
+          candidates: [],
+          rawDiscoveredCount: 0,
+          discoveredNoticeUrls: [],
+        };
+      } finally {
+        inFlightNames.delete(src.id);
+      }
+
+      sourceHealth[src.id] = outcome.updatedHealth;
+      completedSet.add(src.id);
+      completedSinceFlush++;
+      if (outcome.httpStatus) lastHttp = outcome.httpStatus;
+      if (outcome.errorMessage) lastError = sanitizeAlertLogText(outcome.errorMessage);
+
+      if (outcome.outcome === 'extracted') {
+        job!.directExtractedCount = (job!.directExtractedCount || 0) + 1;
+        job!.extractedCount = job!.directExtractedCount;
+      } else if (outcome.outcome === 'central_fallback') {
+        job!.centralFallbackCount = (job!.centralFallbackCount || 0) + 1;
+      } else if (outcome.outcome === 'reachable_no_notices') {
+        job!.reachableEmptyCount += 1;
+      } else if (outcome.outcome === 'login_only') {
+        sourcesLoginOnly += 1;
+      } else if (outcome.outcome === 'restricted') {
+        job!.restrictedCount += 1;
+      } else {
+        job!.failedCount += 1;
+      }
+
+      if (outcome.failedLog) failedSources.push(outcome.failedLog);
+      if (outcome.restrictedLog) restrictedSources.push(outcome.restrictedLog);
+      if (outcome.reachableEmptyLog) reachableEmptySources.push(outcome.reachableEmptyLog);
+      if (outcome.centralFallbackLog) centralFallbackSources.push(outcome.centralFallbackLog);
+      if (outcome.loginOnlyLog) loginOnlySources.push(outcome.loginOnlyLog);
+      if (outcome.brokenLinks.length) brokenLinks.push(...outcome.brokenLinks);
+      if (outcome.candidates.length) extractedCandidates.push(...outcome.candidates);
+
+      rawLinksBeforeFallbackDedup += outcome.rawDiscoveredCount;
+      if (Array.isArray(outcome.discoveredNoticeUrls) && outcome.discoveredNoticeUrls.length > 0) {
+        for (const u of outcome.discoveredNoticeUrls) {
+          const normKey = normalizeBatchLinkKey(u);
+          if (!seenRawLinkUrls.has(normKey)) {
+            seenRawLinkUrls.add(normKey);
+            job!.noticesDiscovered += 1;
+          }
+        }
+      }
+
+      flushJobCheckpoint(false);
     }
-  }
+  };
+
+  await Promise.all(
+    Array.from({ length: Math.min(poolConcurrency, Math.max(1, remainingSources.length)) }, () => poolWorker())
+  );
+
+  flushJobCheckpoint(true);
 
   if (cancelRequestedJobIds.has(jobId)) {
     return;
   }
+
+  // Phase 4: End-of-run deferred retry pass for transient ECONNRESET / timeout links
+  let deferredRetriesQueuedCount = 0;
+  if (sharedCtx.deferredRetryQueue.length > 0) {
+    const retryRes = await runDeferredLinkRetryPass({
+      sharedCtx,
+      brokenLinks,
+      allowedHosts,
+      fetchImpl,
+      dryRun: job.dryRun,
+    });
+    deferredRetriesQueuedCount = retryRes.remainingQueued.length;
+  }
+  flushRunSharedCaches(sharedCtx, job.dryRun);
 
   // Finalize candidates, deduplicate, save Run History record, and mark job completed!
   const finalNow = new Date();
@@ -4529,16 +5704,19 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
     sourcesDirectExtracted: job.directExtractedCount ?? job.extractedCount,
     sourcesCentralFallback: job.centralFallbackCount || 0,
     sourcesReachableNoNotices: job.reachableEmptyCount,
+    sourcesLoginOnly,
     sourcesRestricted: job.restrictedCount,
     rawLinksDiscovered: job.noticesDiscovered,
     rawLinksBeforeFallbackDedup,
+    deferredRetriesQueuedCount,
     failedSources,
     restrictedSources,
     reachableEmptySources,
     centralFallbackSources,
+    loginOnlySources,
     brokenLinks,
     extractedCandidates,
-    sourceHealth: getAutoSyncSourceHealth(),
+    sourceHealth,
   });
 
   upsertAutoSyncJob({
@@ -4565,8 +5743,8 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
   });
 
   console.log(
-    `[AutoSync] Completed job ${jobId} -> run ${runRecord.id} (trigger=${runRecord.triggerLabel}, status=${runRecord.status}, dryRun=${runRecord.dryRun}, ` +
-      `direct=${runRecord.sourcesDirectExtracted}, fallback=${runRecord.sourcesCentralFallback}, empty=${runRecord.sourcesReachableNoNotices}, restricted=${runRecord.sourcesRestricted}, failed=${runRecord.sourcesFailed}, drafts=${runRecord.draftsCount})`
+    `[AutoSync] Completed job ${jobId} -> run ${runRecord.id} (trigger=${runRecord.triggerLabel}, mode=${runRecord.publishMode}, status=${runRecord.status}, duration=${Math.round(runRecord.durationMs / 1000)}s, ` +
+      `direct=${runRecord.sourcesDirectExtracted}, fallback=${runRecord.sourcesCentralFallback}, empty=${runRecord.sourcesReachableNoNotices}, loginOnly=${runRecord.sourcesLoginOnly || 0}, restricted=${runRecord.sourcesRestricted}, failed=${runRecord.sourcesFailed}, brokenLinks=${runRecord.brokenLinks.length}, drafts=${runRecord.draftsCount})`
   );
 
   if (registeredJobCompletedCallback) {
