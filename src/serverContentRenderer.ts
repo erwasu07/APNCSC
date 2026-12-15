@@ -20,6 +20,11 @@ import { TOOLS_LIST, ToolItem } from './components/tools/toolsData';
 import { computeSarkariStatus, getActiveClosingDeadlines } from './utils/sarkariStatus';
 import { getDeduplicatedSarkariPosts, resolvePostOrg } from './data/sarkariMigration';
 import {
+  isGenuineAdmitCardPost,
+  isGenuineResultPost,
+  isGenuineAnswerKeyPost,
+} from './utils/noticeClassification';
+import {
   buildPostFaqs,
   getChecklistTitleForType,
   getCustomFeeCategories,
@@ -2884,7 +2889,8 @@ export function renderCategorySubstantiveHtml(
   categoryType: 'jobs' | 'education' | 'ignou' | 'deadlines' | 'schemes' | 'services' | 'tools' | 'calculators' | 'apply' | 'track' | 'admin',
   posts: SarkariItem[],
   services: ServiceItem[],
-  publishedGuides: GuideArticle[] = GUIDE_ARTICLES
+  publishedGuides: GuideArticle[] = GUIDE_ARTICLES,
+  activeTab?: string
 ): string {
   const dedupedPosts = getDeduplicatedSarkariPosts(posts);
   const verifiedPosts = dedupedPosts
@@ -2963,7 +2969,42 @@ export function renderCategorySubstantiveHtml(
   }
 
   if (categoryType === 'jobs') {
-    const jobPosts = verifiedPosts.filter((p) => isRecruitmentSarkariItem(p));
+    const normalizedTab = String(activeTab || '').toLowerCase().trim();
+    const isAdmitTab = normalizedTab === 'admit_cards' || normalizedTab === 'admit_card' || normalizedTab === 'exams';
+    const isResultsTab = normalizedTab === 'results' || normalizedTab === 'result';
+    const isAnswerKeysTab = normalizedTab === 'answer_keys' || normalizedTab === 'answer_key';
+
+    const jobPosts = isAdmitTab
+      ? verifiedPosts.filter((p) => isGenuineAdmitCardPost(p))
+      : isResultsTab
+      ? verifiedPosts.filter((p) => isGenuineResultPost(p))
+      : isAnswerKeysTab
+      ? verifiedPosts.filter((p) => isGenuineAnswerKeyPost(p))
+      : verifiedPosts.filter((p) => isRecruitmentSarkariItem(p));
+
+    const headingTitle = isAdmitTab
+      ? 'Admit Cards &amp; Hall Tickets'
+      : isResultsTab
+      ? 'Exam &amp; Recruitment Results'
+      : isAnswerKeysTab
+      ? 'Official Answer Keys &amp; Objection Windows'
+      : 'Jobs &amp; Recruitment';
+
+    const headingDesc = isAdmitTab
+      ? 'Verified official Admit Card, Hall Ticket, and Examination / Interview Call Letter release links only. Exam schedules, date sheets, city slips, and general notices are strictly excluded.'
+      : isResultsTab
+      ? 'Verified Examination Results, Recruitment Results, Merit Lists, Provisional &amp; Final Selection Lists, Waiting Lists, and Scorecards only.'
+      : isAnswerKeysTab
+      ? 'Official Provisional &amp; Final Answer Keys, Response Sheets, and Objection Challenge notices.'
+      : 'Latest JKSSB, Banking, Indian Army, SSC and RRB recruitment notifications, eligibility rules and closing dates on CSC DOST.';
+
+    const emptyTabNotice = isAdmitTab
+      ? 'No active verified Admit Card or Hall Ticket releases are currently listed in this view. Official exam schedules, city intimation slips, and recruitment notices are kept in their own sections.'
+      : isResultsTab
+      ? 'No active verified Examination Results, Merit Lists, or Selection Lists are currently listed in this view.'
+      : isAnswerKeysTab
+      ? 'No active verified Answer Key or Objection Challenge notices are currently listed in this view.'
+      : 'No active recruitment notifications matched your selection.';
 
     return `
     ${renderPrimaryCategoryNavHtml('jobs')}
@@ -2971,17 +3012,22 @@ export function renderCategorySubstantiveHtml(
       <nav aria-label="Breadcrumb" style="font-size:14px; color:#475569; margin-bottom:16px;">
         <a href="/" style="color:#101A36; font-weight:600; text-decoration:none;">Home</a>
         <span style="margin:0 6px;">/</span>
-        <span style="color:#101A36; font-weight:700;">Jobs &amp; Recruitment</span>
+        <span style="color:#101A36; font-weight:700;">${headingTitle}</span>
       </nav>
 
       <header style="border-bottom:1px solid #E2E8F0; padding-bottom:16px; margin-bottom:24px;">
-        <h1 style="font-size:28px; font-weight:800; color:#101A36; margin:0 0 8px 0;">Jobs &amp; Recruitment</h1>
+        <h1 style="font-size:28px; font-weight:800; color:#101A36; margin:0 0 8px 0;">${headingTitle}</h1>
         <p style="font-size:16px; color:#475569; margin:0; max-width:850px;">
-          Latest JKSSB, Banking, Indian Army, SSC and RRB recruitment notifications, eligibility rules and closing dates on CSC DOST.
+          ${headingDesc}
         </p>
       </header>
 
-      <section style="display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:18px; margin-bottom:20px;">
+      ${
+        jobPosts.length === 0
+          ? `<section style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:12px; padding:24px; margin-bottom:20px; color:#475569;">
+              <p style="margin:0; font-size:15px;">${emptyTabNotice}</p>
+            </section>`
+          : `<section style="display:grid; grid-template-columns:repeat(auto-fill, minmax(320px, 1fr)); gap:18px; margin-bottom:20px;">
         ${jobPosts.map(post => {
           const st = computeSarkariStatus(post);
           const urgent = st.isUrgentUnder7Days;
@@ -3012,7 +3058,8 @@ export function renderCategorySubstantiveHtml(
           </article>
         `;
         }).join('')}
-      </section>
+      </section>`
+      }
       <div style="background:#F8FAFC; border:1px solid #E2E8F0; border-radius:10px; padding:12px 16px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; font-size:14px;">
         <span>Looking for recruitment circulars older than 12 months?</span>
         <a href="/archive" style="color:#1F9D6B; font-weight:700; text-decoration:none;">View archived notices (12+ months old) →</a>

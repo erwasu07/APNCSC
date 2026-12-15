@@ -6,6 +6,13 @@ import os from 'os';
 import path from 'path';
 import type { NoticeStage, NoticeType, SarkariItem } from '../data/sarkariMeta';
 import type { OfficialPortalSource } from './portalSources';
+import {
+  classifySarkariNotice,
+  type CanonicalNoticeType,
+  type OfficialNoticeCategoryLabel,
+} from '../utils/noticeClassification';
+
+export type { OfficialNoticeCategoryLabel };
 
 export type PublishedDateSourceKind =
   | 'verified_preserved'
@@ -20,26 +27,6 @@ export type PublishedDateSourceKind =
   | 'unlabeled_header'
   | 'http_last_modified'
   | 'none';
-
-export type OfficialNoticeCategoryLabel =
-  | 'Jobs'
-  | 'Recruitment'
-  | 'Recruitment Examination Schedule'
-  | 'Examination Schedule'
-  | 'Examination Forms'
-  | 'Exam City Information'
-  | 'Admit Cards'
-  | 'Correction Window'
-  | 'Results'
-  | 'Selection Lists'
-  | 'Answer Keys'
-  | 'Admissions'
-  | 'Scholarships'
-  | 'Existing Article Update'
-  | 'Corrigendum'
-  | 'Document Verification'
-  | 'Syllabus'
-  | 'Government Scheme';
 
 export interface VerifiedPreservedDate {
   postDate: string;
@@ -78,8 +65,11 @@ export interface ExtractedNoticeCandidate {
   category: SarkariItem['category'];
   stage: NoticeStage;
   noticeType: NoticeType;
-  /** Explicit official classification label enforcing Phase 3 mappings (e.g., Exam City Information, Correction Window, Results, Jobs) */
+  /** Explicit official classification label enforcing strict category mappings (e.g., Exam City Information, Correction Window, Results, Jobs) */
   noticeCategoryLabel: OfficialNoticeCategoryLabel;
+  canonicalType?: CanonicalNoticeType;
+  isAmbiguous?: boolean;
+  ambiguityReason?: string;
   isAmendmentOrExtension: boolean;
   advertisementNo?: string;
   examYear?: string;
@@ -936,239 +926,34 @@ export function classifyNoticeStageAndType(
   noticeType: NoticeType;
   category: SarkariItem['category'];
   noticeCategoryLabel: OfficialNoticeCategoryLabel;
+  canonicalType: CanonicalNoticeType;
+  isGenuineAdmitCard: boolean;
+  isGenuineResult: boolean;
+  isGenuineAnswerKey: boolean;
+  isAmbiguous: boolean;
+  ambiguityReason?: string;
   isAmendmentOrExtension: boolean;
 } {
-  const combined = `${title} ${bodyExcerpt.slice(0, 600)}`.toLowerCase();
-  const titleLower = title.toLowerCase();
-
-  const isExplicitCorrigendumTitle =
-    /\b(corrigendum|addendum|errata|modification\s+notice|amendment\s+notice)\b/i.test(titleLower);
-
-  const isDateExtensionTitle =
-    /\b(extension\s+of\s+(?:last\s+)?date|date\s+extended|extended\s+(?:up\s*to|till|until)|revised\s+last\s+date|re-?opening\s+of\s+(?:application|registration|portal)\s*(?:window|date)?)\b/i.test(
-      titleLower
-    );
-
-  const isAmendmentOrExtension =
-    isExplicitCorrigendumTitle ||
-    isDateExtensionTitle ||
-    /\b(postponed|rescheduled|re-scheduled)\b/i.test(titleLower) ||
-    /\b(corrigendum|addendum|last\s+date\s+(?:is\s+)?(?:hereby\s+)?extended)\b/i.test(combined);
-
-  // 1. Application Correction / Correction Window -> Correction Window (MUST run before Admissions / default portal fallback!)
-  if (
-    /\b(correction\s*window|application\s*correction|category\s*correction|edit\s*window|correction\s+in\s+(?:the\s+)?(?:particulars\s+of\s+)?(?:online\s+)?application|re-?opening\s+of\s+correction)\b/i.test(
-      titleLower
-    )
-  ) {
-    return {
-      stage: 'correction',
-      noticeType: 'correction',
-      category: source.defaultCategory === 'admit_cards' ? 'exam_forms' : source.defaultCategory,
-      noticeCategoryLabel: 'Correction Window',
-      isAmendmentOrExtension: true,
-    };
-  }
-
-  // 2. Exam City Intimation -> Exam City Information (NEVER Admit Cards!)
-  if (
-    /\b(city\s*intimation|advance\s*(?:intimation|city)|exam(?:ination)?\s*city\s*(?:slip|intimation|allotment|info(?:rmation)?)|intimation\s+of\s+(?:examination\s+)?city)\b/i.test(
-      titleLower
-    )
-  ) {
-    return {
-      stage: 'examination',
-      noticeType: 'date_sheet',
-      category: source.defaultCategory === 'nta' ? 'nta' : 'exam_forms',
-      noticeCategoryLabel: 'Exam City Information',
-      isAmendmentOrExtension,
-    };
-  }
-
-  // 3. Answer Keys -> Answer Keys only
-  if (/\b(answer\s*keys?|provisional\s*keys?|final\s*keys?|objection\s*(?:window|tracker|link)|response\s*sheets?)\b/i.test(titleLower)) {
-    return {
-      stage: 'answer_key',
-      noticeType: 'answer_key',
-      category: 'answer_keys',
-      noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Answer Keys',
-      isAmendmentOrExtension,
-    };
-  }
-
-  // 4. Admit Cards -> Admit Cards only (strictly excludes city intimation handled above)
-  if (/\b(admit\s*cards?|hall\s*tickets?|call\s*letters?|e-?admit)\b/i.test(titleLower)) {
-    return {
-      stage: 'admit_card',
-      noticeType: 'admit_card',
-      category: 'admit_cards',
-      noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Admit Cards',
-      isAmendmentOrExtension,
-    };
-  }
-
-  // 5. Selection Lists & Merit Lists -> Results (Phase 3 exact mapping)
-  if (/\b(selection\s*lists?|select\s*lists?|merit\s*lists?|provisional\s*selection|final\s*selection|waiting\s*lists?|shortlist(?:ed)?\s+(?:candidates|list)|provisional\s*panel|final\s*panel)\b/i.test(titleLower)) {
-    return {
-      stage: 'result',
-      noticeType: 'result',
-      category: 'results',
-      noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Results',
-      isAmendmentOrExtension,
-    };
-  }
-
-  // 6. Results -> Results
-  if (/\b(results?|score\s*cards?|cut[\s-]?off|marks\s*statement|grade\s*cards?|re-?evaluation\s+result|final\s*lists?)\b/i.test(titleLower)) {
-    return {
-      stage: 'result',
-      noticeType: 'result',
-      category: 'results',
-      noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Results',
-      isAmendmentOrExtension,
-    };
-  }
-
-  // 7. Scholarships -> Scholarships
-  if (/\b(scholarships?|fellowships?|stipends?|nsp\b|post[\s-]?matric|pre[\s-]?matric|pragati\s*scholarship|saksham\s*scholarship|merit[\s-]?cum[\s-]?means)\b/i.test(titleLower)) {
-    return {
-      stage: 'admission',
-      noticeType: 'admission',
-      category: 'scholarships',
-      noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Scholarships',
-      isAmendmentOrExtension,
-    };
-  }
-
-  // 8. Recruitment Examination / Examination Schedule / Date Sheet -> Examination Schedule (NEVER Examination Forms!)
-  const isScheduleOrDateSheet =
-    /\b(date\s*sheets?|datesheets?|exam(?:ination)?\s*schedules?|schedule\s+of\s+(?:cbt|written|skill|type|typing|shorthand|physical|practical|computer\s+based|pst|pet|interview|viva[\s-]?voce|recruitment|test|exam(?:ination)?s?)|written\s+(?:test|exam(?:ination)?)\s*(?:schedule|dates?)|skill\s+test\s*(?:schedule|dates?)|typing\s+test\s*(?:schedule|dates?)|(?:pst|pet|physical\s+(?:standard|efficiency)\s+test)\s*(?:schedule|dates?)|interview\s+schedule|viva[\s-]?voce\s+schedule|time\s*tables?|timetables?|exam(?:ination)?\s*calendar|tentative\s+(?:exam(?:ination)?\s*)?calendar|cbt\s*schedule|test\s+schedule|exam(?:ination)?\s+dates?|conduct\s+of\s+(?:main\s+|written\s+|cbt\s+|omr\s+|skill\s+|typing\s+|physical\s+|recruitment\s+)?(?:test|exam(?:ination)?)|centre\s*notice|center\s*notice|recruitment\s+exam(?:ination)?)\b/i.test(
-      titleLower
-    );
-
-  if (isScheduleOrDateSheet) {
-    return {
-      stage: 'date_sheet',
-      noticeType: 'date_sheet',
-      category: 'admit_cards',
-      noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Examination Schedule',
-      isAmendmentOrExtension,
-    };
-  }
-
-  // 9. Date Extensions -> Existing Article Update (when extending closing/submission dates without launching a brand-new stage)
-  if (isDateExtensionTitle) {
-    return {
-      stage: 'correction',
-      noticeType: 'correction',
-      category: source.defaultCategory,
-      noticeCategoryLabel: 'Existing Article Update',
-      isAmendmentOrExtension: true,
-    };
-  }
-
-  // 10. Examination Forms -> Exam Forms tab (strictly form fill-up / registration / re-evaluation forms, NEVER schedules)
-  if (
-    !isScheduleOrDateSheet &&
-    /\b(exam(?:ination)?\s*forms?|submission\s+of\s+(?:online\s+)?exam(?:ination)?\s*forms?|re-?evaluation\s*forms?|rechecking|backlog\s*forms?|supplementary\s*forms?|r\/r\s*portal|re-?registration)\b/i.test(
-      titleLower
-    )
-  ) {
-    return {
-      stage: 'exam_form',
-      noticeType: 'exam_form',
-      category: source.defaultCategory === 'cluster_univ' || source.defaultCategory === 'ignou' ? source.defaultCategory : 'exam_forms',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Existing Article Update' : 'Examination Forms',
-      isAmendmentOrExtension,
-    };
-  }
-
-  // 11. Admissions -> Admissions
-  if (/\b(admissions?|entrance\s*tests?|counselling|seat\s*allotment|pg\s*admission|ug\s*admission|phd\s*admission|b\.?ed\s*admission|information\s*bulletin)\b/i.test(titleLower)) {
-    return {
-      stage: 'admission',
-      noticeType: 'admission',
-      category: 'admissions',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Existing Article Update' : 'Admissions',
-      isAmendmentOrExtension,
-    };
-  }
-
-  // 12. Document Verification
-  if (/\b(document\s*verification|dv\s*schedule|dv\s*notice|scrutiny\s+of\s+documents|submission\s+of\s+documents)\b/i.test(titleLower)) {
-    return {
-      stage: 'document_verification',
-      noticeType: 'document_verification',
-      category: source.defaultCategory === 'exam_forms' ? 'admit_cards' : source.defaultCategory,
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Existing Article Update' : 'Document Verification',
-      isAmendmentOrExtension,
-    };
-  }
-
-  // 13. Syllabus -> Syllabus
-  if (/\b(syllabus|exam\s*pattern|scheme\s*of\s*examination|curriculum)\b/i.test(titleLower)) {
-    return {
-      stage: 'examination',
-      noticeType: 'date_sheet',
-      category: 'syllabus',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Existing Article Update' : 'Syllabus',
-      isAmendmentOrExtension,
-    };
-  }
-
-  // 14. Government Schemes (non-scholarship citizen schemes)
-  if (/\b(schemes?|ration\s*card|pension|yojana|cbdc)\b/i.test(titleLower)) {
-    return {
-      stage: 'scheme',
-      noticeType: 'scheme',
-      category: 'govt_schemes',
-      noticeCategoryLabel: isExplicitCorrigendumTitle ? 'Existing Article Update' : 'Government Scheme',
-      isAmendmentOrExtension,
-    };
-  }
-
-  // 15. Standalone Corrigendum
-  if (isExplicitCorrigendumTitle) {
-    return {
-      stage: 'correction',
-      noticeType: 'correction',
-      category: source.defaultCategory,
-      noticeCategoryLabel: 'Existing Article Update',
-      isAmendmentOrExtension: true,
-    };
-  }
-
-  // 16. Preserve education/scholarship category when portal is an education/scholarship authority and notice is not recruitment
-  const eduCategories: SarkariItem['category'][] = ['admissions', 'exam_forms', 'cluster_univ', 'ignou', 'nta', 'scholarships'];
-  const explicitRecruitment = /\b(recruitment|vacanc(?:y|ies)|employment\s*notice|post\s+of|walk-?in\s*interview|advt\.?\s*no|hiring|apprentice|cen\s*\d)\b/i.test(titleLower);
-  if (eduCategories.includes(source.defaultCategory) && !explicitRecruitment) {
-    const isExamFormDefault = source.defaultCategory === 'exam_forms';
-    return {
-      stage: isExamFormDefault ? 'exam_form' : 'admission',
-      noticeType: isExamFormDefault ? 'exam_form' : 'admission',
-      category: source.defaultCategory,
-      noticeCategoryLabel:
-        source.defaultCategory === 'scholarships'
-          ? 'Scholarships'
-          : isExamFormDefault
-          ? 'Examination Forms'
-          : 'Admissions',
-      isAmendmentOrExtension,
-    };
-  }
-
-  // 17. Recruitment -> Jobs (Phase 3 exact mapping)
-  const jobCategories: SarkariItem['category'][] = ['jkssb', 'ssc_jobs', 'rrb_jobs', 'army_jobs', 'banking_jobs', 'jobs'];
-  const recruitmentCategory: SarkariItem['category'] = jobCategories.includes(source.defaultCategory)
-    ? source.defaultCategory
-    : 'jobs';
+  const cls = classifySarkariNotice({
+    title,
+    shortInfo: bodyExcerpt.slice(0, 600),
+    sourceExcerpt: bodyExcerpt.slice(0, 1200),
+    org: source.org,
+    defaultCategory: source.defaultCategory,
+  });
 
   return {
-    stage: 'recruitment',
-    noticeType: 'recruitment',
-    category: recruitmentCategory,
-    noticeCategoryLabel: isAmendmentOrExtension ? 'Existing Article Update' : 'Jobs',
-    isAmendmentOrExtension,
+    stage: cls.stage,
+    noticeType: cls.noticeType,
+    category: cls.recommendedCategory,
+    noticeCategoryLabel: cls.noticeCategoryLabel,
+    canonicalType: cls.canonicalType,
+    isGenuineAdmitCard: cls.isGenuineAdmitCard,
+    isGenuineResult: cls.isGenuineResult,
+    isGenuineAnswerKey: cls.isGenuineAnswerKey,
+    isAmbiguous: cls.isAmbiguous,
+    ambiguityReason: cls.ambiguityReason,
+    isAmendmentOrExtension: cls.isAmendmentOrExtension,
   };
 }
 
@@ -1393,6 +1178,14 @@ export function buildExtractedNoticeCandidate(params: {
     uncertainReasons.push('Link anchor text is generic and requires manual title review');
   }
 
+  if (classification.isAmbiguous) {
+    confidence = Math.min(confidence, 75);
+    uncertainReasons.push(
+      classification.ambiguityReason ||
+        'Notification stage or category is ambiguous and requires manual editorial review'
+    );
+  }
+
   confidence = Math.max(15, Math.min(98, confidence));
 
   const factParts: string[] = [];
@@ -1417,6 +1210,9 @@ export function buildExtractedNoticeCandidate(params: {
     stage: classification.stage,
     noticeType: classification.noticeType,
     noticeCategoryLabel: classification.noticeCategoryLabel,
+    canonicalType: classification.canonicalType,
+    isAmbiguous: classification.isAmbiguous,
+    ambiguityReason: classification.ambiguityReason,
     isAmendmentOrExtension: classification.isAmendmentOrExtension,
     advertisementNo,
     examYear,

@@ -27,9 +27,9 @@ type UpdatesTabId = HomepageUpdatesTabId;
 
 const UPDATES_TABS: { id: UpdatesTabId; label: string; viewAllLabel: string; href: string }[] = [
   { id: 'jobs', label: 'Jobs', viewAllLabel: 'View all jobs', href: '/jobs' },
-  { id: 'admit_card', label: 'Admit Card', viewAllLabel: 'View all admit cards', href: '/jobs?tab=exams' },
+  { id: 'admit_card', label: 'Admit Card', viewAllLabel: 'View all admit cards', href: '/jobs?tab=admit_cards' },
   { id: 'results', label: 'Results', viewAllLabel: 'View all results', href: '/jobs?tab=results' },
-  { id: 'answer_key', label: 'Answer Key', viewAllLabel: 'View all answer keys', href: '/jobs?tab=results&filter=answer_key' },
+  { id: 'answer_key', label: 'Answer Key', viewAllLabel: 'View all answer keys', href: '/jobs?tab=answer_keys' },
   { id: 'admission', label: 'Admission', viewAllLabel: 'View all admissions', href: '/education' },
 ];
 
@@ -37,9 +37,9 @@ const HERO_CHIPS = ['JKSSB', 'SSC', 'Railway', 'Army', 'PM-KISAN', 'Aadhaar'] as
 
 const CATEGORY_GRID_ITEMS = [
   { id: 'jobs', emoji: '💼', label: 'Jobs', href: '/jobs' },
-  { id: 'admit', emoji: '🪪', label: 'Admit Card', href: '/jobs?tab=exams' },
+  { id: 'admit', emoji: '🪪', label: 'Admit Card', href: '/jobs?tab=admit_cards' },
   { id: 'results', emoji: '📊', label: 'Results', href: '/jobs?tab=results' },
-  { id: 'keys', emoji: '🔑', label: 'Answer Key', href: '/jobs?tab=results&filter=answer_key' },
+  { id: 'keys', emoji: '🔑', label: 'Answer Key', href: '/jobs?tab=answer_keys' },
   { id: 'admission', emoji: '🎓', label: 'Admission', href: '/education' },
   { id: 'schemes', emoji: '🏛️', label: 'Schemes', href: '/schemes' },
   { id: 'tools', emoji: '🧮', label: 'Tools', href: '/tools' },

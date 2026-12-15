@@ -16,6 +16,13 @@ import {
   parseSarkariDateSortValue,
 } from './src/data/sarkariData';
 import { computeSarkariStatus } from './src/utils/sarkariStatus';
+import {
+  classifySarkariNotice,
+  isGenuineAdmitCardPost,
+  isGenuineResultPost,
+  isGenuineAnswerKeyPost,
+  auditAndNormalizePostCategory,
+} from './src/utils/noticeClassification';
 import { isOlderThan12Months, isStaleOver90Days } from './src/utils/postLifecycle';
 import { resolveEffectiveTemplateType, toIsoDate as toIsoPostDate } from './src/components/post/postHelpers';
 import { KNOWN_DUPLICATE_MAP, resolvePostOrg } from './src/data/sarkariMigration';
@@ -193,6 +200,7 @@ import {
   getDbRevision,
   onDbMutated,
   flushPendingDbWrites,
+  runCategoryIntegrityMigration,
 } from './src/dbServer';
 import { BoundedMemoryCache, safeJsonForHtmlScript } from './src/server/responseCache';
 import { buildHomepageFeedData } from './src/utils/homepageFeed';
@@ -5125,6 +5133,57 @@ app.get('/api/staff/auto-sync/draft-audit', authenticateAdmin, async (req: Reque
   }
 });
 
+// Strict Admit Cards / Results Category Integrity Audit (Read-only Preview)
+app.get('/api/staff/category-audit', authenticateAdmin, (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  try {
+    const dynamicAudit = runCategoryIntegrityMigration({ dryRun: true, createBackup: false });
+    const staticAudits = SARKARI_DATA.map((item) => auditAndNormalizePostCategory(item));
+    const staticAdmitCards = SARKARI_DATA.filter((item) => isGenuineAdmitCardPost(item));
+    const staticResults = SARKARI_DATA.filter((item) => isGenuineResultPost(item));
+    const staticAnswerKeys = SARKARI_DATA.filter((item) => isGenuineAnswerKeyPost(item));
+    const staticAmbiguous = staticAudits
+      .filter((a) => a.classification.isAmbiguous)
+      .map((a) => ({
+        id: a.id,
+        title: a.title,
+        category: a.currentCategory,
+        canonicalType: a.classification.canonicalType,
+        ambiguityReason: a.classification.ambiguityReason || 'Ambiguous stage requires manual review',
+      }));
+    return res.status(200).json({
+      success: true,
+      staticSummary: {
+        totalStaticPosts: SARKARI_DATA.length,
+        genuineAdmitCardsCount: staticAdmitCards.length,
+        genuineResultsCount: staticResults.length,
+        genuineAnswerKeysCount: staticAnswerKeys.length,
+        ambiguousPostsCount: staticAmbiguous.length,
+        ambiguousPosts: staticAmbiguous,
+      },
+      dynamicAudit,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to run category audit' });
+  }
+});
+
+// Apply Permanent Category Corrections to Dynamic DB Posts & Drafts (Creates Automatic Backup First)
+app.post('/api/staff/category-audit/apply', authenticateAdmin, (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  try {
+    const report = runCategoryIntegrityMigration({ dryRun: false, createBackup: true });
+    if (report.correctedPostsCount > 0 || report.correctedReviewQueueCount > 0) {
+      invalidatePublicCaches('category-integrity-migration');
+    }
+    return res.status(200).json({ success: true, report });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to apply category migration' });
+  }
+});
+
 app.post('/api/staff/auto-sync/notifications/read', authenticateAdmin, (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
   try {
@@ -6377,11 +6436,13 @@ app.get('/api/post/:slug', (req: Request, res: Response) => {
 // Lightweight Cross-Portal Search API (Searches all posts, schemes, services, tools server-side)
 app.get('/api/search', (req: Request, res: Response) => {
   const rawQ = String(req.query.q || '').trim().slice(0, 120);
+  const rawTab = String(req.query.tab || req.query.category || '').trim().toLowerCase();
+  const rawFilter = String(req.query.filter || '').trim().toLowerCase();
   const limit = Math.min(40, Math.max(1, parseInt(String(req.query.limit || '20'), 10) || 20));
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=120');
   if (!rawQ) {
-    return res.json({ success: true, query: '', posts: [], guides: [], services: [] });
+    return res.json({ success: true, query: '', tab: rawTab || undefined, posts: [], guides: [], services: [] });
   }
   const q = rawQ.toLowerCase();
   const matchesTerm = (text: string): boolean => {
@@ -6392,7 +6453,21 @@ app.get('/api/search', (req: Request, res: Response) => {
     if (q === 'pm-kisan' && /pm[\s-]*kisan|kisan/.test(norm)) return true;
     return false;
   };
-  const allPosts = getAllMergedSarkariPosts().filter((p) => isPublishedSarkariItem(p) && !p.duplicateOfId);
+  let allPosts = getAllMergedSarkariPosts().filter((p) => isPublishedSarkariItem(p) && !p.duplicateOfId);
+
+  // Enforce strict category/tab scoping when searching inside Admit Cards, Results, or Answer Keys
+  if (rawTab === 'admit_cards' || rawTab === 'admit_card' || rawTab === 'exams') {
+    allPosts = allPosts.filter((p) => isGenuineAdmitCardPost(p));
+  } else if (rawTab === 'answer_keys' || rawTab === 'answer_key' || (rawTab === 'results' && rawFilter === 'answer_key')) {
+    allPosts = allPosts.filter((p) => isGenuineAnswerKeyPost(p));
+  } else if (rawTab === 'results' || rawTab === 'result') {
+    allPosts = allPosts.filter((p) => isGenuineResultPost(p));
+  } else if (rawTab === 'jobs') {
+    allPosts = allPosts.filter((p) => isRecruitmentSarkariItem(p));
+  } else if (rawTab === 'education') {
+    allPosts = allPosts.filter((p) => isEducationSarkariItem(p));
+  }
+
   const matchedPosts = allPosts
     .filter((item) =>
       matchesTerm([item.title, item.org, item.department, item.institution, item.shortInfo, item.summary, item.category].filter(Boolean).join(' '))
@@ -6400,20 +6475,27 @@ app.get('/api/search', (req: Request, res: Response) => {
     .slice(0, limit)
     .map(toCompactSarkariSummary);
 
-  const publishedGuides = getPublishedMergedGuides(getGuideStates(), ALL_GUIDE_ARTICLES);
+  const isScopedNoticeTab = ['admit_cards', 'admit_card', 'exams', 'results', 'result', 'answer_keys', 'answer_key'].includes(rawTab);
+
+  const publishedGuides = isScopedNoticeTab
+    ? []
+    : getPublishedMergedGuides(getGuideStates(), ALL_GUIDE_ARTICLES);
   const matchedGuides = publishedGuides
     .filter((g) => matchesTerm([g.title, g.summary, g.category].filter(Boolean).join(' ')))
     .slice(0, 8)
     .map((g) => ({ id: g.id, title: g.title, summary: g.summary, category: g.category }));
 
-  const matchedServices = getAllMergedServices()
-    .filter((s) => s.publicationStatus !== 'draft' && s.publicationStatus !== 'archived' && !s.duplicateOfId)
-    .filter((s) => matchesTerm([s.name, s.description, s.category].filter(Boolean).join(' ')))
-    .slice(0, 8);
+  const matchedServices = isScopedNoticeTab
+    ? []
+    : getAllMergedServices()
+        .filter((s) => s.publicationStatus !== 'draft' && s.publicationStatus !== 'archived' && !s.duplicateOfId)
+        .filter((s) => matchesTerm([s.name, s.description, s.category].filter(Boolean).join(' ')))
+        .slice(0, 8);
 
   return res.json({
     success: true,
     query: rawQ,
+    tab: rawTab || undefined,
     posts: matchedPosts,
     guides: matchedGuides,
     services: matchedServices,
@@ -9135,23 +9217,60 @@ app.post('/api/posts', async (req: Request, res: Response) => {
     );
     const isFirstPublish = publicationStatus === 'published' && !wasAlreadyPublished;
 
+    const rawPostCls = classifySarkariNotice({
+      title: String(body.title).trim(),
+      shortInfo: shortInfoText,
+      summary: originalAnalysisText || (typeof body.summary === 'string' ? body.summary : ''),
+      category: category as any,
+      stage: body.stage || resolvedNoticeType || undefined,
+      noticeType: resolvedNoticeType,
+      postType: body.postType,
+      org: body.org || body.institution || body.department,
+      department: body.department,
+      institution: body.institution,
+      defaultCategory: category as any,
+    });
+
+    // Enforce strict category & stage guard on incoming posts so non-admit-card
+    // notices cannot pollute 'admit_cards' and non-results cannot pollute 'results'.
+    const normalizedCategory =
+      (category === 'admit_cards' && !rawPostCls.isGenuineAdmitCard) ||
+      (category === 'results' && !rawPostCls.isGenuineResult) ||
+      (category === 'answer_keys' && !rawPostCls.isGenuineAnswerKey)
+        ? rawPostCls.recommendedCategory
+        : category;
+
+    const normalizedStage =
+      ((body.stage || resolvedNoticeType) === 'admit_card' && !rawPostCls.isGenuineAdmitCard) ||
+      ((body.stage || resolvedNoticeType) === 'result' && !rawPostCls.isGenuineResult)
+        ? rawPostCls.stage
+        : body.stage || resolvedNoticeType || rawPostCls.stage;
+
+    const normalizedNoticeType =
+      (resolvedNoticeType === 'admit_card' && !rawPostCls.isGenuineAdmitCard) ||
+      (resolvedNoticeType === 'result' && !rawPostCls.isGenuineResult)
+        ? rawPostCls.noticeType
+        : resolvedNoticeType || rawPostCls.noticeType;
+
+    const normalizedPostType =
+      (body.postType === 'Admit Card' && !rawPostCls.isGenuineAdmitCard) ||
+      (body.postType === 'Result' && !rawPostCls.isGenuineResult)
+        ? rawPostCls.postType
+        : body.postType || rawPostCls.postType;
+
     const newPost: any = {
       id: slug,
       title: String(body.title).trim(),
-      category,
-      institution: body.institution ? String(body.institution).trim() : category === 'ignou' ? 'IGNOU' : undefined,
+      category: normalizedCategory,
+      institution: body.institution ? String(body.institution).trim() : normalizedCategory === 'ignou' ? 'IGNOU' : undefined,
       department:
         body.department ||
-        (category === 'ignou' ? 'Indira Gandhi National Open University (IGNOU)' : ''),
-      postType:
-        body.postType ||
-        (category === 'ignou'
-          ? resolvedNoticeType === 'result' || resolvedNoticeType === 'grade_card' || resolvedNoticeType === 'answer_key'
-            ? 'Result'
-            : 'Admission'
-          : 'Job'),
-      noticeType: resolvedNoticeType,
-      stage: body.stage || resolvedNoticeType || undefined,
+        (normalizedCategory === 'ignou' ? 'Indira Gandhi National Open University (IGNOU)' : ''),
+      postType: normalizedPostType,
+      noticeType: normalizedNoticeType,
+      stage: normalizedStage,
+      type: rawPostCls.structuredType,
+      editorialReviewRequired: Boolean(body.editorialReviewRequired) || (rawPostCls.isAmbiguous && !Boolean(body.humanReviewed)),
       learnerGroup: body.learnerGroup ? String(body.learnerGroup).trim() : undefined,
       documentDate: body.documentDate ? String(body.documentDate).trim() : undefined,
       isTentative: Boolean(body.isTentative),
@@ -9694,7 +9813,19 @@ function renderDynamicMetaHtml(
       canonicalUrl = meta.canonicalUrl;
       robotsContent = hasFilterQueryParam ? 'noindex, follow' : meta.robots;
       breadcrumbItems = meta.breadcrumbs || [];
-      substantiveBodyHtml = renderCategorySubstantiveHtml(catKey, allSarkari, visibleServices, publishedGuides);
+      const requestedTab = String(req.query.tab || '').toLowerCase().trim();
+      const requestedFilter = String(req.query.filter || '').toLowerCase().trim();
+      const effectiveSsrTab =
+        requestedTab === 'results' && requestedFilter === 'answer_key'
+          ? 'answer_keys'
+          : requestedTab || undefined;
+      substantiveBodyHtml = renderCategorySubstantiveHtml(
+        catKey,
+        allSarkari,
+        visibleServices,
+        publishedGuides,
+        effectiveSsrTab
+      );
     } else if (urlPath === '/dev/thumbnails') {
       title = 'Thumbnail Preview Matrix | CSC DOST';
       description = 'Internal development preview for generated OG images and list thumbnails.';
@@ -10509,6 +10640,17 @@ async function startServer() {
   });
 
   if (!process.env.VERCEL) {
+    try {
+      const migrationReport = runCategoryIntegrityMigration({ dryRun: false, createBackup: true });
+      if (migrationReport.correctedPostsCount > 0 || migrationReport.correctedReviewQueueCount > 0) {
+        console.log(
+          `[CSC DOST] Category Integrity Migration applied on startup: ${migrationReport.correctedPostsCount} post(s), ${migrationReport.correctedReviewQueueCount} queue item(s) corrected (backup: ${migrationReport.backupPath ? 'created' : 'skipped'}).`
+        );
+        invalidatePublicCaches('startup-category-migration');
+      }
+    } catch (migErr) {
+      console.error('[CSC DOST] Startup category integrity migration warning:', migErr);
+    }
     startNoticeMonitorScheduler();
     startDailyContentAutoScheduler((run) => {
       if (!run.dryRun && (run.publishedCount > 0 || run.updatedCount > 0)) {

@@ -26,8 +26,9 @@ export default function Footer({ cafeName = 'CSC DOST' }: FooterProps) {
 
   const exploreLinks = [
     { href: '/jobs', label: t.catJobs || 'Jobs & Recruitment' },
-    { href: '/jobs?tab=exams', label: 'Admit Cards' },
-    { href: '/jobs?tab=results', label: 'Results & Answer Keys' },
+    { href: '/jobs?tab=admit_cards', label: 'Admit Cards' },
+    { href: '/jobs?tab=results', label: 'Results' },
+    { href: '/jobs?tab=answer_keys', label: 'Answer Keys' },
     { href: '/education', label: t.catAdmissions || 'Admissions & IGNOU' },
     { href: '/schemes', label: t.catSchemes || 'Government Schemes' },
     { href: '/services', label: t.catServices || 'CSC E-Services' },

@@ -18,6 +18,11 @@ import {
   type ActiveClosingDeadlineItem,
 } from './sarkariStatus';
 import { isOlderThan12Months } from './postLifecycle';
+import {
+  isGenuineAdmitCardPost,
+  isGenuineResultPost,
+  isGenuineAnswerKeyPost,
+} from './noticeClassification';
 
 export type HomepageUpdatesTabId = 'jobs' | 'admit_card' | 'results' | 'answer_key' | 'admission';
 
@@ -122,17 +127,11 @@ export function buildHomepageFeedData(
   const admission: SarkariItem[] = [];
 
   for (const item of verifiedPosts) {
-    const st = metaByItem.get(item)!.status;
-    if (st.stage === 'answer_key' || st.stage === 'objection_window') {
+    if (isGenuineAnswerKeyPost(item)) {
       answer_key.push(item);
-    } else if (st.stage === 'result' || st.stage === 'grade_card') {
+    } else if (isGenuineResultPost(item)) {
       results.push(item);
-    } else if (
-      st.stage === 'admit_card' ||
-      st.stage === 'examination' ||
-      st.stage === 'document_verification' ||
-      st.stage === 'date_sheet'
-    ) {
+    } else if (isGenuineAdmitCardPost(item)) {
       admit_card.push(item);
     } else if (item.category === 'govt_schemes' || item.noticeType === 'scheme' || item.stage === 'scheme') {
       jobs.push(item);

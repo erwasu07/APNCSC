@@ -5,6 +5,7 @@ import type {
   ApplicationStatus,
   PostComputedStatus,
 } from '../data/sarkariMeta';
+import { classifySarkariNotice } from './noticeClassification';
 
 export interface ComputedSarkariStatus {
   applicationStatus: ApplicationStatus;
@@ -182,81 +183,16 @@ function isOlderThanDays(dateStr: string | undefined, nowMs: number, days: numbe
 }
 
 /**
- * Infers the Notice Stage from explicit attributes, categories, and titles.
+ * Infers the Notice Stage using the single shared strict notice classifier.
+ * Guarantees that Date Sheets, Exam Schedules, Exam City Slips, Exam Centre Notices,
+ * Correction Windows, and Answer Keys are never misclassified as Admit Cards or Results.
  */
 export function inferNoticeStage(item: SarkariItem): NoticeStage {
-  if (item.stage) return item.stage;
-  if (item.noticeType === 'date_sheet') return 'date_sheet';
-  if (item.noticeType === 'objection_window') return 'objection_window';
-  if (item.noticeType === 'document_verification') return 'document_verification';
-  if (item.noticeType) return item.noticeType as NoticeStage;
-
-  // Specific legacy overrides where title keywords mislead naive substring matching
+  // Specific legacy overrides where historical titles need explicit stage preservation
   if (item.id === 'cus-ug-reevaluation-form-2026') return 'correction';
   if (item.id === 'cus-ug-1st-sem-self-reg-2026') return 'admission';
 
-  if (item.category === 'results') return 'result';
-  if (item.category === 'answer_keys') return 'answer_key';
-  if (item.category === 'admit_cards') return 'admit_card';
-  if (item.category === 'syllabus') return 'examination';
-  if (item.category === 'nta') {
-    const tUpper = item.title.toUpperCase();
-    if (tUpper.includes('ADMIT CARD') || tUpper.includes('HALL TICKET')) return 'admit_card';
-    if (tUpper.includes('RESULT') || tUpper.includes('SCORECARD')) return 'result';
-    if (tUpper.includes('ANSWER KEY')) return 'answer_key';
-    return 'admission';
-  }
-  if (item.category === 'exam_forms') {
-    const tUpper = item.title.toUpperCase();
-    if (tUpper.includes('DATE SHEET') || tUpper.includes('DATESHEET') || tUpper.includes('EXAM SCHEDULE')) {
-      return 'date_sheet';
-    }
-    return 'exam_form';
-  }
-  if (item.category === 'admissions') return 'admission';
-
-  const titleUpper = item.title.toUpperCase();
-  if (titleUpper.includes('ADMIT CARD') || titleUpper.includes('HALL TICKET') || titleUpper.includes('CITY SLIP') || titleUpper.includes('CITY INTIMATION')) {
-    return 'admit_card';
-  }
-  if (titleUpper.includes('RE-EVALUATION') || titleUpper.includes('REEVALUATION') || titleUpper.includes('XEROX')) {
-    return 'correction';
-  }
-  if (titleUpper.includes('RESULT') || titleUpper.includes('MERIT LIST') || titleUpper.includes('SCORECARD') || titleUpper.includes('SELECTION LIST')) {
-    return 'result';
-  }
-  if (titleUpper.includes('GRADE CARD')) {
-    return 'grade_card';
-  }
-  if (titleUpper.includes('OBJECTION')) {
-    return 'objection_window';
-  }
-  if (titleUpper.includes('ANSWER KEY') || titleUpper.includes('RESPONSE SHEET')) {
-    return 'answer_key';
-  }
-  if (titleUpper.includes('DOCUMENT VERIFICATION') || titleUpper.includes('DV SCHEDULE') || titleUpper.includes('SCRUTINY')) {
-    return 'document_verification';
-  }
-  if (titleUpper.includes('DATE SHEET') || titleUpper.includes('DATESHEET') || titleUpper.includes('EXAM SCHEDULE')) {
-    return 'date_sheet';
-  }
-  if (titleUpper.includes('CORRECTION WINDOW') || titleUpper.includes('EDIT WINDOW') || titleUpper.includes('EDIT OPTION')) {
-    return 'correction';
-  }
-  if (titleUpper.includes('RE-REGISTRATION') || titleUpper.includes('RE REGISTRATION')) {
-    return 're_registration';
-  }
-  if (titleUpper.includes('ASSIGNMENT')) {
-    return 'assignment';
-  }
-  if (titleUpper.includes('EXAM FORM') || titleUpper.includes('EXAMINATION FORM')) {
-    return 'exam_form';
-  }
-  if (titleUpper.includes('ADMISSION') || titleUpper.includes('COUNSELLING') || titleUpper.includes('SPOT ROUND')) {
-    return 'admission';
-  }
-
-  return 'recruitment';
+  return classifySarkariNotice(item).stage;
 }
 
 /**

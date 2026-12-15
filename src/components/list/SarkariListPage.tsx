@@ -25,6 +25,11 @@ import {
 } from '../../data/sarkariMeta';
 import { getDeduplicatedSarkariPosts, resolvePostOrg } from '../../data/sarkariMigration';
 import { computeSarkariStatus, parseDateToKolkataMs, type ComputedSarkariStatus } from '../../utils/sarkariStatus';
+import {
+  isGenuineAdmitCardPost,
+  isGenuineResultPost,
+  isGenuineAnswerKeyPost,
+} from '../../utils/noticeClassification';
 import { getPostListThumbnailUrl } from '../../utils/postThumbnailMeta';
 import { useSyncedSarkariPosts } from '../../utils/postDataSync';
 import { useLanguage, type Language } from '../../contexts/LanguageContext';
@@ -163,13 +168,13 @@ function matchesQualificationFilter(item: SarkariItem, filter: QualificationFilt
   }
 }
 
-function getBucketForPost(st: ComputedSarkariStatus): ListStatusTabId {
+function getBucketForPost(item: SarkariItem, st: ComputedSarkariStatus): ListStatusTabId {
+  // Strictly enforce genuine Admit Cards & genuine Results regardless of 35-day archive cutoff
+  if (isGenuineAdmitCardPost(item)) return 'exams';
+  if (isGenuineResultPost(item)) return 'results';
   if (st.isArchiveBucket || st.computedStatus === 'closed') return 'archive';
-  if (st.stage === 'answer_key' || st.stage === 'objection_window') return 'results';
   if (st.computedStatus === 'upcoming') return 'upcoming';
   if (st.computedStatus === 'open' || st.computedStatus === 'closing_soon') return 'open_now';
-  if (st.computedStatus === 'exam') return 'exams';
-  if (st.computedStatus === 'result') return 'results';
   return 'archive';
 }
 
@@ -355,6 +360,7 @@ export default function SarkariListPage({
 
   const initialStatusTabFromUrl = (): ListStatusTabId => {
     const tParam = parsedSearchParams.get('tab');
+    if (tParam === 'admit_cards' || tParam === 'admit_card') return 'exams';
     if (tParam === 'exams' || tParam === 'results' || tParam === 'upcoming' || tParam === 'archive' || tParam === 'open_now') {
       return tParam;
     }
@@ -367,7 +373,10 @@ export default function SarkariListPage({
   );
   const [qualificationFilter, setQualificationFilter] = useState<QualificationFilterId>('all');
   const [jkOnly, setJkOnly] = useState(false);
-  const [answerKeyOnly, setAnswerKeyOnly] = useState(() => parsedSearchParams.get('filter') === 'answer_key');
+  const [answerKeyOnly, setAnswerKeyOnly] = useState(() => {
+    const tParam = parsedSearchParams.get('tab');
+    return parsedSearchParams.get('filter') === 'answer_key' || tParam === 'answer_keys' || tParam === 'answer_key';
+  });
   const [activeStatusTab, setActiveStatusTab] = useState<ListStatusTabId>(initialStatusTabFromUrl);
   const [sortOption, setSortOption] = useState<SortOptionId>('nearest');
   const [currentPage, setCurrentPage] = useState(1);
@@ -390,12 +399,14 @@ export default function SarkariListPage({
       setOrgFilter(mapInitialTabToOrg(initialTab, mode, educationSubRoute));
     }
     setCurrentPage(1);
-    if (urlTab === 'exams' || urlTab === 'results' || urlTab === 'upcoming' || urlTab === 'archive' || urlTab === 'open_now') {
+    if (urlTab === 'admit_cards' || urlTab === 'admit_card') {
+      setActiveStatusTab('exams');
+    } else if (urlTab === 'exams' || urlTab === 'results' || urlTab === 'upcoming' || urlTab === 'archive' || urlTab === 'open_now') {
       setActiveStatusTab(urlTab);
     } else {
       setActiveStatusTab('open_now');
     }
-    setAnswerKeyOnly(urlFilter === 'answer_key');
+    setAnswerKeyOnly(urlFilter === 'answer_key' || urlTab === 'answer_keys' || urlTab === 'answer_key');
     setSearchQuery(urlQ || '');
     setQualificationFilter('all');
     setJkOnly(false);
@@ -419,7 +430,7 @@ export default function SarkariListPage({
       .map((item) => {
         const st = computeSarkariStatus(item);
         const orgKey = getOrgGroupKey(item, effectiveSection);
-        const bucket = getBucketForPost(st);
+        const bucket = getBucketForPost(item, st);
         return { item, st, orgKey, bucket };
       })
       .filter((entry) => {
@@ -454,9 +465,9 @@ export default function SarkariListPage({
   // 3. Apply Search + Qualification + J&K filters (used for org counts & combined pipeline)
   const baseSearchQualJkFiltered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return evaluatedPosts.filter(({ item, st }) => {
+    return evaluatedPosts.filter(({ item }) => {
       if (jkOnly && !item.jkDomicile) return false;
-      if (answerKeyOnly && st.stage !== 'answer_key' && st.stage !== 'objection_window') return false;
+      if (answerKeyOnly && !isGenuineAnswerKeyPost(item)) return false;
       if (!matchesQualificationFilter(item, qualificationFilter)) return false;
       if (!q) return true;
       const haystack = [
@@ -580,7 +591,9 @@ export default function SarkariListPage({
 
   // 7. Current tab sorted items
   const currentTabItems = useMemo(() => {
-    const subset = filteredAcrossTabs.filter((entry) => entry.bucket === activeStatusTab);
+    const subset = answerKeyOnly
+      ? filteredAcrossTabs.filter((entry) => isGenuineAnswerKeyPost(entry.item))
+      : filteredAcrossTabs.filter((entry) => entry.bucket === activeStatusTab);
     return [...subset].sort((a, b) => {
       if (sortOption === 'nearest' && (activeStatusTab === 'open_now' || activeStatusTab === 'upcoming')) {
         const aDays = a.st.daysRemaining ?? 9999;

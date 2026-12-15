@@ -4,6 +4,7 @@ import {
   type SarkariItem,
   isEducationSarkariItem,
   isIgnouItem,
+  isPublishedSarkariItem,
   isRecruitmentSarkariItem,
 } from '../../data/sarkariMeta';
 import { getDeduplicatedSarkariPosts, resolvePostOrg } from '../../data/sarkariMigration';
@@ -12,6 +13,11 @@ import {
   getNowInAsiaKolkata,
   parseDateToKolkataMs,
 } from '../../utils/sarkariStatus';
+import {
+  isGenuineAdmitCardPost,
+  isGenuineResultPost,
+  isGenuineAnswerKeyPost,
+} from '../../utils/noticeClassification';
 import { isOlderThan12Months } from '../../utils/postLifecycle';
 import { PUBLISHED_GUIDE_ARTICLES as GUIDE_ARTICLES, type GuideArticle } from '../../data/guidesData';
 import { SERVICES_LIST, CATEGORY_LABELS, type ServiceItem } from '../../servicesData';
@@ -20,7 +26,14 @@ import { PORTAL_PRESETS, SERVICE_FEE_CATALOGUE } from '../CitizenToolsDesk';
 
 export type { CategorySlug };
 
-export type StatusFilterId = 'all' | 'open' | 'updates' | 'closed';
+export type StatusFilterId =
+  | 'all'
+  | 'open'
+  | 'admit_cards'
+  | 'results'
+  | 'answer_keys'
+  | 'updates'
+  | 'closed';
 
 export interface CategoryStatMetric {
   label: string;
@@ -46,6 +59,10 @@ export interface NormalizedCategoryItem {
   sortTargetMs: number;
   postTimestampMs: number;
   searchHaystack: string;
+  isGenuineAdmitCard?: boolean;
+  isGenuineResult?: boolean;
+  isGenuineAnswerKey?: boolean;
+  isPrimarySectionItem?: boolean;
   rawPost?: SarkariItem;
   rawService?: ServiceItem;
   rawScheme?: GuideArticle;
@@ -169,9 +186,17 @@ function mapDeadlinePosts(
 ): MappedCategoryDataset {
   const { nowMs } = getNowInAsiaKolkata();
   const deduped = getDeduplicatedSarkariPosts(posts).filter((item) => {
+    if (!isPublishedSarkariItem(item)) return false;
     if (item.isCancelled) return false;
     if (isOlderThan12Months(item)) return false;
-    if (category === 'jobs') return isRecruitmentSarkariItem(item);
+    if (category === 'jobs') {
+      return (
+        isRecruitmentSarkariItem(item) ||
+        isGenuineAdmitCardPost(item) ||
+        isGenuineResultPost(item) ||
+        isGenuineAnswerKeyPost(item)
+      );
+    }
     return isEducationSarkariItem(item);
   });
 
@@ -183,7 +208,13 @@ function mapDeadlinePosts(
     const st = computeSarkariStatus(item);
     if (st.verificationStatus === 'needs_verification') continue;
 
-    const tag = getJobsOrEduTag(item, category);
+    const isGenuineAdmitCard = isGenuineAdmitCardPost(item);
+    const isGenuineResult = isGenuineResultPost(item);
+    const isGenuineAnswerKey = isGenuineAnswerKeyPost(item);
+    const isPrimarySectionItem =
+      category === 'jobs' ? isRecruitmentSarkariItem(item) : isEducationSarkariItem(item);
+
+    const tag = getJobsOrEduTag(item, isEducationSarkariItem(item) && !isRecruitmentSarkariItem(item) ? 'education' : category);
     const initials = getInitials(tag);
 
     let statusBucket: 'open' | 'updates' | 'closed' = 'updates';
@@ -191,7 +222,7 @@ function mapDeadlinePosts(
       st.isOpen ||
       st.isUpcoming ||
       st.computedStatus === 'closing_soon' ||
-      st.stage === 'objection_window' && !st.isArchiveBucket && st.daysRemaining !== null
+      (st.stage === 'objection_window' && !st.isArchiveBucket && st.daysRemaining !== null)
     ) {
       statusBucket = 'open';
     } else if (st.isArchiveBucket || st.computedStatus === 'closed') {
@@ -200,11 +231,11 @@ function mapDeadlinePosts(
       statusBucket = 'updates';
     }
 
-    if (statusBucket === 'open') {
+    if (isPrimarySectionItem && statusBucket === 'open') {
       openAndUpcomingCount += 1;
     }
 
-    if (st.daysRemaining !== null && st.daysRemaining >= 0 && st.daysRemaining <= 7) {
+    if (isPrimarySectionItem && st.daysRemaining !== null && st.daysRemaining >= 0 && st.daysRemaining <= 7) {
       deadlinesThisWeekCount += 1;
     }
 
@@ -272,6 +303,10 @@ function mapDeadlinePosts(
         .filter(Boolean)
         .join(' ')
         .toLowerCase(),
+      isGenuineAdmitCard,
+      isGenuineResult,
+      isGenuineAnswerKey,
+      isPrimarySectionItem,
       rawPost: item,
     });
   }
@@ -291,11 +326,13 @@ function mapDeadlinePosts(
     return b.sortTargetMs - a.sortTargetMs;
   });
 
+  const primarySorted = sorted.filter((entry) => entry.isPrimarySectionItem !== false);
+
   // Featured rail ("Closing soon") & live strip: active deadlines sorted nearest first
   const scopedForRail =
     category === 'education' && educationSubRoute
-      ? sorted.filter((entry) => entry.rawPost && isIgnouItem(entry.rawPost))
-      : sorted;
+      ? primarySorted.filter((entry) => entry.rawPost && isIgnouItem(entry.rawPost))
+      : primarySorted;
 
   const activeDeadlines = scopedForRail
     .filter((entry) => entry.daysRemaining !== null && entry.daysRemaining >= 0)
@@ -311,12 +348,12 @@ function mapDeadlinePosts(
       : ['IGNOU', 'Kashmir Univ', 'Cluster Univ', 'NTA'];
 
   const tagCounts = new Map<string, number>();
-  for (const item of sorted) {
+  for (const item of primarySorted) {
     tagCounts.set(item.tag, (tagCounts.get(item.tag) || 0) + 1);
   }
 
   const orderedTags: { id: string; label: string; count: number }[] = [
-    { id: 'all', label: 'All', count: sorted.length },
+    { id: 'all', label: 'All', count: primarySorted.length },
   ];
   for (const tag of preferredOrder) {
     const count = tagCounts.get(tag) || 0;
@@ -330,10 +367,13 @@ function mapDeadlinePosts(
   }
 
   const statusCounts: Record<StatusFilterId, number> = {
-    all: sorted.length,
-    open: sorted.filter((i) => i.statusBucket === 'open').length,
-    updates: sorted.filter((i) => i.statusBucket === 'updates').length,
-    closed: sorted.filter((i) => i.statusBucket === 'closed').length,
+    all: primarySorted.length,
+    open: primarySorted.filter((i) => i.statusBucket === 'open').length,
+    admit_cards: sorted.filter((i) => i.isGenuineAdmitCard).length,
+    results: sorted.filter((i) => i.isGenuineResult).length,
+    answer_keys: sorted.filter((i) => i.isGenuineAnswerKey).length,
+    updates: primarySorted.filter((i) => i.statusBucket === 'updates').length,
+    closed: primarySorted.filter((i) => i.statusBucket === 'closed').length,
   };
 
   const hero: CategoryHeroConfig =
@@ -364,12 +404,12 @@ function mapDeadlinePosts(
       ? [
           { label: 'Open and upcoming', value: openAndUpcomingCount },
           { label: 'Deadlines this week', value: deadlinesThisWeekCount },
-          { label: 'Notices listed', value: sorted.length },
+          { label: 'Notices listed', value: primarySorted.length },
         ]
       : [
           { label: 'Admissions open', value: openAndUpcomingCount },
           { label: 'Deadlines this week', value: deadlinesThisWeekCount },
-          { label: 'Guides listed', value: sorted.length },
+          { label: 'Guides listed', value: primarySorted.length },
         ];
 
   return {
@@ -458,7 +498,15 @@ function mapSchemesDataset(guides: GuideArticle[] = GUIDE_ARTICLES): MappedCateg
     featuredItems: items.slice(0, 6),
     allItems: items,
     tagOptions,
-    statusCounts: { all: items.length, open: items.length, updates: 0, closed: 0 },
+    statusCounts: {
+      all: items.length,
+      open: items.length,
+      admit_cards: 0,
+      results: 0,
+      answer_keys: 0,
+      updates: 0,
+      closed: 0,
+    },
   };
 }
 
@@ -533,7 +581,15 @@ function mapServicesDataset(): MappedCategoryDataset {
     featuredItems,
     allItems: items,
     tagOptions,
-    statusCounts: { all: items.length, open: items.length, updates: 0, closed: 0 },
+    statusCounts: {
+      all: items.length,
+      open: items.length,
+      admit_cards: 0,
+      results: 0,
+      answer_keys: 0,
+      updates: 0,
+      closed: 0,
+    },
   };
 }
 
@@ -610,7 +666,15 @@ function mapToolsDataset(): MappedCategoryDataset {
     featuredItems,
     allItems: items,
     tagOptions,
-    statusCounts: { all: items.length, open: items.length, updates: 0, closed: 0 },
+    statusCounts: {
+      all: items.length,
+      open: items.length,
+      admit_cards: 0,
+      results: 0,
+      answer_keys: 0,
+      updates: 0,
+      closed: 0,
+    },
   };
 }
 
@@ -756,7 +820,15 @@ function mapCalculatorsDataset(): MappedCategoryDataset {
     featuredItems,
     allItems,
     tagOptions,
-    statusCounts: { all: allItems.length, open: allItems.length, updates: 0, closed: 0 },
+    statusCounts: {
+      all: allItems.length,
+      open: allItems.length,
+      admit_cards: 0,
+      results: 0,
+      answer_keys: 0,
+      updates: 0,
+      closed: 0,
+    },
   };
 }
 

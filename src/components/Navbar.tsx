@@ -113,18 +113,25 @@ export default function Navbar({
       href: '/jobs',
       isActive:
         currentPath === '/jobs' &&
+        !currentSearch.includes('tab=admit_cards') &&
         !currentSearch.includes('tab=exams') &&
-        !currentSearch.includes('tab=results'),
+        !currentSearch.includes('tab=results') &&
+        !currentSearch.includes('tab=answer_keys'),
     },
     {
       label: 'Admit Card',
-      href: '/jobs?tab=exams',
-      isActive: currentPath === '/jobs' && currentSearch.includes('tab=exams'),
+      href: '/jobs?tab=admit_cards',
+      isActive:
+        currentPath === '/jobs' &&
+        (currentSearch.includes('tab=admit_cards') || currentSearch.includes('tab=exams')),
     },
     {
       label: 'Results',
       href: '/jobs?tab=results',
-      isActive: currentPath === '/jobs' && currentSearch.includes('tab=results'),
+      isActive:
+        currentPath === '/jobs' &&
+        currentSearch.includes('tab=results') &&
+        !currentSearch.includes('filter=answer_key'),
     },
     {
       label: 'Admissions',

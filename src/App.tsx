@@ -1369,7 +1369,8 @@ export default function App() {
       setActiveBottomTab('alerts');
     } else if (
       (categoryView === 'jobs' || pathLower === '/jobs') &&
-      searchLower.includes('tab=results')
+      searchLower.includes('tab=results') &&
+      !searchLower.includes('filter=answer_key')
     ) {
       setActiveBottomTab('results');
     } else if (categoryView === 'jobs' || pathLower === '/jobs' || categoryView === 'deadlines') {

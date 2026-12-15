@@ -1,6 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 import { ContactRequest, Appointment, Announcement, GalleryItem, WebsiteSettings, AnalyticsStats } from './types';
+import type { SarkariItem } from './data/sarkariMeta';
+import {
+  auditAndNormalizePostCategory,
+  classifySarkariNotice,
+  type CanonicalNoticeType,
+} from './utils/noticeClassification';
 
 export interface StorageDiagnosticsReport {
   storageHealth: 'persistent' | 'ephemeral_warning';
@@ -3653,8 +3659,192 @@ export function markAutoSyncNotificationsRead(ids?: string[]): number {
   return updated;
 }
 
+export interface CategoryMigrationCorrectedItem {
+  id: string;
+  title: string;
+  publicationStatus: string;
+  previousCategory?: string;
+  newCategory?: string;
+  previousStage?: string;
+  newStage?: string;
+  previousPostType?: string;
+  newPostType?: string;
+  canonicalType: CanonicalNoticeType;
+  reasons: string[];
+}
 
+export interface CategoryMigrationAmbiguousItem {
+  id: string;
+  title: string;
+  publicationStatus: string;
+  category?: string;
+  canonicalType: CanonicalNoticeType;
+  ambiguityReason: string;
+}
 
+export interface CategoryAuditMigrationReport {
+  executedAt: string;
+  dryRun: boolean;
+  backupPath: string | null;
+  totalDynamicPostsAudited: number;
+  totalPublishedDynamicPosts: number;
+  totalDraftDynamicPosts: number;
+  genuineAdmitCardsCount: number;
+  genuineResultsCount: number;
+  genuineAnswerKeysCount: number;
+  correctedPostsCount: number;
+  correctedReviewQueueCount: number;
+  ambiguousPostsCount: number;
+  correctedPosts: CategoryMigrationCorrectedItem[];
+  ambiguousPosts: CategoryMigrationAmbiguousItem[];
+}
 
+/**
+ * Permanently audits and normalizes categories, stages, noticeTypes, postTypes,
+ * and structured types across all dynamic posts (db.customPosts) and reviewQueue
+ * items using the single shared strict classifier.
+ *
+ * Guarantees:
+ * - Creates an automatic DB backup BEFORE mutating db.json (when !dryRun and changes exist)
+ * - NEVER deletes or duplicates any post, draft, URL, slug, SEO field, or PDF link
+ * - Flags ambiguous notices with editorialReviewRequired: true for manual review
+ */
+export function runCategoryIntegrityMigration(options?: {
+  dryRun?: boolean;
+  createBackup?: boolean;
+}): CategoryAuditMigrationReport {
+  const dryRun = Boolean(options?.dryRun);
+  const shouldBackup = options?.createBackup !== false;
+  const db = getDb();
+  const customPosts: SarkariItem[] = Array.isArray(db.customPosts) ? (db.customPosts as SarkariItem[]) : [];
+  const reviewQueue: ReviewQueueItem[] = Array.isArray(db.reviewQueue) ? db.reviewQueue : [];
 
+  const correctedPosts: CategoryMigrationCorrectedItem[] = [];
+  const ambiguousPosts: CategoryMigrationAmbiguousItem[] = [];
+  let genuineAdmitCardsCount = 0;
+  let genuineResultsCount = 0;
+  let genuineAnswerKeysCount = 0;
+  let totalPublishedDynamicPosts = 0;
+  let totalDraftDynamicPosts = 0;
 
+  // Phase 1: Inspect every dynamic post/draft without mutating yet
+  const pendingPostPatches: Array<{ index: number; patch: Partial<SarkariItem> & Record<string, any> }> = [];
+  const postCategoryById = new Map<string, string>();
+
+  for (let i = 0; i < customPosts.length; i++) {
+    const post = customPosts[i];
+    if (!post || !post.id) continue;
+
+    const pubStatus = post.publicationStatus || 'published';
+    if (pubStatus === 'draft') totalDraftDynamicPosts++;
+    else totalPublishedDynamicPosts++;
+
+    const audit = auditAndNormalizePostCategory(post);
+    const cls = audit.classification;
+
+    if (cls.isGenuineAdmitCard && !cls.isAmbiguous) genuineAdmitCardsCount++;
+    if (cls.isGenuineResult && !cls.isAmbiguous) genuineResultsCount++;
+    if (cls.isGenuineAnswerKey && !cls.isAmbiguous) genuineAnswerKeysCount++;
+
+    if (cls.isAmbiguous) {
+      ambiguousPosts.push({
+        id: post.id,
+        title: post.title,
+        publicationStatus: pubStatus,
+        category: audit.patchedFields.category || post.category,
+        canonicalType: cls.canonicalType,
+        ambiguityReason: cls.ambiguityReason || 'Ambiguous stage/category requires manual review',
+      });
+    }
+
+    const extraPatch: Record<string, any> = { ...audit.patchedFields };
+    if ((post as any).noticeCategoryLabel && (post as any).noticeCategoryLabel !== cls.noticeCategoryLabel) {
+      extraPatch.noticeCategoryLabel = cls.noticeCategoryLabel;
+      audit.correctionReasons.push(
+        `noticeCategoryLabel corrected from "${(post as any).noticeCategoryLabel}" to "${cls.noticeCategoryLabel}".`
+      );
+    }
+
+    const finalCat = (extraPatch.category as string) || post.category;
+    postCategoryById.set(post.id, finalCat);
+
+    if (Object.keys(extraPatch).length > 0) {
+      pendingPostPatches.push({ index: i, patch: extraPatch });
+      correctedPosts.push({
+        id: post.id,
+        title: post.title,
+        publicationStatus: pubStatus,
+        previousCategory: post.category,
+        newCategory: extraPatch.category || post.category,
+        previousStage: post.stage,
+        newStage: extraPatch.stage || post.stage,
+        previousPostType: post.postType,
+        newPostType: extraPatch.postType || post.postType,
+        canonicalType: cls.canonicalType,
+        reasons: audit.correctionReasons.length > 0 ? audit.correctionReasons : ['Normalized category metadata'],
+      });
+    }
+  }
+
+  // Phase 2: Check reviewQueue entries for stale categories
+  const pendingQueuePatches: Array<{ index: number; category: string }> = [];
+  for (let i = 0; i < reviewQueue.length; i++) {
+    const rq = reviewQueue[i];
+    if (!rq) continue;
+    const matchedPostCat = rq.postId ? postCategoryById.get(rq.postId) : undefined;
+    const targetCat =
+      matchedPostCat ||
+      classifySarkariNotice({
+        title: rq.title,
+        shortInfo: rq.shortInfo || rq.sourceExcerpt || '',
+        org: rq.sourceId,
+        defaultCategory: rq.category as any,
+      }).recommendedCategory;
+
+    if (targetCat && rq.category !== targetCat) {
+      pendingQueuePatches.push({ index: i, category: targetCat });
+    }
+  }
+
+  // Phase 3: Create backup BEFORE mutating if any changes are needed
+  let backupPath: string | null = null;
+  const hasAnyMutation = pendingPostPatches.length > 0 || pendingQueuePatches.length > 0;
+
+  if (!dryRun && hasAnyMutation) {
+    if (shouldBackup) {
+      backupPath = createAutomaticDbBackup('pre-category-fix');
+    }
+    for (const { index, patch } of pendingPostPatches) {
+      customPosts[index] = {
+        ...customPosts[index],
+        ...patch,
+      };
+    }
+    for (const { index, category } of pendingQueuePatches) {
+      reviewQueue[index] = {
+        ...reviewQueue[index],
+        category,
+      };
+    }
+    db.customPosts = customPosts;
+    db.reviewQueue = reviewQueue;
+    saveDb(db);
+  }
+
+  return {
+    executedAt: new Date().toISOString(),
+    dryRun,
+    backupPath,
+    totalDynamicPostsAudited: customPosts.filter((p) => p && p.id).length,
+    totalPublishedDynamicPosts,
+    totalDraftDynamicPosts,
+    genuineAdmitCardsCount,
+    genuineResultsCount,
+    genuineAnswerKeysCount,
+    correctedPostsCount: correctedPosts.length,
+    correctedReviewQueueCount: pendingQueuePatches.length,
+    ambiguousPostsCount: ambiguousPosts.length,
+    correctedPosts,
+    ambiguousPosts,
+  };
+}

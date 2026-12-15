@@ -313,6 +313,7 @@ export default function AdminAutoSyncPanel() {
   const [historyFilter, setHistoryFilter] = useState<'all' | 'auto'>('all');
   const [draftAuditReport, setDraftAuditReport] = useState<any>(null);
   const [runningDraftAudit, setRunningDraftAudit] = useState(false);
+  const [repairingCategories, setRepairingCategories] = useState(false);
   const [draftAuditLiveCheck, setDraftAuditLiveCheck] = useState(false);
   const [banner, setBanner] = useState<{ type: 'success' | 'warning' | 'error'; text: string } | null>(null);
   const pollTickRef = useRef(0);
@@ -567,6 +568,27 @@ export default function AdminAutoSyncPanel() {
       setBanner({ type: 'error', text: result.error || 'Failed to run existing draft re-audit.' });
     }
     setRunningDraftAudit(false);
+  };
+
+  const runCategoryRepair = async () => {
+    setRepairingCategories(true);
+    setBanner(null);
+    const result = await safeFetchApiJson('/api/staff/category-audit/apply', {
+      method: 'POST',
+      headers: getStaffAuthHeaders(true),
+    });
+    if (result.ok && result.data?.success && result.data?.report) {
+      const r = result.data.report;
+      setBanner({
+        type: 'success',
+        text: `Category integrity repair complete (backup ${r.backupPath ? 'created' : 'not needed'}): ${r.correctedPostsCount} dynamic post(s)/draft(s) and ${r.correctedReviewQueueCount} review queue item(s) corrected; ${r.ambiguousPostsCount} ambiguous notice(s) flagged for manual review.`,
+      });
+      await runDraftReAudit(draftAuditLiveCheck);
+      await loadStatus(true);
+    } else {
+      setBanner({ type: 'error', text: result.error || 'Failed to apply category integrity repair.' });
+    }
+    setRepairingCategories(false);
   };
 
   const publishDraft = async (postId: string) => {
@@ -1469,8 +1491,17 @@ export default function AdminAutoSyncPanel() {
                   </label>
                   <button
                     type="button"
+                    onClick={runCategoryRepair}
+                    disabled={repairingCategories || runningDraftAudit}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {repairingCategories ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
+                    <span>Repair Categories (With Backup)</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => runDraftReAudit(draftAuditLiveCheck)}
-                    disabled={runningDraftAudit}
+                    disabled={runningDraftAudit || repairingCategories}
                     className="px-3 py-1.5 rounded-lg bg-[#102A43] hover:bg-slate-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     {runningDraftAudit ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ClipboardCheck className="w-3.5 h-3.5" />}

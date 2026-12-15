@@ -155,14 +155,19 @@ export default function CategoryPage({
     return p.get('q') || '';
   });
 
-  const [activeStatus, setActiveStatus] = useState<StatusFilterId>(() => {
-    const p = new URLSearchParams(rawSearch);
-    const t = p.get('tab');
-    if (t === 'results' || t === 'exams' || p.get('filter') === 'answer_key') return 'updates';
+  const resolveStatusFromSearch = (searchStr: string): StatusFilterId => {
+    const p = new URLSearchParams(searchStr);
+    const t = (p.get('tab') || '').toLowerCase().trim();
+    const f = (p.get('filter') || '').toLowerCase().trim();
+    if (t === 'admit_cards' || t === 'admit_card' || t === 'exams') return 'admit_cards';
+    if (t === 'answer_keys' || t === 'answer_key' || (t === 'results' && f === 'answer_key')) return 'answer_keys';
+    if (t === 'results' || t === 'result') return 'results';
     if (t === 'archive') return 'closed';
     if (t === 'open_now' || t === 'upcoming') return 'open';
     return 'all';
-  });
+  };
+
+  const [activeStatus, setActiveStatus] = useState<StatusFilterId>(() => resolveStatusFromSearch(rawSearch));
 
   const [activeTag, setActiveTag] = useState<string>(() => {
     if (category === 'education' && educationSubRoute) return 'IGNOU';
@@ -193,8 +198,6 @@ export default function CategoryPage({
   useEffect(() => {
     const p = new URLSearchParams(rawSearch);
     const qParam = p.get('q') || '';
-    const tParam = p.get('tab');
-    const fParam = p.get('filter');
     const orgParam = p.get('org');
 
     setSearchQuery(qParam);
@@ -211,15 +214,7 @@ export default function CategoryPage({
       setActiveTag('all');
     }
 
-    if (tParam === 'results' || tParam === 'exams' || fParam === 'answer_key') {
-      setActiveStatus('updates');
-    } else if (tParam === 'archive') {
-      setActiveStatus('closed');
-    } else if (tParam === 'open_now' || tParam === 'upcoming') {
-      setActiveStatus('open');
-    } else {
-      setActiveStatus('all');
-    }
+    setActiveStatus(resolveStatusFromSearch(rawSearch));
   }, [category, educationSubRoute, rawSearch]);
 
   // Load Manrope + Instrument Serif dynamically ONLY while CategoryPage is mounted
@@ -299,6 +294,10 @@ export default function CategoryPage({
     };
   }, [category, educationSubRoute, dataset.allItems]);
 
+  const isStrictDedicatedNoticeTab =
+    dataset.hero.hasDeadlines &&
+    (activeStatus === 'admit_cards' || activeStatus === 'results' || activeStatus === 'answer_keys');
+
   // 1. Search-filtered pool (used to keep status & tag counts responsive to search)
   const searchFilteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -306,34 +305,76 @@ export default function CategoryPage({
     return dataset.allItems.filter((item) => item.searchHaystack.includes(q));
   }, [dataset.allItems, searchQuery]);
 
-  // 2. Apply tag filter before status counts
-  const tagAndSearchItems = useMemo(() => {
-    if (activeTag === 'all') return searchFilteredItems;
-    return searchFilteredItems.filter((item) => item.tag === activeTag);
+  // 2. Apply strict status scope BEFORE tag pills so org tags only reflect the active tab
+  const statusScopedSearchItems = useMemo(() => {
+    if (!dataset.hero.hasDeadlines) return searchFilteredItems;
+    if (activeStatus === 'admit_cards') {
+      return searchFilteredItems
+        .filter((i) => i.isGenuineAdmitCard === true)
+        .sort((a, b) => b.postTimestampMs - a.postTimestampMs);
+    }
+    if (activeStatus === 'results') {
+      return searchFilteredItems
+        .filter((i) => i.isGenuineResult === true)
+        .sort((a, b) => b.postTimestampMs - a.postTimestampMs);
+    }
+    if (activeStatus === 'answer_keys') {
+      return searchFilteredItems
+        .filter((i) => i.isGenuineAnswerKey === true)
+        .sort((a, b) => b.postTimestampMs - a.postTimestampMs);
+    }
+    const primaryPool = searchFilteredItems.filter((i) => i.isPrimarySectionItem !== false);
+    if (activeStatus === 'all') return primaryPool;
+    return primaryPool.filter((i) => i.statusBucket === activeStatus);
+  }, [searchFilteredItems, dataset.hero.hasDeadlines, activeStatus]);
+
+  // Dynamic tag pills for the current tab (keeps org counts 100% accurate inside Admit Cards & Results)
+  const activeTagOptions = useMemo(() => {
+    if (!dataset.hero.hasDeadlines) return dataset.tagOptions;
+    const counts = new Map<string, number>();
+    for (const item of statusScopedSearchItems) {
+      counts.set(item.tag, (counts.get(item.tag) || 0) + 1);
+    }
+    const opts: { id: string; label: string; count: number }[] = [
+      { id: 'all', label: 'All', count: statusScopedSearchItems.length },
+    ];
+    for (const [tag, count] of Array.from(counts.entries()).sort((a, b) => b[1] - a[1])) {
+      opts.push({ id: tag, label: tag, count });
+    }
+    return opts;
+  }, [dataset.hero.hasDeadlines, dataset.tagOptions, statusScopedSearchItems]);
+
+  // 3. Status counts across current search (respecting active org tag when selected)
+  const liveStatusCounts = useMemo<Record<StatusFilterId, number>>(() => {
+    const tagFiltered =
+      activeTag === 'all'
+        ? searchFilteredItems
+        : searchFilteredItems.filter((item) => item.tag === activeTag);
+    const primaryOnly = tagFiltered.filter((i) => i.isPrimarySectionItem !== false);
+    return {
+      all: primaryOnly.length,
+      open: primaryOnly.filter((i) => i.statusBucket === 'open').length,
+      admit_cards: tagFiltered.filter((i) => i.isGenuineAdmitCard === true).length,
+      results: tagFiltered.filter((i) => i.isGenuineResult === true).length,
+      answer_keys: tagFiltered.filter((i) => i.isGenuineAnswerKey === true).length,
+      updates: primaryOnly.filter((i) => i.statusBucket === 'updates').length,
+      closed: primaryOnly.filter((i) => i.statusBucket === 'closed').length,
+    };
   }, [searchFilteredItems, activeTag]);
 
-  const liveStatusCounts = useMemo<Record<StatusFilterId, number>>(() => {
-    return {
-      all: tagAndSearchItems.length,
-      open: tagAndSearchItems.filter((i) => i.statusBucket === 'open').length,
-      updates: tagAndSearchItems.filter((i) => i.statusBucket === 'updates').length,
-      closed: tagAndSearchItems.filter((i) => i.statusBucket === 'closed').length,
-    };
-  }, [tagAndSearchItems]);
-
-  // 3. Final filtered list (across ALL items before slicing to 20)
+  // 4. Final filtered list (across ALL matching items before slicing to 20)
   const filteredItems = useMemo(() => {
     const base =
-      dataset.hero.hasDeadlines && activeStatus !== 'all'
-        ? tagAndSearchItems.filter((i) => i.statusBucket === activeStatus)
-        : tagAndSearchItems;
+      activeTag === 'all'
+        ? statusScopedSearchItems
+        : statusScopedSearchItems.filter((item) => item.tag === activeTag);
 
     // Non-deadline categories sort alphabetically when actively filtering
     if (!dataset.hero.hasDeadlines && (searchQuery.trim() !== '' || activeTag !== 'all')) {
       return [...base].sort((a, b) => a.title.localeCompare(b.title));
     }
     return base;
-  }, [tagAndSearchItems, dataset.hero.hasDeadlines, activeStatus, searchQuery, activeTag]);
+  }, [statusScopedSearchItems, activeTag, dataset.hero.hasDeadlines, searchQuery]);
 
   const isFilteringNonDeadline =
     !dataset.hero.hasDeadlines && (searchQuery.trim() !== '' || activeTag !== 'all');
@@ -347,6 +388,43 @@ export default function CategoryPage({
   // Organize visibleItems into display groups
   const groupedSections = useMemo(() => {
     if (dataset.hero.hasDeadlines) {
+      if (activeStatus === 'admit_cards') {
+        return visibleItems.length > 0
+          ? [
+              {
+                id: 'admit_cards',
+                label: 'Verified Admit Cards & Call Letters',
+                dotTone: 'is-green' as const,
+                items: visibleItems,
+              },
+            ]
+          : [];
+      }
+      if (activeStatus === 'results') {
+        return visibleItems.length > 0
+          ? [
+              {
+                id: 'results',
+                label: 'Declared Results, Merit & Selection Lists',
+                dotTone: 'is-amber' as const,
+                items: visibleItems,
+              },
+            ]
+          : [];
+      }
+      if (activeStatus === 'answer_keys') {
+        return visibleItems.length > 0
+          ? [
+              {
+                id: 'answer_keys',
+                label: 'Official Answer Keys & Objections',
+                dotTone: 'is-amber' as const,
+                items: visibleItems,
+              },
+            ]
+          : [];
+      }
+
       const buckets: {
         id: string;
         label: string;
@@ -361,7 +439,7 @@ export default function CategoryPage({
         },
         {
           id: 'updates',
-          label: 'Results and updates',
+          label: 'Exam notices and updates',
           dotTone: 'is-amber',
           items: visibleItems.filter((i) => i.statusBucket === 'updates'),
         },
@@ -401,7 +479,7 @@ export default function CategoryPage({
       dotTone: 'is-blue' as const,
       items,
     }));
-  }, [dataset.hero.hasDeadlines, visibleItems, isFilteringNonDeadline, activeTag]);
+  }, [dataset.hero.hasDeadlines, activeStatus, visibleItems, isFilteringNonDeadline, activeTag]);
 
   const navigateRoute = (e: React.MouseEvent<HTMLElement>, href: string) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
@@ -459,6 +537,31 @@ export default function CategoryPage({
     setActiveTag(tagId);
   };
 
+  const handleSelectStatusTab = (nextStatus: StatusFilterId) => {
+    setActiveStatus(nextStatus);
+    setActiveTag('all');
+    setVisibleLimit(PAGE_BATCH_SIZE);
+    if (category === 'jobs' && typeof window !== 'undefined') {
+      const targetHref =
+        nextStatus === 'admit_cards'
+          ? '/jobs?tab=admit_cards'
+          : nextStatus === 'results'
+          ? '/jobs?tab=results'
+          : nextStatus === 'answer_keys'
+          ? '/jobs?tab=answer_keys'
+          : nextStatus === 'closed'
+          ? '/jobs?tab=archive'
+          : nextStatus === 'open'
+          ? '/jobs?tab=open_now'
+          : '/jobs';
+      if (onNavigateRoute) {
+        onNavigateRoute(targetHref);
+      } else {
+        window.history.replaceState({}, '', targetHref);
+      }
+    }
+  };
+
   const handleResetFilters = () => {
     setSearchQuery('');
     setActiveStatus('all');
@@ -466,18 +569,57 @@ export default function CategoryPage({
     if (category === 'education' && educationSubRoute && onNavigateRoute) {
       pendingTagRef.current = 'all';
       onNavigateRoute('/education');
+    } else if (category === 'jobs' && onNavigateRoute) {
+      setActiveTag('all');
+      onNavigateRoute('/jobs');
     } else {
       setActiveTag('all');
     }
   };
+
+  const effectiveHeroLead =
+    category === 'jobs' && activeStatus === 'admit_cards'
+      ? 'Admit Cards '
+      : category === 'jobs' && activeStatus === 'results'
+      ? 'Exam & Recruitment '
+      : category === 'jobs' && activeStatus === 'answer_keys'
+      ? 'Official '
+      : dataset.hero.h1Lead;
+
+  const effectiveHeroAccent =
+    category === 'jobs' && activeStatus === 'admit_cards'
+      ? '& Hall Tickets'
+      : category === 'jobs' && activeStatus === 'results'
+      ? 'Results'
+      : category === 'jobs' && activeStatus === 'answer_keys'
+      ? 'Answer Keys'
+      : dataset.hero.h1Accent;
+
+  const effectiveHeroDesc =
+    category === 'jobs' && activeStatus === 'admit_cards'
+      ? 'Verified official Admit Card, Hall Ticket, and Examination / Interview Call Letter release notices only. Exam schedules, date sheets, city slips, and general notices are strictly excluded.'
+      : category === 'jobs' && activeStatus === 'results'
+      ? 'Verified Examination Results, Recruitment Results, Merit Lists, Provisional & Final Selection Lists, Waiting Lists, and Scorecards only.'
+      : category === 'jobs' && activeStatus === 'answer_keys'
+      ? 'Official Provisional & Final Answer Keys, Response Sheets, and Objection Challenge windows separated from Results.'
+      : dataset.hero.description;
+
+  const effectiveSearchPlaceholder =
+    activeStatus === 'admit_cards'
+      ? 'Search verified Admit Cards, Hall Tickets, or Call Letters...'
+      : activeStatus === 'results'
+      ? 'Search declared Results, Merit Lists, Selection Lists, or Scorecards...'
+      : activeStatus === 'answer_keys'
+      ? 'Search official Answer Keys or Objection Windows...'
+      : dataset.hero.searchPlaceholder;
 
   const remainingCount = Math.max(0, filteredItems.length - visibleItems.length);
   const useIconBadge = category === 'tools' || category === 'calculators';
 
   return (
     <div className="cat-midnight">
-      {/* 1. LIVE STRIP (Deadlines categories: jobs, education) */}
-      {dataset.hero.hasDeadlines && dataset.liveStripItem && (
+      {/* 1. LIVE STRIP (Deadlines categories: jobs, education — hidden on pure Admit Cards / Results tabs) */}
+      {dataset.hero.hasDeadlines && !isStrictDedicatedNoticeTab && dataset.liveStripItem && (
         <div className="cm-live-strip">
           <div className="cm-container">
             <a
@@ -553,11 +695,11 @@ export default function CategoryPage({
 
           {/* Hero Title (up to 76px with Instrument Serif italic accent) */}
           <h1 className="cm-h1 cm-anim cm-delay-2">
-            {dataset.hero.h1Lead}
-            <em className="cm-h1-accent">{dataset.hero.h1Accent}</em>
+            {effectiveHeroLead}
+            <em className="cm-h1-accent">{effectiveHeroAccent}</em>
           </h1>
 
-          <p className="cm-hero-desc cm-anim cm-delay-3">{dataset.hero.description}</p>
+          <p className="cm-hero-desc cm-anim cm-delay-3">{effectiveHeroDesc}</p>
 
           {category === 'education' && (
             <a
@@ -591,8 +733,8 @@ export default function CategoryPage({
         </div>
       </section>
 
-      {/* 4. FEATURED RAIL */}
-      {dataset.featuredItems.length > 0 && (
+      {/* 4. FEATURED RAIL (hidden on pure Admit Cards / Results / Answer Keys views so zero unrelated notices appear) */}
+      {!isStrictDedicatedNoticeTab && dataset.featuredItems.length > 0 && (
         <section aria-label={dataset.hero.featuredTitle} className="cm-rail-section cm-anim cm-delay-4">
           <div className="cm-container">
             <div className="cm-section-kicker">
@@ -689,7 +831,7 @@ export default function CategoryPage({
                 setSearchQuery(e.target.value);
                 setVisibleLimit(PAGE_BATCH_SIZE);
               }}
-              placeholder={dataset.hero.searchPlaceholder}
+              placeholder={effectiveSearchPlaceholder}
               aria-label={`Search ${dataset.hero.navLabel}`}
               className="cm-search-input"
             />
@@ -708,26 +850,33 @@ export default function CategoryPage({
             )}
           </div>
 
-          {/* Status pills ONLY for deadline categories (jobs, education) */}
+          {/* Status & Dedicated Strict Notice Tabs for deadline categories (jobs, education) */}
           {dataset.hero.hasDeadlines && (
-            <div className="cm-pills-row" role="tablist" aria-label="Filter by status">
-              {(
-                [
-                  { id: 'all', label: 'All' },
-                  { id: 'open', label: 'Open' },
-                  { id: 'updates', label: 'Updates' },
-                  { id: 'closed', label: 'Closed' },
-                ] as const
+            <div className="cm-pills-row" role="tablist" aria-label="Filter by notice category or status">
+              {(category === 'jobs'
+                ? ([
+                    { id: 'all', label: 'All Jobs' },
+                    { id: 'open', label: 'Open' },
+                    { id: 'admit_cards', label: 'Admit Cards' },
+                    { id: 'results', label: 'Results' },
+                    { id: 'answer_keys', label: 'Answer Keys' },
+                    { id: 'closed', label: 'Closed' },
+                  ] as const)
+                : ([
+                    { id: 'all', label: 'All' },
+                    { id: 'open', label: 'Open' },
+                    { id: 'admit_cards', label: 'Admit Cards' },
+                    { id: 'results', label: 'Results' },
+                    { id: 'updates', label: 'Updates' },
+                    { id: 'closed', label: 'Closed' },
+                  ] as const)
               ).map((pill) => (
                 <button
                   key={pill.id}
                   type="button"
                   role="tab"
                   aria-selected={activeStatus === pill.id}
-                  onClick={() => {
-                    setActiveStatus(pill.id);
-                    setVisibleLimit(PAGE_BATCH_SIZE);
-                  }}
+                  onClick={() => handleSelectStatusTab(pill.id)}
                   className={`cm-pill ${activeStatus === pill.id ? 'is-active' : ''}`}
                 >
                   <span>{pill.label}</span>
@@ -737,10 +886,10 @@ export default function CategoryPage({
             </div>
           )}
 
-          {/* Scrollable Tag Pills built from existing tags */}
-          {dataset.tagOptions.length > 1 && (
+          {/* Scrollable Tag Pills built dynamically from items matching the active tab */}
+          {activeTagOptions.length > 1 && (
             <div className="cm-pills-row" aria-label="Filter by tag">
-              {dataset.tagOptions.map((opt) => (
+              {activeTagOptions.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
@@ -864,9 +1013,21 @@ export default function CategoryPage({
           ))
         ) : (
           <div className="cm-empty">
-            <h2 className="cm-empty-title">No matching items found</h2>
+            <h2 className="cm-empty-title">
+              {activeStatus === 'admit_cards'
+                ? 'No verified Admit Cards matched your filter'
+                : activeStatus === 'results'
+                ? 'No verified Results matched your filter'
+                : activeStatus === 'answer_keys'
+                ? 'No verified Answer Keys matched your filter'
+                : 'No matching items found'}
+            </h2>
             <p className="cm-empty-desc">
-              Try clearing your search or switching status and category tags.
+              {activeStatus === 'admit_cards'
+                ? 'This tab strictly lists official Admit Card, Hall Ticket, and Call Letter releases only. Exam dates, city slips, and general notices are excluded.'
+                : activeStatus === 'results'
+                ? 'This tab strictly lists verified Results, Merit Lists, Selection Lists, Waiting Lists, and Scorecards only.'
+                : 'Try clearing your search or switching status and category tags.'}
             </p>
             <button type="button" onClick={handleResetFilters} className="cm-btn-secondary">
               Reset filters

@@ -42,6 +42,10 @@ import {
 import { SARKARI_DATA } from '../data/sarkariData';
 import type { SarkariItem, PostStructuredType, TimelineStep, PostFaqItem } from '../data/sarkariMeta';
 import {
+  classifySarkariNotice,
+  auditAndNormalizePostCategory,
+} from '../utils/noticeClassification';
+import {
   getAllVerifiedPortalSources,
   buildAllowedOfficialHostsSet,
   validateOutboundOfficialUrl,
@@ -2077,48 +2081,44 @@ export function buildSarkariItemFromCandidate(params: {
   const todayIst = getTodayIstDdMmYyyy(now);
   const postDate = candidate.postDate || todayIst;
 
-  const isScholarship = candidate.category === 'scholarships';
-  const postType: SarkariItem['postType'] = isScholarship
-    ? 'Scholarship'
-    : candidate.stage === 'admit_card' || candidate.stage === 'date_sheet'
-    ? 'Admit Card'
-    : candidate.stage === 'result'
-    ? 'Result'
-    : candidate.stage === 'answer_key'
-    ? 'Answer Key'
-    : candidate.stage === 'admission'
-    ? 'Admission'
-    : candidate.stage === 'scheme'
-    ? 'Scheme'
-    : 'Job';
+  // Enforce single shared strict notice classification so date_sheet / exam_city /
+  // exam_centre / correction / dv are NEVER assigned postType: 'Admit Card' or category: 'admit_cards'.
+  const strictCls = classifySarkariNotice({
+    title: candidate.title,
+    shortInfo: candidate.shortInfo,
+    summary: candidate.summary,
+    sourceExcerpt: candidate.sourceExcerpt,
+    org: candidate.org,
+    defaultCategory: candidate.category,
+  });
+
+  const resolvedCategory: SarkariItem['category'] =
+    candidate.category === 'admit_cards' && !strictCls.isGenuineAdmitCard
+      ? strictCls.recommendedCategory
+      : candidate.category === 'results' && !strictCls.isGenuineResult
+      ? strictCls.recommendedCategory
+      : candidate.category === 'answer_keys' && !strictCls.isGenuineAnswerKey
+      ? strictCls.recommendedCategory
+      : strictCls.recommendedCategory;
+  const resolvedStage = strictCls.stage;
+  const resolvedNoticeType = strictCls.noticeType;
+  const resolvedNoticeCategoryLabel = strictCls.noticeCategoryLabel;
+  const postType: SarkariItem['postType'] = strictCls.postType;
 
   const section: SarkariItem['section'] =
-    candidate.category === 'admissions' ||
-    candidate.category === 'scholarships' ||
-    candidate.category === 'exam_forms' ||
-    candidate.category === 'cluster_univ' ||
-    candidate.category === 'ignou' ||
-    candidate.category === 'nta'
+    resolvedCategory === 'admissions' ||
+    resolvedCategory === 'scholarships' ||
+    resolvedCategory === 'exam_forms' ||
+    resolvedCategory === 'cluster_univ' ||
+    resolvedCategory === 'ignou' ||
+    resolvedCategory === 'nta'
       ? 'education'
       : 'jobs';
 
-  const structuredType: PostStructuredType =
-    candidate.stage === 'admit_card'
-      ? 'admit_card'
-      : candidate.stage === 'result'
-      ? 'result'
-      : candidate.stage === 'answer_key'
-      ? 'answer_key'
-      : candidate.stage === 'document_verification'
-      ? 'dv'
-      : candidate.stage === 'date_sheet' || candidate.stage === 'examination'
-      ? 'exam'
-      : candidate.stage === 'admission'
-      ? 'admission'
-      : 'application';
+  const structuredType: PostStructuredType = strictCls.structuredType;
 
   const status: SarkariItem['status'] =
-    candidate.stage === 'result' ? 'Result' : 'Open';
+    resolvedStage === 'result' || resolvedStage === 'grade_card' ? 'Result' : 'Open';
 
   const sourceHistory: string[] = [
     `Automatically discovered on ${todayIst} from ${candidate.sourceName} (${candidate.officialNotificationUrl}).`,
@@ -2306,15 +2306,15 @@ export function buildSarkariItemFromCandidate(params: {
     id: slug,
     slug,
     title: candidate.title,
-    category: candidate.category,
+    category: resolvedCategory,
     section,
     type: structuredType,
     org: candidate.org,
     institution: candidate.org,
     department: candidate.org,
-    stage: candidate.stage,
-    noticeType: candidate.noticeType,
-    noticeCategoryLabel: candidate.noticeCategoryLabel,
+    stage: resolvedStage,
+    noticeType: resolvedNoticeType,
+    noticeCategoryLabel: resolvedNoticeCategoryLabel,
     examSession: candidate.examSession,
     publishedDateSource: candidate.publishedDateSource,
     officialPublicationDate: candidate.officialPublicationDate || postDate,
@@ -2360,7 +2360,7 @@ export function buildSarkariItemFromCandidate(params: {
     seoDescription,
     seoKeywords,
     verificationStatus: publicationStatus === 'published' ? 'verified' : 'needs_verification',
-    editorialReviewRequired: publicationStatus === 'draft',
+    editorialReviewRequired: publicationStatus === 'draft' || strictCls.isAmbiguous,
     editorialNotes:
       candidate.uncertainReasons.length > 0
         ? `Auto-Sync flagged for review: ${candidate.uncertainReasons.join('; ')}`
@@ -2473,12 +2473,45 @@ export function evaluateSmartAutoPublishEligibility(params: {
     failedChecks.push('Official notification URL failed live verification or is listed in broken links');
   }
 
-  // 5. Confirmed category & non-false-positive
+  // 5. Confirmed category, strict Admit Card / Results separation & non-false-positive
   const fpCheck = isFalsePositivePortalLink(candidate.title, candidate.officialNotificationUrl);
-  if (!fpCheck.reject && candidate.category && candidate.noticeCategoryLabel) {
-    passedChecks.push(`Confirmed category: ${candidate.noticeCategoryLabel} (${candidate.category})`);
+  const strictCls = classifySarkariNotice({
+    title: candidate.title,
+    shortInfo: candidate.shortInfo,
+    summary: candidate.summary,
+    sourceExcerpt: candidate.sourceExcerpt,
+    org: candidate.org,
+    defaultCategory: candidate.category,
+  });
+  const admitCategoryMismatch =
+    (candidate.category === 'admit_cards' || candidate.stage === 'admit_card') &&
+    !strictCls.isGenuineAdmitCard;
+  const resultCategoryMismatch =
+    (candidate.category === 'results' || candidate.stage === 'result') &&
+    !strictCls.isGenuineResult;
+
+  if (fpCheck.reject) {
+    failedChecks.push(fpCheck.reason || 'Generic or false-positive portal link');
+  } else if (strictCls.isAmbiguous || candidate.isAmbiguous) {
+    failedChecks.push(
+      strictCls.ambiguityReason ||
+        candidate.ambiguityReason ||
+        'Ambiguous notification type/stage — routed to manual editorial review'
+    );
+  } else if (admitCategoryMismatch) {
+    failedChecks.push(
+      `Strict Admit Cards guard blocked non-admit-card notice ("${strictCls.canonicalType}" / "${strictCls.noticeCategoryLabel}")`
+    );
+  } else if (resultCategoryMismatch) {
+    failedChecks.push(
+      `Strict Results guard blocked non-result notice ("${strictCls.canonicalType}" / "${strictCls.noticeCategoryLabel}")`
+    );
+  } else if (candidate.category && candidate.noticeCategoryLabel) {
+    passedChecks.push(
+      `Confirmed strict category: ${strictCls.noticeCategoryLabel} (${strictCls.recommendedCategory}, stage=${strictCls.stage})`
+    );
   } else {
-    failedChecks.push(fpCheck.reason || 'Unconfirmed notice category or generic link');
+    failedChecks.push('Unconfirmed notice category or generic link');
   }
 
   // 6. Clean duplicate verification
@@ -2634,24 +2667,33 @@ export async function auditExistingAutoSyncDrafts(options?: {
       issues.push('Source PDF is image-only/scanned — verify printed date manually');
     }
 
-    // 3. Exact Phase 3 category re-classification
-    const classified = classifyNoticeStageAndType(
-      draft.title || '',
-      `${draft.shortInfo || ''} ${draft.sourceExcerpt || ''}`,
-      {
-        defaultCategory: (draft.category || 'jkssb') as SarkariItem['category'],
-        org: draft.org || '',
-      }
-    );
+    // 3. Shared strict classification re-audit (Admit Cards, Results, Exam Schedule, City Slips, Correction Windows)
+    const auditRes = auditAndNormalizePostCategory(draft);
+    const classified = {
+      stage: auditRes.classification.stage,
+      noticeType: auditRes.classification.noticeType,
+      category: auditRes.classification.recommendedCategory,
+      noticeCategoryLabel: auditRes.classification.noticeCategoryLabel,
+      isAmbiguous: auditRes.classification.isAmbiguous,
+      ambiguityReason: auditRes.classification.ambiguityReason,
+    };
     const categoryMismatch =
+      auditRes.needsCorrection ||
       classified.category !== draft.category ||
       ((draft as any).noticeCategoryLabel &&
         (draft as any).noticeCategoryLabel !== classified.noticeCategoryLabel);
     if (categoryMismatch) {
       issues.push(
-        `Category mismatch: currently "${draft.category}"${
-          (draft as any).noticeCategoryLabel ? ` (${(draft as any).noticeCategoryLabel})` : ''
-        }, should be "${classified.category}" (${classified.noticeCategoryLabel})`
+        auditRes.correctionReasons.length > 0
+          ? auditRes.correctionReasons.join(' ')
+          : `Category mismatch: currently "${draft.category}"${
+              (draft as any).noticeCategoryLabel ? ` (${(draft as any).noticeCategoryLabel})` : ''
+            }, should be "${classified.category}" (${classified.noticeCategoryLabel})`
+      );
+    }
+    if (classified.isAmbiguous) {
+      issues.push(
+        `Ambiguous notice requiring manual review: ${classified.ambiguityReason || 'Verify stage/category before publishing'}`
       );
     }
 
