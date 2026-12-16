@@ -12,18 +12,50 @@ service cloud.firestore {
       return id is string && id.size() > 0 && id.size() <= 128;
     }
 
-    // Applications collection (for customer applications & staff management)
-    match /applications/{appId} {
-      allow read: if true;
-      allow create, update: if isValidId(appId);
-      allow delete: if true;
+    // Strict non-anonymous staff/admin check (Firebase anonymous auth NEVER grants access)
+    function isStaffAdmin() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && request.auth.token.email_verified == true
+        && (
+          request.auth.token.admin == true ||
+          request.auth.token.role == 'admin' ||
+          request.auth.token.email in ['urnxtfd@gmail.com']
+        );
     }
 
-    // Appointments collection (for appointment bookings & staff management)
+    // Bounded public intake payload check (cannot mark paid or spoof server-verified status)
+    function isValidCitizenSubmission() {
+      return request.resource.data.keys().hasAll(['appId', 'phone'])
+        && request.resource.data.keys().size() <= 40
+        && request.resource.data.appId is string
+        && request.resource.data.appId.size() > 0
+        && request.resource.data.appId.size() <= 64
+        && request.resource.data.phone is string
+        && request.resource.data.phone.size() >= 10
+        && request.resource.data.phone.size() <= 20
+        && !(request.resource.data.get('paymentStatus', '') == 'paid')
+        && !(request.resource.data.get('liveCaptured', false) == true);
+    }
+
+    // Applications collection: public may create new requests; only verified staff can read, update, or delete
+    match /applications/{appId} {
+      allow read: if isStaffAdmin();
+      allow create: if isValidId(appId) && isValidCitizenSubmission();
+      allow update, delete: if isStaffAdmin();
+    }
+
+    // Appointments collection: public may create new requests; only verified staff can read, update, or delete
     match /appointments/{appId} {
-      allow read: if true;
-      allow create, update: if isValidId(appId);
-      allow delete: if true;
+      allow read: if isStaffAdmin();
+      allow create: if isValidId(appId) && isValidCitizenSubmission();
+      allow update, delete: if isStaffAdmin();
+    }
+
+    // VLE Inquiries / callback logs: staff read/manage only; bounded public create if needed
+    match /vle_inquiries/{inquiryId} {
+      allow read, update, delete: if isStaffAdmin();
+      allow create: if isValidId(inquiryId) && request.resource.data.keys().size() <= 25;
     }
   }
 }

@@ -26,13 +26,11 @@ function getAdminAuthHeaders(includeJson = false): Record<string, string> {
   try {
     token = sessionStorage.getItem('csc_admin_token') || '';
   } catch {}
-  if (!token) {
-    token = 'csc-staff-secret-auth-token-2026-vle';
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+    headers['x-admin-token'] = token;
   }
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${token}`,
-    'x-admin-token': token
-  };
   if (includeJson) {
     headers['Content-Type'] = 'application/json';
   }

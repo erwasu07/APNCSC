@@ -42,6 +42,22 @@ interface AdminThumbnailGeneratorStudioProps {
   onThumbnailSaved?: (postId: string, thumbnailUrl: string, spec?: ThumbnailSpec) => void;
 }
 
+function getAdminAuthHeaders(includeJson = false): Record<string, string> {
+  let token = '';
+  try {
+    token = typeof window !== 'undefined' ? window.sessionStorage.getItem('csc_admin_token') || '' : '';
+  } catch {}
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+    headers['x-admin-token'] = token;
+  }
+  if (includeJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  return headers;
+}
+
 const APPROVED_PRESETS = [
   {
     key: 'jkssb-class-iv',
@@ -283,7 +299,10 @@ export default function AdminThumbnailGeneratorStudio({
   // Fetch all posts list (including draft/archived) on mount
   const reloadAllPosts = async () => {
     try {
-      const r = await fetch('/api/sarkari-posts?includeAll=1', { cache: 'no-store' });
+      const r = await fetch('/api/sarkari-posts?includeAll=1', {
+        cache: 'no-store',
+        headers: getAdminAuthHeaders()
+      });
       const d = await r.json();
       if (d && Array.isArray(d.posts) && d.posts.length > 0) {
         setPostsList(d.posts);
@@ -418,7 +437,7 @@ export default function AdminThumbnailGeneratorStudio({
     try {
       const res = await fetch('/api/admin/fetch-official-source', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminAuthHeaders(true),
         body: JSON.stringify({ url: targetUrl })
       });
       const data = await res.json();
@@ -501,7 +520,7 @@ export default function AdminThumbnailGeneratorStudio({
 
       const res = await fetch('/api/posts', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminAuthHeaders(true),
         body: JSON.stringify({
           id: effectiveId,
           title: title.trim(),
@@ -583,7 +602,7 @@ export default function AdminThumbnailGeneratorStudio({
 
       const res = await fetch('/api/thumbnails/save', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: getAdminAuthHeaders(true),
         body: JSON.stringify({
           postId: effectiveId,
           title,

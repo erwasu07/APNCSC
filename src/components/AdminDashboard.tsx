@@ -14,7 +14,6 @@ import { getFormEndpoint, setFormEndpoint } from '../lib/getform';
 import { collection, onSnapshot, doc, updateDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import {
   signInWithEmailAndPassword,
-  signInAnonymously,
   onAuthStateChanged,
   signOut,
   User as FirebaseUser
@@ -87,6 +86,8 @@ import AdminContentHealthTab from './AdminContentHealthTab';
 import AdminGuideVerificationTab from './AdminGuideVerificationTab';
 import AdminServiceFactsTab from './AdminServiceFactsTab';
 import AdminFormArticlesTab from './AdminFormArticlesTab';
+import AdminPayuTransactionsTab from './AdminPayuTransactionsTab';
+import AdminAdsenseSeoTab from './AdminAdsenseSeoTab';
 
 interface AdminDashboardProps {
   cafeName: string;
@@ -102,6 +103,8 @@ type NavSectionId =
   | 'rejected_apps'
   | 'documents'
   | 'payments'
+  | 'payu_transactions'
+  | 'adsense_seo'
   | 'post_thumbnails'
   | 'vle_logs'
   | 'whatsapp_sync'
@@ -142,7 +145,17 @@ function removeSafeSession(key: string): void {
 export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProps) {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
-    return getSafeSession('csc_admin_authed') === 'true';
+    if (getSafeSession('csc_admin_authed') !== 'true') return false;
+    const token = getSafeSession('csc_admin_token', '');
+    if (!token) return false;
+    const expRaw = Number(getSafeSession('csc_admin_token_exp', '0'));
+    if (expRaw > 0 && Date.now() >= expRaw) {
+      removeSafeSession('csc_admin_authed');
+      removeSafeSession('csc_admin_token');
+      removeSafeSession('csc_admin_token_exp');
+      return false;
+    }
+    return true;
   });
   const [staffDisplayName, setStaffDisplayName] = useState<string>(() => {
     return getSafeSession('csc_staff_name', 'Mahi');
@@ -158,7 +171,10 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
 
   // Helper: Retrieve active admin bearer headers for secure server calls
   const getAdminAuthHeaders = (extra: Record<string, string> = {}): Record<string, string> => {
-    const token = getSafeSession('csc_admin_token', 'csc-staff-secret-auth-token-2026-vle');
+    const token = getSafeSession('csc_admin_token', '');
+    if (!token) {
+      return { ...extra };
+    }
     return {
       ...extra,
       'Authorization': `Bearer ${token}`,
@@ -495,11 +511,11 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
     }
   };
 
-  // Monitor Firebase Auth state change
+  // Monitor Firebase Auth state change (ignore anonymous sign-ins)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      if (user) {
+      if (user && !user.isAnonymous) {
+        setFirebaseUser(user);
         setIsAuthenticated(true);
         setSafeSession('csc_admin_authed', 'true');
         if (user.email) {
@@ -507,6 +523,8 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
           setStaffDisplayName(emailUser);
           setSafeSession('csc_staff_name', emailUser);
         }
+      } else {
+        setFirebaseUser(null);
       }
     });
     return () => unsub();
@@ -521,29 +539,32 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
     const trimmedPass = password.trim();
 
     try {
-      // 1. Verify against Express /api/admin/login first (supports Hostinger ADMIN_USER/ADMIN_PASS env vars and operator credentials)
-      try {
-        const loginRes = await fetch('/api/admin/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: trimmedUser, password: trimmedPass })
-        });
-        const loginData = await loginRes.json().catch(() => ({}));
-        if (loginRes.ok && loginData.success && loginData.token) {
-          const display = loginData.user?.displayName || trimmedUser || 'Mahi';
-          setSafeSession('csc_admin_token', loginData.token);
-          setStaffDisplayName(display);
-          setSafeSession('csc_staff_name', display);
-          try {
-            await signInAnonymously(auth);
-          } catch {}
-          setIsAuthenticated(true);
-          setSafeSession('csc_admin_authed', 'true');
-          return;
-        }
-      } catch {}
+      // 1. Verify against Express /api/admin/login (requires ADMIN_USER, ADMIN_PASS, ADMIN_TOKEN >= 32 chars)
+      const loginRes = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: trimmedUser, password: trimmedPass })
+      });
+      const loginData = await loginRes.json().catch(() => ({}));
 
-      // 2. Fallback to Firebase email/password login for registered staff emails
+      if (loginRes.ok && loginData.success && loginData.token) {
+        const display = loginData.user?.displayName || trimmedUser || 'Staff';
+        const expiresAt = Number(loginData.expiresAt) || (Date.now() + 8 * 60 * 60 * 1000);
+        setSafeSession('csc_admin_token', loginData.token);
+        setSafeSession('csc_admin_token_exp', String(expiresAt));
+        setStaffDisplayName(display);
+        setSafeSession('csc_staff_name', display);
+        setIsAuthenticated(true);
+        setSafeSession('csc_admin_authed', 'true');
+        return;
+      }
+
+      if (loginRes.status === 503 || loginRes.status === 429) {
+        setLoginError(loginData.error || 'Server staff authentication is unavailable.');
+        return;
+      }
+
+      // 2. Fallback to Firebase email/password login only for registered staff emails when server username didn't match
       if (trimmedUser.includes('@')) {
         await signInWithEmailAndPassword(auth, trimmedUser, trimmedPass);
         const namePart = trimmedUser.split('@')[0];
@@ -554,7 +575,10 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
         return;
       }
 
-      setLoginError('Invalid Staff Credentials. Check your operator username/password or use a registered staff email.');
+      setLoginError(
+        loginData.error ||
+          'Invalid Staff Credentials. Check your operator username/password or use a registered staff email.'
+      );
     } catch (err: any) {
       console.error('Staff authentication notice:', err);
       setLoginError(err.message || 'Staff authentication failed. Check credentials.');
@@ -570,6 +594,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
     setIsAuthenticated(false);
     removeSafeSession('csc_admin_authed');
     removeSafeSession('csc_admin_token');
+    removeSafeSession('csc_admin_token_exp');
     serverApiMapRef.current.clear();
     supabaseMapRef.current.clear();
     firestoreAppsMapRef.current.clear();
@@ -1015,11 +1040,14 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
     fetchServerAppointments();
     fetchSupabaseData(false);
 
-    // SSE Real-Time Stream Connection
+    // SSE Real-Time Stream Connection (authenticated session token)
     let sseSource: EventSource | null = null;
     try {
-      sseSource = new EventSource('/api/realtime/stream');
-      sseSource.onmessage = (evt) => {
+      const sseToken = getSafeSession('csc_admin_token', '');
+      if (sseToken) {
+        sseSource = new EventSource(`/api/realtime/stream?adminToken=${encodeURIComponent(sseToken)}`);
+      }
+      if (sseSource) sseSource.onmessage = (evt) => {
         try {
           const msg = JSON.parse(evt.data);
           if (!msg || !msg.type) return;
@@ -1390,7 +1418,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
 
     fetch(`/api/appointments/${encodeURIComponent(appId)}/status`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ status: newStatus })
     }).catch(err => console.warn('Server status update warning:', err));
 
@@ -2391,6 +2419,16 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
       subtitle: 'Manage owner-only WhatsApp monitor summaries, urgent alerts, quiet hours, and delivery logs.',
       breadcrumb: 'Operations / Alerts'
     },
+    payu_transactions: {
+      title: 'PayU Transactions & Live Capture Ledger',
+      subtitle: 'Inspect gateway references, recheck PayU status, view sync warnings, and download verified live-capture receipts.',
+      breadcrumb: 'Operations / PayU Transactions'
+    },
+    adsense_seo: {
+      title: 'AdSense Content Screening & SEO Audit',
+      subtitle: 'Review originality warnings, source health notices, effective SEO titles/descriptions, and local DB size.',
+      breadcrumb: 'Operations / AdSense & SEO'
+    },
     reports: {
       title: 'Reports & Export',
       subtitle: 'Generate filtered CSV reports and inspect live Supabase database & storage health.',
@@ -2515,6 +2553,8 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
     { id: 'content_health', label: 'Content Health', icon: FileCheck },
     { id: 'service_facts', label: 'Service Facts', icon: SlidersHorizontal },
     { id: 'guide_verification', label: 'Guide Verification', icon: BookOpen },
+    { id: 'payu_transactions', label: 'PayU Transactions', icon: IndianRupee },
+    { id: 'adsense_seo', label: 'AdSense & SEO', icon: Globe },
     { id: 'form_articles', label: 'Form Articles & PDFs', icon: Download },
     { id: 'alerts', label: 'Alerts', icon: MessageSquare },
     { id: 'reports', label: 'Reports & Export', icon: FileSpreadsheet }
@@ -4123,14 +4163,24 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                   ))}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => handleExportCSV(applications)}
-                  className="px-3 py-1.5 bg-[#111C3D] text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>Export Payment Ledger</span>
-                </button>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectNav('payu_transactions')}
+                    className="px-3 py-1.5 bg-[#EFF6FF] hover:bg-[#DBEAFE] text-[#1D4ED8] border border-[#BFDBFE] rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <IndianRupee className="w-3.5 h-3.5" />
+                    <span>Open PayU Transactions →</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleExportCSV(applications)}
+                    className="px-3 py-1.5 bg-[#111C3D] text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export Payment Ledger</span>
+                  </button>
+                </div>
               </div>
 
               {/* Payment Ledger Table */}
@@ -4523,6 +4573,24 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
           {activeNav === 'alerts' && (
             <section aria-label="Owner WhatsApp Alerts" className="space-y-4">
               <AdminWhatsAppAlerts />
+            </section>
+          )}
+
+          {/* ================================================================ */}
+          {/* 8E. PAYU TRANSACTIONS LEDGER                                     */}
+          {/* ================================================================ */}
+          {activeNav === 'payu_transactions' && (
+            <section aria-label="PayU Transactions and Live Capture Ledger" className="space-y-4">
+              <AdminPayuTransactionsTab adminToken={getSafeSession('csc_admin_token')} />
+            </section>
+          )}
+
+          {/* ================================================================ */}
+          {/* 8F. ADSENSE CONTENT & SEO SCREENING                              */}
+          {/* ================================================================ */}
+          {activeNav === 'adsense_seo' && (
+            <section aria-label="AdSense Content Screening and SEO Audit" className="space-y-4">
+              <AdminAdsenseSeoTab adminToken={getSafeSession('csc_admin_token')} />
             </section>
           )}
 
@@ -5218,7 +5286,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
 
                 fetch(`/api/appointments/${uploadModalApp.appId}/status`, {
                   method: 'PATCH',
-                  headers: { 'Content-Type': 'application/json' },
+                  headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
                   body: JSON.stringify({ status: 'Completed' })
                 }).catch(() => {});
 

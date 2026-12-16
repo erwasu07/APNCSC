@@ -1,0 +1,6 @@
+{
+  "name": "CSC DOST",
+  "description": "CSC Dost Official – Your trusted portal for online applications, exam results, admit cards, career news, government schemes, and scholarships.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

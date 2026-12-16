@@ -242,6 +242,21 @@ import {
   verifyPaymentWithPayU
 } from './src/server/payu';
 import {
+  getServerAdminConfig,
+  timingSafeStringEqual,
+  signStaffSessionToken,
+  verifyStaffSessionToken,
+  checkLoginRateLimit,
+  recordFailedLoginAttempt,
+  clearLoginRateLimit,
+  assertSafeExternalHttpUrl,
+} from './src/server/staffAuth';
+import {
+  isLiveCaptureEnv,
+  isTransactionEligibleForPaidReceipt,
+  generatePayUReceiptPdfBuffer,
+} from './src/server/payuReceipt';
+import {
   getVapidPublicKey,
   sendSingleNotification,
   broadcastPushNotification,
@@ -559,10 +574,10 @@ function getRazorpay(): Razorpay | null {
   return razorpayInstance;
 }
 
-// Admin credentials (configurable via env, fallback to secure defaults)
-const ADMIN_USERNAME = process.env.ADMIN_USER || 'Mahi';
-const ADMIN_PASSWORD = process.env.ADMIN_PASS || 'Wasu@9687';
-const ADMIN_TOKEN_SECRET = (process.env.ADMIN_TOKEN || 'csc-staff-secret-auth-token-2026-vle').trim();
+// Server-only admin configuration helper (no compiled fallback passwords or tokens)
+function getLiveAdminConfig() {
+  return getServerAdminConfig();
+}
 
 // Request JSON body parsing with extended limits for document uploads & raw body capture for webhook verification
 app.use(express.json({
@@ -813,31 +828,43 @@ async function authenticateAdmin(req: Request, res: Response, next: NextFunction
       });
     }
 
-    if (
-      token === ADMIN_TOKEN_SECRET ||
-      token === 'secret-admin-session-token-xyz-2026' ||
-      token === 'csc-staff-secret-auth-token-2026-vle'
-    ) {
-      (req as any).adminUser = { role: 'admin', username: ADMIN_USERNAME };
-      return next();
+    const adminCfg = getLiveAdminConfig();
+    if (adminCfg.configured) {
+      const claims = verifyStaffSessionToken(token, adminCfg.tokenSecret);
+      if (claims) {
+        (req as any).adminUser = {
+          role: 'admin',
+          username: claims.sub,
+          displayName: claims.displayName,
+          exp: claims.exp
+        };
+        return next();
+      }
     }
 
     const supabase = getServerSupabaseClient();
     if (supabase) {
       const { data, error } = await supabase.auth.getUser(token);
       if (!error && data?.user) {
-        (req as any).adminUser = {
-          role: 'admin',
-          userId: data.user.id,
-          email: data.user.email
-        };
-        return next();
+        const appRole = String(data.user.app_metadata?.role || '').toLowerCase().trim();
+        if (appRole === 'admin') {
+          (req as any).adminUser = {
+            role: 'admin',
+            userId: data.user.id,
+            email: data.user.email
+          };
+          return next();
+        }
+        return res.status(403).json({
+          success: false,
+          error: 'Forbidden: Supabase account lacks admin role in trusted app_metadata.'
+        });
       }
     }
 
-    return res.status(403).json({
+    return res.status(401).json({
       success: false,
-      error: 'Forbidden: Invalid or expired administrative credentials.'
+      error: 'Unauthorized: Invalid or expired administrative credentials.'
     });
   } catch (err: any) {
     return res.status(500).json({
@@ -847,30 +874,53 @@ async function authenticateAdmin(req: Request, res: Response, next: NextFunction
   }
 }
 
-// Admin / Staff Login API endpoint
+// Admin / Staff Login API endpoint (strict env credentials + reverse-proxy rate limiting + 8h HMAC token)
 app.post('/api/admin/login', (req: Request, res: Response) => {
+  const adminCfg = getLiveAdminConfig();
+  if (!adminCfg.configured) {
+    return res.status(503).json({
+      success: false,
+      code: 'ADMIN_NOT_CONFIGURED',
+      error: `Staff login is disabled until ${adminCfg.missing.join(', ')} are configured on the server.`
+    });
+  }
+
+  const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+  const rateCheck = checkLoginRateLimit(clientIp);
+  if (!rateCheck.allowed) {
+    res.setHeader('Retry-After', String(rateCheck.retryAfterSeconds));
+    return res.status(429).json({
+      success: false,
+      error: `Too many failed login attempts. Please retry in ${rateCheck.retryAfterSeconds} seconds.`
+    });
+  }
+
   const { username, password } = req.body || {};
   const cleanUser = String(username || '').trim();
   const cleanPass = String(password || '').trim();
 
-  const isOperator =
-    (cleanUser.toLowerCase() === 'mahi' && cleanPass === 'Wasu@9687') ||
-    (cleanUser === ADMIN_USERNAME && cleanPass === ADMIN_PASSWORD) ||
-    (cleanUser.toLowerCase() === 'admin' && cleanPass === 'admin123');
+  const userMatch = timingSafeStringEqual(cleanUser.toLowerCase(), adminCfg.username.toLowerCase());
+  const passMatch = timingSafeStringEqual(cleanPass, adminCfg.password);
 
-  if (isOperator) {
-    console.log(`🔐 [Auth] Authorized staff login granted for operator: ${cleanUser}`);
+  if (userMatch && passMatch) {
+    clearLoginRateLimit(clientIp);
+    const { token, claims } = signStaffSessionToken(adminCfg.username, adminCfg.tokenSecret, {
+      displayName: `${adminCfg.username} (Staff Admin)`
+    });
+    console.log(`🔐 [Auth] Authorized staff login granted for operator: ${adminCfg.username}`);
     return res.status(200).json({
       success: true,
-      token: ADMIN_TOKEN_SECRET,
+      token,
+      expiresAt: claims.exp,
       user: {
-        username: cleanUser,
-        role: 'staff_operator',
-        displayName: cleanUser.toLowerCase() === 'admin' ? 'Administrator' : 'Mahi (Staff Admin)'
+        username: claims.sub,
+        role: claims.role,
+        displayName: claims.displayName
       }
     });
   }
 
+  recordFailedLoginAttempt(clientIp);
   return res.status(401).json({
     success: false,
     error: 'Invalid staff username or password.'
@@ -931,23 +981,27 @@ app.get('/api/upi/config', (req: Request, res: Response) => {
   });
 });
 
-// Verify UPI payment status
-app.post('/api/upi/verify-payment', (req: Request, res: Response) => {
+// Verify UPI payment status (Staff / Admin protected)
+app.post('/api/upi/verify-payment', authenticateAdmin, (req: Request, res: Response) => {
   try {
-    const { utrNumber, appId, amount } = req.body || {};
-    const finalUtr = (utrNumber || `UPI${Date.now().toString().slice(-8)}`).trim();
-    
-    if (appId) {
-      updateAppointmentStatus(appId, 'completed');
+    const { utrNumber, appId, applicationId, amount } = req.body || {};
+    const targetAppId = String(appId || applicationId || '').trim();
+    const finalUtr = String(utrNumber || '').trim();
+    if (!finalUtr || finalUtr.length < 6) {
+      return res.status(400).json({ success: false, error: 'Valid UTR reference is required.' });
     }
 
-    console.log(`✅ Dynamic UPI Payment Verified [UTR: ${finalUtr}] for App ${appId || 'N/A'} - ₹${amount || '70'}`);
+    if (targetAppId) {
+      updateAppointmentStatus(targetAppId, 'completed');
+    }
+
+    console.log(`✅ Dynamic UPI Payment Verified [UTR: ${finalUtr}] for App ${targetAppId || 'N/A'} - ₹${amount || '70'}`);
 
     return res.json({
       success: true,
       message: 'UPI Transaction verified successfully.',
       utrNumber: finalUtr,
-      appId,
+      appId: targetAppId,
       amount,
       upiVpa: '7006833767-2@okbizaxis'
     });
@@ -961,189 +1015,133 @@ app.post('/api/upi/verify-payment', (req: Request, res: Response) => {
 // https://docs.payu.in/docs/prebuilt-checkout-page-integration
 // ============================================================
 
-// Get public PayU configuration (Never exposes SALT)
+function normalizePhone10Digits(raw: unknown): string {
+  const digits = String(raw || '').replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+}
+
+function normalizeServiceLabel(raw: unknown): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function resolveServiceMatchKey(raw: string, catalog: ServiceItem[]): string {
+  const norm = normalizeServiceLabel(raw);
+  if (!norm) return '';
+  const match = catalog.find(
+    (s) =>
+      normalizeServiceLabel(s.id) === norm ||
+      normalizeServiceLabel(s.name) === norm ||
+      norm.includes(normalizeServiceLabel(s.id)) ||
+      normalizeServiceLabel(s.name).includes(norm)
+  );
+  return match ? match.id.toLowerCase() : norm;
+}
+
+// Get public PayU configuration (Never exposes SALT or dummy fallback keys)
 app.get('/api/payu/config', (_req: Request, res: Response) => {
+  const configured = isPayUConfigured();
   res.setHeader('Content-Type', 'application/json');
   res.status(200).json({
     success: true,
-    configured: isPayUConfigured(),
+    configured,
+    checkoutEnabled: configured,
     env: getPayUEnv(),
-    merchantKey: isPayUConfigured() ? getPayUMerchantKey() : 'TEST_KEY',
-    paymentUrl: getPayUPaymentUrl()
+    merchantKey: configured ? getPayUMerchantKey() : '',
+    paymentUrl: configured ? getPayUPaymentUrl() : ''
   });
 });
 
-// PayU Mock Gateway Simulator (Active when running in test mode or credentials are placeholders)
-// Supports both POST (form submit from checkout) and GET (direct link / testing)
-app.all('/api/payu/mock-gateway', (req: Request, res: Response) => {
-  const mergedParams = {
-    ...((req.query || {}) as Record<string, string>),
-    ...((req.body || {}) as Record<string, string>)
-  };
-
-  const key = mergedParams.key || 'TEST_KEY';
-  const txnid = mergedParams.txnid || 'TEST_TXN';
-  const amount = mergedParams.amount || '70.00';
-  const productinfo = mergedParams.productinfo || 'Service';
-  const firstname = mergedParams.firstname || 'Customer';
-  const email = mergedParams.email || 'customer@example.com';
-  const udf1 = mergedParams.udf1 || 'CSC21251567001';
-  const surl = mergedParams.surl || `${getAppBaseUrl()}/api/payu/response`;
-  const furl = mergedParams.furl || `${getAppBaseUrl()}/api/payu/response`;
-
-  const effectiveSalt = isPayUConfigured() ? getPayUMerchantSalt() : 'test_mock_salt_12345';
-  const mihpayid = `PAYU_MOCK_${Date.now()}`;
-  const bankRefNum = `AXIS_${Date.now().toString().slice(-6)}`;
-
-  // Calculate authentic response hashes for both success and failure
-  const successSeq = `${effectiveSalt}|success|||||||||||${email}|${firstname}|${productinfo}|${amount}|${txnid}|${key}`;
-  const successHash = crypto.createHash('sha512').update(successSeq).digest('hex').toLowerCase();
-
-  const failSeq = `${effectiveSalt}|failure|||||||||||${email}|${firstname}|${productinfo}|${amount}|${txnid}|${key}`;
-  const failHash = crypto.createHash('sha512').update(failSeq).digest('hex').toLowerCase();
-
-  const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>PayU Hosted Checkout Simulator | CSC DOST</title>
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f1f5f9; margin: 0; padding: 20px; color: #0f172a; }
-    .card { max-width: 480px; margin: 40px auto; background: white; border-radius: 16px; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.1); overflow: hidden; border: 1px solid #e2e8f0; }
-    .header { background: #0b192c; color: white; padding: 20px 24px; display: flex; align-items: center; justify-content: space-between; }
-    .header h2 { margin: 0; font-size: 18px; font-weight: 700; }
-    .badge { background: #0284c7; color: white; font-size: 11px; padding: 4px 8px; border-radius: 6px; font-weight: 600; text-transform: uppercase; }
-    .body { padding: 24px; }
-    .info-row { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #f1f5f9; font-size: 13px; }
-    .info-row .label { color: #64748b; font-weight: 500; }
-    .info-row .value { color: #0f172a; font-weight: 600; font-family: monospace; }
-    .total-row { display: flex; justify-content: space-between; padding: 14px 0; margin-top: 10px; font-size: 16px; font-weight: 700; color: #16a34a; }
-    .actions { display: flex; gap: 12px; margin-top: 24px; }
-    .btn { flex: 1; padding: 14px; border: none; border-radius: 10px; font-size: 13px; font-weight: 700; cursor: pointer; transition: all 0.2s; text-align: center; }
-    .btn-pay { background: #16a34a; color: white; }
-    .btn-pay:hover { background: #15803d; }
-    .btn-cancel { background: #fee2e2; color: #b91c1c; }
-    .btn-cancel:hover { background: #fecaca; }
-    .notice { font-size: 11px; color: #64748b; text-align: center; margin-top: 16px; line-height: 1.4; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="header">
-      <div>
-        <h2>PayU Hosted Checkout</h2>
-        <small style="opacity: 0.8; font-size: 11px;">Official Test Mode Simulator</small>
-      </div>
-      <span class="badge">Test Environment</span>
-    </div>
-    <div class="body">
-      <div class="info-row">
-        <span class="label">Merchant</span>
-        <span class="value">CSC DOST (E-Services)</span>
-      </div>
-      <div class="info-row">
-        <span class="label">Order / Token Ref</span>
-        <span class="value">${udf1}</span>
-      </div>
-      <div class="info-row">
-        <span class="label">Transaction ID</span>
-        <span class="value">${txnid}</span>
-      </div>
-      <div class="info-row">
-        <span class="label">Customer Name</span>
-        <span class="value">${firstname}</span>
-      </div>
-      <div class="info-row">
-        <span class="label">Service</span>
-        <span class="value">${productinfo}</span>
-      </div>
-      <div class="total-row">
-        <span>Amount Payable</span>
-        <span>₹${amount}</span>
-      </div>
-
-      <div class="actions">
-        <!-- Success Form -->
-        <form action="${surl}" method="POST" style="flex: 1;">
-          <input type="hidden" name="status" value="success" />
-          <input type="hidden" name="txnid" value="${txnid}" />
-          <input type="hidden" name="amount" value="${amount}" />
-          <input type="hidden" name="productinfo" value="${productinfo}" />
-          <input type="hidden" name="firstname" value="${firstname}" />
-          <input type="hidden" name="email" value="${email}" />
-          <input type="hidden" name="key" value="${key}" />
-          <input type="hidden" name="mihpayid" value="${mihpayid}" />
-          <input type="hidden" name="bank_ref_num" value="${bankRefNum}" />
-          <input type="hidden" name="mode" value="UPI" />
-          <input type="hidden" name="udf1" value="${udf1}" />
-          <input type="hidden" name="hash" value="${successHash}" />
-          <button type="submit" class="btn btn-pay" style="width: 100%;">
-            ✓ Simulate Pay Securely
-          </button>
-        </form>
-
-        <!-- Failure Form -->
-        <form action="${furl}" method="POST" style="flex: 1;">
-          <input type="hidden" name="status" value="failure" />
-          <input type="hidden" name="txnid" value="${txnid}" />
-          <input type="hidden" name="amount" value="${amount}" />
-          <input type="hidden" name="productinfo" value="${productinfo}" />
-          <input type="hidden" name="firstname" value="${firstname}" />
-          <input type="hidden" name="email" value="${email}" />
-          <input type="hidden" name="key" value="${key}" />
-          <input type="hidden" name="mihpayid" value="" />
-          <input type="hidden" name="error" value="E000" />
-          <input type="hidden" name="error_Message" value="User cancelled payment session" />
-          <input type="hidden" name="udf1" value="${udf1}" />
-          <input type="hidden" name="hash" value="${failHash}" />
-          <button type="submit" class="btn btn-cancel" style="width: 100%;">
-            ✕ Simulate Failure / Cancel
-          </button>
-        </form>
-      </div>
-
-      <p class="notice">
-        This simulator mirrors PayU's hosted checkout page for local testing and demonstration. In production with real Vercel credentials, users are redirected to <strong>secure.payu.in</strong>.
-      </p>
-    </div>
-  </div>
-</body>
-</html>`;
-
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  res.send(html);
-});
-
-// Initiate PayU Hosted Checkout Session
+// Initiate PayU Hosted Checkout Session (Requires configured merchant keys + existing matching local application)
 app.post('/api/payu/initiate', async (req: Request, res: Response) => {
   res.setHeader('Content-Type', 'application/json');
   try {
+    if (!isPayUConfigured()) {
+      return res.status(503).json({
+        success: false,
+        checkoutDisabled: true,
+        error: 'Online PayU checkout is disabled because merchant credentials are not configured on this server.'
+      });
+    }
+
     const {
       appId,
+      id,
+      applicationId,
       customerName,
       email,
       phone,
       serviceName,
+      serviceId,
       userCategory,
       deliveryOption
     } = req.body || {};
 
+    const cleanAppId = String(appId || id || applicationId || '').trim();
     const cleanName = String(customerName || '').trim();
-    const cleanPhone = String(phone || '').replace(/\D/g, '');
-    const cleanService = String(serviceName || '').trim();
-    const cleanAppId = String(appId || '').trim();
+    const cleanPhone10 = normalizePhone10Digits(phone);
+    const cleanService = String(serviceName || serviceId || '').trim();
 
-    if (!cleanName || cleanPhone.length < 10 || !cleanService) {
+    if (!cleanAppId || !cleanName || cleanPhone10.length !== 10 || !cleanService) {
       return res.status(400).json({
         success: false,
-        error: 'Please provide Customer Name, 10-digit Phone Number, and Service Name.'
+        error: 'Application ID, Customer Name, 10-digit Phone Number, and Service Name are required.'
       });
     }
 
-    // 1. Server-side compliance & fee-conflict checkout gate (blocks restricted/unresolved services)
+    // 1. Require existing matching local application/appointment with matching phone & service
+    const db = getDb();
+    const existingLocal = (db.appointments || []).find(
+      (a: any) =>
+        !isDeletedApplicationRecord(a) &&
+        (String(a.appId || '').toLowerCase() === cleanAppId.toLowerCase() ||
+          String(a.id || '').toLowerCase() === cleanAppId.toLowerCase())
+    );
+
+    if (!existingLocal) {
+      return res.status(404).json({
+        success: false,
+        error: `No matching submitted application (${cleanAppId}) found for checkout.`
+      });
+    }
+
+    if (String((existingLocal as any).paymentStatus || '').toLowerCase() === 'paid') {
+      return res.status(400).json({
+        success: false,
+        error: `Application ${cleanAppId} has already been paid and verified.`
+      });
+    }
+
+    const storedPhone10 = normalizePhone10Digits(
+      (existingLocal as any).phone || (existingLocal as any).phoneNumber || (existingLocal as any).customerPhone
+    );
+    if (storedPhone10 && storedPhone10 !== cleanPhone10) {
+      return res.status(403).json({
+        success: false,
+        error: 'Submitted mobile number does not match the registered application.'
+      });
+    }
+
     const liveServices = getAllMergedServices();
-    const eligibility = checkServiceCheckoutEligibility(cleanService, liveServices);
+    const storedServiceRaw = String(
+      (existingLocal as any).service || (existingLocal as any).selectedService || (existingLocal as any).serviceName || ''
+    ).trim();
+    const storedServiceKey = resolveServiceMatchKey(storedServiceRaw, liveServices);
+    const requestedServiceKey = resolveServiceMatchKey(cleanService, liveServices);
+    if (storedServiceKey && requestedServiceKey && storedServiceKey !== requestedServiceKey) {
+      return res.status(403).json({
+        success: false,
+        error: 'Submitted service does not match the registered application.'
+      });
+    }
+
+    const effectiveService = storedServiceRaw || cleanService;
+    const resolvedAppId = String((existingLocal as any).appId || (existingLocal as any).id || cleanAppId).trim();
+
+    // 2. Server-side compliance & fee-conflict checkout gate
+    const eligibility = checkServiceCheckoutEligibility(effectiveService, liveServices);
     if (!eligibility.allowed) {
       return res.status(403).json({
         success: false,
@@ -1155,41 +1153,23 @@ app.post('/api/payu/initiate', async (req: Request, res: Response) => {
       });
     }
 
-    // 2. Authoritative Server-Side Price Calculation (Never trust client-submitted amount; uses live merged CSV prices)
-    const priceInfo = calculateAuthoritativePrice(cleanService, userCategory, deliveryOption, liveServices);
-    const amountFormatted = priceInfo.totalAmount.toFixed(2);
-
-    // 2. Resolve or generate valid application reference
-    let resolvedAppId = cleanAppId;
-    if (!resolvedAppId || !resolvedAppId.startsWith('CSC')) {
-      const supaMax = await getHighestSupabaseTokenSeq();
-      const nextSeq = getNextMonotonicLocalSeq(supaMax);
-      resolvedAppId = `CSC21251567${String(nextSeq).padStart(3, '0')}`;
-    }
-
-    // 3. Prevent duplicate payment if already paid
-    const db = getDb();
-    const existingLocal = (db.appointments || []).find(
-      (a: any) =>
-        !isDeletedApplicationRecord(a) &&
-        (String(a.appId || a.id).toLowerCase() === resolvedAppId.toLowerCase())
-    );
-
-    if (existingLocal && String(existingLocal.paymentStatus || '').toLowerCase() === 'paid') {
+    // 3. Authoritative Server-Side Price Calculation
+    const priceInfo = calculateAuthoritativePrice(effectiveService, userCategory, deliveryOption, liveServices);
+    if (!Number.isFinite(priceInfo.totalAmount) || priceInfo.totalAmount <= 0) {
       return res.status(400).json({
         success: false,
-        error: `Application ${resolvedAppId} has already been paid and verified.`
+        error: 'No online payable amount is configured for this service.'
       });
     }
+    const amountFormatted = priceInfo.totalAmount.toFixed(2);
 
-    // 4. Generate unique transaction ID
+    // 4. Generate unique transaction ID + opaque QR lookup reference
     const txnid = `PAYU_${Date.now()}_${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const configured = isPayUConfigured();
+    const qrToken = crypto.randomBytes(16).toString('hex');
+    const payuEnv = getPayUEnv();
+    const merchantKey = getPayUMerchantKey();
+    const merchantSalt = getPayUMerchantSalt();
 
-    const merchantKey = configured ? getPayUMerchantKey() : (process.env.PAYU_MERCHANT_KEY || 'TEST_KEY');
-    const merchantSalt = configured ? getPayUMerchantSalt() : 'test_mock_salt_12345';
-
-    // 5. Build SURL and FURL endpoints
     const surl = `${getAppBaseUrl()}/api/payu/response`;
     const furl = `${getAppBaseUrl()}/api/payu/response`;
 
@@ -1197,7 +1177,6 @@ app.post('/api/payu/initiate', async (req: Request, res: Response) => {
     const emailAddr = String(email || '').trim() || 'customer@cscdost.com';
     const productInfo = priceInfo.description.substring(0, 95);
 
-    // 6. Generate request hash
     const hash = generatePayURequestHash({
       key: merchantKey,
       txnid,
@@ -1206,8 +1185,8 @@ app.post('/api/payu/initiate', async (req: Request, res: Response) => {
       firstname: firstName,
       email: emailAddr,
       udf1: resolvedAppId,
-      udf2: cleanService.substring(0, 95),
-      udf3: cleanPhone,
+      udf2: effectiveService.substring(0, 95),
+      udf3: cleanPhone10,
       udf4: userCategory || '',
       udf5: deliveryOption || '',
       salt: merchantSalt
@@ -1220,47 +1199,47 @@ app.post('/api/payu/initiate', async (req: Request, res: Response) => {
       productinfo: productInfo,
       firstname: firstName,
       email: emailAddr,
-      phone: cleanPhone,
+      phone: cleanPhone10,
       surl,
       furl,
       hash,
       udf1: resolvedAppId,
-      udf2: cleanService.substring(0, 95),
-      udf3: cleanPhone,
+      udf2: effectiveService.substring(0, 95),
+      udf3: cleanPhone10,
       udf4: userCategory || '',
       udf5: deliveryOption || ''
     };
 
-    // 7. Store payment transaction record (Local DB + Supabase)
-    const txnRecord = {
+    const txnRecord: any = {
       txnid,
       tokenId: resolvedAppId,
       appId: resolvedAppId,
       customerName: cleanName,
-      customerPhone: cleanPhone,
+      customerPhone: cleanPhone10,
       customerEmail: emailAddr,
-      serviceName: cleanService,
+      serviceName: effectiveService,
       paymentMethod: 'online_payu',
       govtFee: priceInfo.govtFee,
       cscFee: priceInfo.cscFee,
       deliveryFee: priceInfo.deliveryFee,
       totalAmount: priceInfo.totalAmount,
       status: 'initiated',
+      payuEnv,
+      hashVerified: false,
+      apiVerified: false,
+      liveCaptured: false,
+      qrToken,
+      remoteSyncWarning: false,
       requestPayload: {
         amount: amountFormatted,
         productinfo: productInfo,
         key: merchantKey,
-        configured
+        env: payuEnv
       },
       createdAt: new Date().toISOString()
     };
 
-    upsertPaymentTransaction(txnRecord);
-    recordSupabasePaymentTransaction(txnRecord).catch((err) =>
-      console.warn('[PayU Initiate] Supabase transaction audit warning:', err)
-    );
-
-    // Update appointment pending payment mode in local and Supabase records
+    // Update appointment pending payment mode locally
     updateAppointmentPayment(resolvedAppId, {
       paymentMethod: 'online_payu',
       paymentStatus: 'pending_verification',
@@ -1268,29 +1247,38 @@ app.post('/api/payu/initiate', async (req: Request, res: Response) => {
       gatewayTxnId: txnid
     });
 
-    updateSupabasePaymentRecord(resolvedAppId, {
-      paymentMethod: 'online_payu',
-      paymentStatus: 'pending_verification',
-      amountDue: priceInfo.totalAmount,
-      gatewayTxnId: txnid
-    }).catch((err) => console.warn('[PayU Initiate] Supabase appointment update notice:', err));
+    const [supaTxnRes, supaAppRes] = await Promise.all([
+      recordSupabasePaymentTransaction(txnRecord).catch((err) => ({ success: false, error: err?.message })),
+      updateSupabasePaymentRecord(resolvedAppId, {
+        paymentMethod: 'online_payu',
+        paymentStatus: 'pending_verification',
+        amountDue: priceInfo.totalAmount,
+        gatewayTxnId: txnid
+      }).catch((err) => ({ success: false, error: err?.message }))
+    ]);
 
-    // Determine target checkout URL (live PayU vs simulator fallback)
-    const actionUrl = configured
-      ? getPayUPaymentUrl()
-      : `${getAppBaseUrl()}/api/payu/mock-gateway`;
+    if (!supaTxnRes?.success || !supaAppRes?.success) {
+      txnRecord.remoteSyncWarning = true;
+      txnRecord.remoteSyncError = supaTxnRes?.error || supaAppRes?.error || 'Supabase sync warning';
+    }
 
-    console.log(`💳 [PayU Initiate] Checkout session prepared [Txn: ${txnid}] for ${cleanName} - ₹${amountFormatted}`);
+    const savedTxn = upsertPaymentTransaction(txnRecord);
+    broadcastRealtimeEvent('PAYU_TRANSACTION_UPDATED', savedTxn);
+
+    const actionUrl = getPayUPaymentUrl();
+    console.log(`💳 [PayU Initiate] Checkout session prepared [Txn: ${txnid}, env=${payuEnv}] for ${cleanName} - ₹${amountFormatted}`);
 
     return res.status(200).json({
       success: true,
       actionUrl,
       params: payuParams,
-      isMockTestMode: !configured,
+      txnid,
+      qrToken,
+      payuEnv,
       orderSummary: {
         appId: resolvedAppId,
         customerName: cleanName,
-        serviceName: cleanService,
+        serviceName: effectiveService,
         govtFee: priceInfo.govtFee,
         cscFee: priceInfo.cscFee,
         deliveryFee: priceInfo.deliveryFee,
@@ -1307,151 +1295,306 @@ app.post('/api/payu/initiate', async (req: Request, res: Response) => {
   }
 });
 
+// Shared server reconciliation helper for PayU callbacks, webhooks, rechecks & background loop
+async function reconcilePayUTransactionResult(params: {
+  txnid: string;
+  callbackPayload?: Record<string, any>;
+  hashVerified?: boolean;
+  verifyResult: Awaited<ReturnType<typeof verifyPaymentWithPayU>>;
+}): Promise<{
+  outcome: 'paid' | 'pending' | 'failed' | 'tampered';
+  reason?: string;
+  transaction: any;
+  finalAmount: number;
+  remoteSyncWarning: boolean;
+}> {
+  const { txnid, callbackPayload, hashVerified, verifyResult } = params;
+  const existingTxn = getPaymentTransactionByTxnId(txnid);
+  const nowIso = new Date().toISOString();
+  const payloadAppId = String(callbackPayload?.udf1 || '').trim();
+  const expectedAppId = String(existingTxn?.appId || existingTxn?.tokenId || payloadAppId).trim();
+  const callbackStatus = String(callbackPayload?.status || '').toLowerCase().trim();
+  const mihpayid = String(callbackPayload?.mihpayid || verifyResult.mihpayid || '').trim();
+  const bankRef = String(callbackPayload?.bank_ref_num || verifyResult.bankRefNum || '').trim();
+  const mode = String(callbackPayload?.mode || verifyResult.mode || '').trim();
+  const payuEnv = existingTxn?.payuEnv || getPayUEnv();
+  const qrToken = existingTxn?.qrToken || crypto.randomBytes(16).toString('hex');
+
+  if (!existingTxn) {
+    return {
+      outcome: 'tampered',
+      reason: 'Unknown local transaction reference.',
+      transaction: null,
+      finalAmount: 0,
+      remoteSyncWarning: false,
+    };
+  }
+
+  if (payloadAppId && existingTxn.appId && payloadAppId.toLowerCase() !== String(existingTxn.appId).toLowerCase()) {
+    const failedTxn = upsertPaymentTransaction({
+      txnid,
+      status: 'failed',
+      hashVerified: false,
+      apiVerified: false,
+      liveCaptured: false,
+      errorMessage: 'Mismatched application reference in gateway callback.',
+      responsePayload: callbackPayload,
+      verificationPayload: verifyResult.rawResponse,
+      updatedAt: nowIso,
+    });
+    broadcastRealtimeEvent('PAYU_TRANSACTION_UPDATED', failedTxn);
+    return {
+      outcome: 'tampered',
+      reason: 'Application identifier mismatch.',
+      transaction: failedTxn,
+      finalAmount: 0,
+      remoteSyncWarning: Boolean(failedTxn?.remoteSyncWarning),
+    };
+  }
+
+  const expectedAmount = Number(existingTxn.totalAmount || 0);
+  const reportedAmount = Number(
+    verifyResult.amount !== undefined && verifyResult.amount > 0
+      ? verifyResult.amount
+      : callbackPayload?.amount || 0
+  );
+  const amountMatches =
+    expectedAmount <= 0
+      ? reportedAmount > 0
+      : Math.abs(reportedAmount - expectedAmount) <= 0.01;
+
+  if (verifyResult.success && (!callbackPayload || callbackStatus === 'success' || callbackStatus === '')) {
+    if (!amountMatches) {
+      const mismatchedTxn = upsertPaymentTransaction({
+        txnid,
+        status: 'failed',
+        hashVerified: Boolean(hashVerified ?? existingTxn.hashVerified),
+        apiVerified: false,
+        liveCaptured: false,
+        errorMessage: `Amount mismatch (expected ₹${expectedAmount.toFixed(2)}, got ₹${reportedAmount.toFixed(2)}).`,
+        responsePayload: callbackPayload || existingTxn.responsePayload,
+        verificationPayload: verifyResult.rawResponse,
+        updatedAt: nowIso,
+      });
+      broadcastRealtimeEvent('PAYU_TRANSACTION_UPDATED', mismatchedTxn);
+      return {
+        outcome: 'tampered',
+        reason: `Amount mismatch detected for ${txnid}.`,
+        transaction: mismatchedTxn,
+        finalAmount: reportedAmount,
+        remoteSyncWarning: Boolean(mismatchedTxn?.remoteSyncWarning),
+      };
+    }
+
+    const liveCaptured = isLiveCaptureEnv(payuEnv);
+    updateAppointmentPayment(expectedAppId, {
+      paymentMethod: 'online_payu',
+      paymentStatus: 'paid',
+      amountPaid: expectedAmount,
+      amountDue: 0,
+      gatewayTxnId: txnid,
+      utrNumber: mihpayid || txnid,
+      paidAt: existingTxn.paidAt || nowIso,
+    });
+    updateAppointmentStatus(expectedAppId, 'approved');
+
+    const [supaAppRes, supaTxnRes] = await Promise.all([
+      updateSupabasePaymentRecord(expectedAppId, {
+        paymentMethod: 'online_payu',
+        paymentStatus: 'paid',
+        amountPaid: expectedAmount,
+        amountDue: 0,
+        gatewayTxnId: txnid,
+        payuMihpayid: mihpayid || undefined,
+        payuBankRef: bankRef || undefined,
+        paidAt: existingTxn.paidAt || nowIso,
+      }).catch((err) => ({ success: false, error: err?.message })),
+      recordSupabasePaymentTransaction({
+        ...existingTxn,
+        txnid,
+        tokenId: expectedAppId,
+        appId: expectedAppId,
+        status: 'paid',
+        payuEnv,
+        qrToken,
+        liveCaptured,
+        payuMihpayid: mihpayid || undefined,
+        bankRefNum: bankRef || undefined,
+        paymentMode: mode || 'ONLINE',
+        hashVerified: Boolean(hashVerified ?? existingTxn.hashVerified ?? true),
+        apiVerified: true,
+        responsePayload: callbackPayload || existingTxn.responsePayload,
+        verificationPayload: verifyResult.rawResponse,
+        updatedAt: nowIso,
+      }).catch((err) => ({ success: false, error: err?.message })),
+    ]);
+
+    const remoteSyncWarning = !supaAppRes?.success || !supaTxnRes?.success;
+    const savedTxn = upsertPaymentTransaction({
+      txnid,
+      tokenId: expectedAppId,
+      appId: expectedAppId,
+      status: 'paid',
+      payuEnv,
+      qrToken,
+      liveCaptured,
+      payuMihpayid: mihpayid || existingTxn.payuMihpayid,
+      bankRefNum: bankRef || existingTxn.bankRefNum,
+      paymentMode: mode || existingTxn.paymentMode || 'ONLINE',
+      hashVerified: Boolean(hashVerified ?? existingTxn.hashVerified ?? true),
+      apiVerified: true,
+      remoteSyncWarning,
+      remoteSyncError: remoteSyncWarning ? (supaTxnRes?.error || supaAppRes?.error || 'Supabase sync pending') : undefined,
+      paidAt: existingTxn.paidAt || nowIso,
+      responsePayload: callbackPayload || existingTxn.responsePayload,
+      verificationPayload: verifyResult.rawResponse,
+      updatedAt: nowIso,
+    });
+
+    const db = getDb();
+    const updatedApp = (db.appointments || []).find((a: any) => a.appId === expectedAppId || a.id === expectedAppId);
+    broadcastRealtimeEvent('PAYU_TRANSACTION_UPDATED', savedTxn);
+    broadcastRealtimeEvent('APPOINTMENT_UPDATED', updatedApp || { appId: expectedAppId, paymentStatus: 'paid' });
+
+    return {
+      outcome: 'paid',
+      transaction: savedTxn,
+      finalAmount: expectedAmount,
+      remoteSyncWarning,
+    };
+  }
+
+  const isPending =
+    verifyResult.status === 'pending' ||
+    callbackStatus === 'pending' ||
+    (callbackStatus === 'success' && !verifyResult.success && verifyResult.status !== 'failure');
+
+  const resolvedNonPaidStatus = isPending ? 'pending' : 'failed';
+  const failReason =
+    callbackPayload?.error_Message ||
+    verifyResult.message ||
+    (isPending ? 'Payment authorization is still pending gateway capture.' : 'Payment transaction was not completed');
+
+  updateAppointmentPayment(expectedAppId, {
+    paymentMethod: 'online_payu',
+    paymentStatus: isPending ? 'pending_verification' : 'failed',
+    gatewayTxnId: txnid,
+  });
+
+  const [supaAppRes, supaTxnRes] = await Promise.all([
+    updateSupabasePaymentRecord(expectedAppId, {
+      paymentMethod: 'online_payu',
+      paymentStatus: isPending ? 'pending_verification' : 'failed',
+      gatewayTxnId: txnid,
+    }).catch((err) => ({ success: false, error: err?.message })),
+    recordSupabasePaymentTransaction({
+      ...existingTxn,
+      txnid,
+      tokenId: expectedAppId,
+      appId: expectedAppId,
+      status: resolvedNonPaidStatus,
+      payuEnv,
+      qrToken,
+      liveCaptured: false,
+      apiVerified: false,
+      hashVerified: Boolean(hashVerified ?? existingTxn.hashVerified),
+      errorMessage: failReason,
+      responsePayload: callbackPayload || existingTxn.responsePayload,
+      verificationPayload: verifyResult.rawResponse,
+      updatedAt: nowIso,
+    }).catch((err) => ({ success: false, error: err?.message })),
+  ]);
+
+  const remoteSyncWarning = !supaAppRes?.success || !supaTxnRes?.success;
+  const savedTxn = upsertPaymentTransaction({
+    txnid,
+    tokenId: expectedAppId,
+    appId: expectedAppId,
+    status: resolvedNonPaidStatus,
+    payuEnv,
+    qrToken,
+    liveCaptured: false,
+    apiVerified: false,
+    hashVerified: Boolean(hashVerified ?? existingTxn.hashVerified),
+    remoteSyncWarning,
+    errorMessage: failReason,
+    responsePayload: callbackPayload || existingTxn.responsePayload,
+    verificationPayload: verifyResult.rawResponse,
+    updatedAt: nowIso,
+  });
+
+  broadcastRealtimeEvent('PAYU_TRANSACTION_UPDATED', savedTxn);
+  return {
+    outcome: resolvedNonPaidStatus,
+    reason: failReason,
+    transaction: savedTxn,
+    finalAmount: 0,
+    remoteSyncWarning,
+  };
+}
+
 // PayU Response Handler (POST callback for both SURL and FURL)
 app.post('/api/payu/response', async (req: Request, res: Response) => {
   try {
-    const responseData = req.body || {};
-    const {
-      status,
-      txnid,
-      amount,
-      udf1,
-      mihpayid,
-      bank_ref_num,
-      error_Message,
-      mode
-    } = responseData;
+    if (!isPayUConfigured()) {
+      return res.redirect(
+        303,
+        `${getAppBaseUrl()}/track?payment=error&reason=${encodeURIComponent('PayU gateway is not configured on this server')}`
+      );
+    }
 
-    const cleanTxnid = String(txnid || '').trim();
-    const cleanAppId = String(udf1 || '').trim();
-    const cleanStatus = String(status || '').toLowerCase().trim();
-    const configured = isPayUConfigured();
-    const salt = configured ? getPayUMerchantSalt() : 'test_mock_salt_12345';
+    const responseData = req.body || {};
+    const cleanTxnid = String(responseData.txnid || '').trim();
+    const cleanAppId = String(responseData.udf1 || '').trim();
+    const cleanStatus = String(responseData.status || '').toLowerCase().trim();
+    const mihpayid = String(responseData.mihpayid || '').trim();
 
     console.log(`📥 [PayU Callback Received] Status: "${cleanStatus}" | TxnID: ${cleanTxnid} | AppID: ${cleanAppId}`);
 
-    // 1. Verify Response Hash
-    const hashValid = verifyPayUResponseHash(responseData, salt);
-    if (!hashValid && configured) {
+    const hashValid = verifyPayUResponseHash(responseData, getPayUMerchantSalt());
+    if (!hashValid) {
       console.error(`🚨 [PayU Security Alert] Hash mismatch on transaction callback ${cleanTxnid}!`);
+      if (cleanTxnid && getPaymentTransactionByTxnId(cleanTxnid)) {
+        upsertPaymentTransaction({
+          txnid: cleanTxnid,
+          hashVerified: false,
+          errorMessage: 'Callback SHA-512 signature mismatch',
+          responsePayload: responseData,
+        });
+      }
       return res.redirect(
         303,
         `${getAppBaseUrl()}/track?token=${encodeURIComponent(cleanAppId)}&payment=tampered&reason=Hash+signature+verification+failed`
       );
     }
 
-    // 2. Double-check and reconcile with official PayU Verify Payment API
     const verifyResult = await verifyPaymentWithPayU(cleanTxnid);
-    const isPaymentSuccessful = cleanStatus === 'success' && (verifyResult.success || !configured);
+    const reconciled = await reconcilePayUTransactionResult({
+      txnid: cleanTxnid,
+      callbackPayload: responseData,
+      hashVerified: true,
+      verifyResult,
+    });
 
-    const nowIso = new Date().toISOString();
-
-    if (isPaymentSuccessful) {
-      const finalAmount = Number(amount || verifyResult.amount || 0);
-
-      // A. Atomic update in local database
-      updateAppointmentPayment(cleanAppId, {
-        paymentMethod: 'online_payu',
-        paymentStatus: 'paid',
-        amountPaid: finalAmount,
-        amountDue: 0,
-        gatewayTxnId: cleanTxnid,
-        utrNumber: mihpayid || cleanTxnid,
-        paidAt: nowIso
-      });
-
-      // Also ensure application status is moved to Approved / Processing
-      updateAppointmentStatus(cleanAppId, 'approved');
-
-      // B. Update transaction record
-      upsertPaymentTransaction({
-        txnid: cleanTxnid,
-        tokenId: cleanAppId,
-        appId: cleanAppId,
-        status: 'paid',
-        payuMihpayid: mihpayid || verifyResult.mihpayid,
-        bankRefNum: bank_ref_num || verifyResult.bankRefNum,
-        paymentMode: mode || verifyResult.mode || 'ONLINE',
-        hashVerified: true,
-        apiVerified: verifyResult.success,
-        responsePayload: responseData,
-        verificationPayload: verifyResult.rawResponse,
-        updatedAt: nowIso
-      });
-
-      // C. Atomic update in Supabase
-      updateSupabasePaymentRecord(cleanAppId, {
-        paymentMethod: 'online_payu',
-        paymentStatus: 'paid',
-        amountPaid: finalAmount,
-        amountDue: 0,
-        gatewayTxnId: cleanTxnid,
-        payuMihpayid: mihpayid || verifyResult.mihpayid,
-        payuBankRef: bank_ref_num || verifyResult.bankRefNum,
-        paidAt: nowIso
-      }).catch((err) => console.warn('[PayU Response] Supabase payment update notice:', err));
-
-      recordSupabasePaymentTransaction({
-        txnid: cleanTxnid,
-        tokenId: cleanAppId,
-        appId: cleanAppId,
-        status: 'paid',
-        payuMihpayid: mihpayid || verifyResult.mihpayid,
-        bankRefNum: bank_ref_num || verifyResult.bankRefNum,
-        paymentMode: mode || verifyResult.mode,
-        hashVerified: true,
-        apiVerified: verifyResult.success,
-        responsePayload: responseData,
-        verificationPayload: verifyResult.rawResponse,
-        updatedAt: nowIso
-      }).catch((err) => console.warn('[PayU Response] Supabase transaction audit notice:', err));
-
-      // D. Broadcast realtime event
-      const db = getDb();
-      const updatedApp = (db.appointments || []).find((a: any) => a.appId === cleanAppId || a.id === cleanAppId);
-      broadcastRealtimeEvent('APPOINTMENT_UPDATED', updatedApp || { appId: cleanAppId, paymentStatus: 'paid' });
-
-      console.log(`✅ [PayU Payment Reconciled & Paid] Token ${cleanAppId} | ₹${finalAmount} | Ref: ${mihpayid}`);
-
-      // E. Redirect customer to live tracking view with success parameters
+    if (reconciled.outcome === 'paid') {
       return res.redirect(
         303,
-        `${getAppBaseUrl()}/track?token=${encodeURIComponent(cleanAppId)}&payment=success&txnid=${encodeURIComponent(cleanTxnid)}&ref=${encodeURIComponent(mihpayid || '')}&amt=${encodeURIComponent(String(finalAmount))}`
-      );
-    } else {
-      // Payment Failed or Cancelled
-      const failReason = error_Message || verifyResult.message || 'Payment transaction was not completed';
-
-      updateAppointmentPayment(cleanAppId, {
-        paymentMethod: 'online_payu',
-        paymentStatus: 'failed',
-        gatewayTxnId: cleanTxnid
-      });
-
-      upsertPaymentTransaction({
-        txnid: cleanTxnid,
-        tokenId: cleanAppId,
-        appId: cleanAppId,
-        status: 'failed',
-        errorMessage: failReason,
-        responsePayload: responseData,
-        verificationPayload: verifyResult.rawResponse,
-        updatedAt: nowIso
-      });
-
-      updateSupabasePaymentRecord(cleanAppId, {
-        paymentMethod: 'online_payu',
-        paymentStatus: 'failed',
-        gatewayTxnId: cleanTxnid
-      }).catch((err) => console.warn('[PayU Response Failed] Supabase notice:', err));
-
-      console.log(`⚠️ [PayU Payment Incomplete/Failed] Token: ${cleanAppId} | Reason: ${failReason}`);
-
-      return res.redirect(
-        303,
-        `${getAppBaseUrl()}/track?token=${encodeURIComponent(cleanAppId)}&payment=failed&txnid=${encodeURIComponent(cleanTxnid)}&reason=${encodeURIComponent(failReason)}`
+        `${getAppBaseUrl()}/track?token=${encodeURIComponent(cleanAppId)}&payment=success&txnid=${encodeURIComponent(cleanTxnid)}&ref=${encodeURIComponent(mihpayid || verifyResult.mihpayid || '')}&amt=${encodeURIComponent(String(reconciled.finalAmount))}`
       );
     }
+
+    if (reconciled.outcome === 'tampered') {
+      return res.redirect(
+        303,
+        `${getAppBaseUrl()}/track?token=${encodeURIComponent(cleanAppId)}&payment=tampered&txnid=${encodeURIComponent(cleanTxnid)}&reason=${encodeURIComponent(reconciled.reason || 'Verification mismatch')}`
+      );
+    }
+
+    const targetState = reconciled.outcome === 'pending' ? 'pending' : 'failed';
+    return res.redirect(
+      303,
+      `${getAppBaseUrl()}/track?token=${encodeURIComponent(cleanAppId)}&payment=${targetState}&txnid=${encodeURIComponent(cleanTxnid)}&reason=${encodeURIComponent(reconciled.reason || 'Payment incomplete')}`
+    );
   } catch (err: any) {
     console.error('[PayU Response Handler Exception]:', err?.message || err);
     return res.redirect(
@@ -1464,41 +1607,39 @@ app.post('/api/payu/response', async (req: Request, res: Response) => {
 // PayU Server-to-Server Webhook Endpoint
 app.post('/api/payu/webhook', async (req: Request, res: Response) => {
   try {
-    const payload = req.body || {};
-    const { status, txnid, udf1, mihpayid } = payload;
-    const cleanTxnid = String(txnid || '').trim();
-    const cleanAppId = String(udf1 || '').trim();
+    if (!isPayUConfigured()) {
+      return res.status(503).json({ success: false, error: 'PayU gateway is not configured.' });
+    }
 
+    const payload = req.body || {};
+    const cleanTxnid = String(payload.txnid || '').trim();
     if (!cleanTxnid) {
       return res.status(400).json({ success: false, error: 'Missing txnid' });
     }
 
-    const salt = isPayUConfigured() ? getPayUMerchantSalt() : 'test_mock_salt_12345';
-    const hashValid = verifyPayUResponseHash(payload, salt);
-
-    if (!hashValid && isPayUConfigured()) {
+    const hashValid = verifyPayUResponseHash(payload, getPayUMerchantSalt());
+    if (!hashValid) {
       return res.status(400).json({ success: false, error: 'Invalid webhook signature' });
     }
 
     const verifyResult = await verifyPaymentWithPayU(cleanTxnid);
-    if (verifyResult.success || String(status).toLowerCase() === 'success') {
-      const nowIso = new Date().toISOString();
-      updateAppointmentPayment(cleanAppId, {
-        paymentMethod: 'online_payu',
-        paymentStatus: 'paid',
-        gatewayTxnId: cleanTxnid,
-        utrNumber: mihpayid || cleanTxnid,
-        paidAt: nowIso
-      });
-      updateSupabasePaymentRecord(cleanAppId, {
-        paymentMethod: 'online_payu',
-        paymentStatus: 'paid',
-        gatewayTxnId: cleanTxnid,
-        paidAt: nowIso
-      }).catch(() => {});
+    const reconciled = await reconcilePayUTransactionResult({
+      txnid: cleanTxnid,
+      callbackPayload: payload,
+      hashVerified: true,
+      verifyResult,
+    });
+
+    if (reconciled.outcome === 'tampered') {
+      return res.status(400).json({ success: false, error: reconciled.reason || 'Reconciliation failed' });
     }
 
-    return res.status(200).json({ success: true, message: 'Webhook processed' });
+    return res.status(200).json({
+      success: true,
+      status: reconciled.outcome,
+      remoteSyncWarning: reconciled.remoteSyncWarning,
+      message: 'Webhook processed'
+    });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Webhook error' });
   }
@@ -1507,18 +1648,25 @@ app.post('/api/payu/webhook', async (req: Request, res: Response) => {
 // Admin / Staff Action: Recheck payment directly with PayU Verify Payment API
 app.post('/api/payu/recheck', authenticateAdmin, async (req: Request, res: Response) => {
   try {
-    const { txnid, appId } = req.body || {};
-    if (!txnid && !appId) {
+    if (!isPayUConfigured()) {
+      return res.status(503).json({ success: false, error: 'PayU merchant keys are not configured.' });
+    }
+
+    const { txnid, appId, applicationId } = req.body || {};
+    let targetTxnid = String(txnid || '').trim();
+    const targetAppId = String(appId || applicationId || '').trim();
+
+    if (!targetTxnid && !targetAppId) {
       return res.status(400).json({ success: false, error: 'Transaction ID or Application ID required.' });
     }
 
     const db = getDb();
-    let targetTxnid = String(txnid || '').trim();
-    let targetAppId = String(appId || '').trim();
-
     if (!targetTxnid && targetAppId) {
       const matchedApp = (db.appointments || []).find((a: any) => a.appId === targetAppId || a.id === targetAppId);
-      targetTxnid = (matchedApp as any)?.gatewayTxnId || (matchedApp as any)?.utrNumber || '';
+      const matchedTxn = getPaymentTransactions().find(
+        (t: any) => String(t.appId || t.tokenId || '').toLowerCase() === targetAppId.toLowerCase()
+      );
+      targetTxnid = (matchedApp as any)?.gatewayTxnId || matchedTxn?.txnid || (matchedApp as any)?.utrNumber || '';
     }
 
     if (!targetTxnid) {
@@ -1529,24 +1677,30 @@ app.post('/api/payu/recheck', authenticateAdmin, async (req: Request, res: Respo
     }
 
     const verifyResult = await verifyPaymentWithPayU(targetTxnid);
-
-    if (verifyResult.success && targetAppId) {
-      const nowIso = new Date().toISOString();
-      updateAppointmentPayment(targetAppId, {
-        paymentStatus: 'paid',
-        amountPaid: verifyResult.amount,
-        paidAt: nowIso
+    const existingTxn = getPaymentTransactionByTxnId(targetTxnid);
+    if (existingTxn) {
+      const reconciled = await reconcilePayUTransactionResult({
+        txnid: targetTxnid,
+        verifyResult,
       });
-      updateSupabasePaymentRecord(targetAppId, {
-        paymentStatus: 'paid',
-        amountPaid: verifyResult.amount,
-        paidAt: nowIso
-      }).catch(() => {});
+      return res.status(200).json({
+        success: true,
+        verifiedStatus: verifyResult.status,
+        status: reconciled.outcome,
+        mihpayid: verifyResult.mihpayid,
+        liveCaptured: Boolean(reconciled.transaction?.liveCaptured),
+        remoteSyncWarning: reconciled.remoteSyncWarning,
+        transaction: reconciled.transaction,
+        details: verifyResult,
+        message: verifyResult.message || `Gateway status: ${verifyResult.status}`
+      });
     }
 
     return res.status(200).json({
       success: true,
       verifiedStatus: verifyResult.status,
+      status: verifyResult.success ? 'paid' : verifyResult.status,
+      mihpayid: verifyResult.mihpayid,
       details: verifyResult
     });
   } catch (err: any) {
@@ -1554,11 +1708,69 @@ app.post('/api/payu/recheck', authenticateAdmin, async (req: Request, res: Respo
   }
 });
 
+// Download Verified Live-Capture Receipt PDF (Strictly refuses pending, failed, unverified, or test captures)
+app.get(['/api/payu/receipt/:txnid', '/api/payu/receipt'], async (req: Request, res: Response) => {
+  try {
+    const cleanTxnid = String(req.params.txnid || req.query.txnid || '').trim();
+    if (!cleanTxnid) {
+      return res.status(400).json({ success: false, error: 'Transaction ID (txnid) is required.' });
+    }
+    const txn = getPaymentTransactionByTxnId(cleanTxnid);
+    if (!txn) {
+      return res.status(404).json({ success: false, error: 'Payment transaction not found.' });
+    }
+
+    const gate = isTransactionEligibleForPaidReceipt(txn);
+    if (!gate.eligible) {
+      return res.status(403).json({
+        success: false,
+        error: gate.reason || 'Receipt PDF unavailable for unverified or non-live transactions.'
+      });
+    }
+
+    const qrLookupUrl = txn.qrToken ? `${getAppBaseUrl()}/api/payu/qr/${encodeURIComponent(txn.qrToken)}` : '';
+    const pdfBuffer = await generatePayUReceiptPdfBuffer(txn, qrLookupUrl);
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="CSC-DOST-Receipt-${cleanTxnid.replace(/[^a-zA-Z0-9_-]/g, '')}.pdf"`);
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.send(pdfBuffer);
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: 'Receipt generation failed: ' + (err?.message || err) });
+  }
+});
+
+// Opaque QR Reference Lookup (consults local payment records, exposes zero raw PII)
+app.get('/api/payu/qr/:token', (req: Request, res: Response) => {
+  const cleanToken = String(req.params.token || '').trim();
+  if (!cleanToken || cleanToken.length < 12) {
+    return res.status(400).json({ valid: false, error: 'Invalid verification token.' });
+  }
+  const txn = getPaymentTransactions().find((t: any) => t && t.qrToken === cleanToken);
+  if (!txn) {
+    return res.status(404).json({ valid: false, error: 'Receipt reference not found.' });
+  }
+
+  return res.status(200).json({
+    valid: true,
+    txnid: txn.txnid,
+    appId: txn.appId || txn.tokenId,
+    serviceName: txn.serviceName,
+    amount: Number(txn.totalAmount || 0),
+    status: txn.status,
+    apiVerified: Boolean(txn.apiVerified),
+    liveCaptured: Boolean(txn.liveCaptured),
+    payuEnv: txn.payuEnv || 'unknown',
+    paidAt: txn.paidAt || null,
+    settlementNote: 'Gateway capture confirms payment receipt; bank settlement follows merchant schedule.'
+  });
+});
+
 // Admin / Staff Action: Record Offline Counter Payment (Cash / In-Person Collection)
 app.post('/api/admin/record-offline-payment', authenticateAdmin, async (req: Request, res: Response) => {
   try {
-    const { appId, amountPaid, receiptNo, notes } = req.body || {};
-    const cleanAppId = String(appId || '').trim();
+    const { appId, id, applicationId, amountPaid, receiptNo, collectedBy } = req.body || {};
+    const cleanAppId = String(appId || id || applicationId || '').trim();
 
     if (!cleanAppId) {
       return res.status(400).json({ success: false, error: 'Application Reference ID is required.' });
@@ -1569,12 +1781,12 @@ app.post('/api/admin/record-offline-payment', authenticateAdmin, async (req: Req
       return res.status(400).json({ success: false, error: 'Valid collected amount in ₹ is required.' });
     }
 
-    const staffUser = (req as any).adminUser?.username || 'Mahi';
+    const staffUser = String((req as any).adminUser?.username || collectedBy || 'Staff').trim();
     const finalReceiptNo = String(receiptNo || `CSC_CASH_${Date.now().toString().slice(-6)}`).trim();
     const nowIso = new Date().toISOString();
 
     // 1. Update local DB
-    const localUpdated = updateAppointmentPayment(cleanAppId, {
+    updateAppointmentPayment(cleanAppId, {
       paymentMethod: 'pay_at_centre',
       paymentStatus: 'paid',
       amountPaid: numAmount,
@@ -1598,7 +1810,7 @@ app.post('/api/admin/record-offline-payment', authenticateAdmin, async (req: Req
 
     // 3. Record transaction audit log
     const cashTxnId = `CASH_${cleanAppId}_${Date.now().toString().slice(-6)}`;
-    upsertPaymentTransaction({
+    const cashTxn = upsertPaymentTransaction({
       txnid: cashTxnId,
       tokenId: cleanAppId,
       appId: cleanAppId,
@@ -1609,6 +1821,7 @@ app.post('/api/admin/record-offline-payment', authenticateAdmin, async (req: Req
       status: 'paid',
       offlineReceiptNo: finalReceiptNo,
       offlineCollectedBy: staffUser,
+      remoteSyncWarning: !supaResult?.success,
       createdAt: nowIso
     });
 
@@ -1627,6 +1840,7 @@ app.post('/api/admin/record-offline-payment', authenticateAdmin, async (req: Req
     // 4. Broadcast realtime event
     const db = getDb();
     const updated = (db.appointments || []).find((a: any) => a.appId === cleanAppId || a.id === cleanAppId);
+    broadcastRealtimeEvent('PAYU_TRANSACTION_UPDATED', cashTxn);
     broadcastRealtimeEvent('APPOINTMENT_UPDATED', updated || { appId: cleanAppId, paymentStatus: 'paid' });
 
     console.log(`💵 [Cash Collected] App ${cleanAppId} marked PAID: ₹${numAmount} by Staff "${staffUser}" [Slip: ${finalReceiptNo}]`);
@@ -1849,12 +2063,11 @@ export function broadcastRealtimeEvent(type: string, payload: any) {
   });
 }
 
-// Public API: Real-time event stream (Server-Sent Events)
-app.get('/api/realtime/stream', (req, res) => {
+// Authenticated API: Real-time event stream (Server-Sent Events for authorized staff only)
+app.get('/api/realtime/stream', authenticateAdmin, (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
-  res.setHeader('Access-Control-Allow-Origin', '*');
   res.flushHeaders();
 
   res.write(`data: ${JSON.stringify({ type: 'CONNECTED', timestamp: Date.now() })}\n\n`);
@@ -1875,7 +2088,7 @@ setInterval(() => {
       sseClients.delete(client);
     }
   });
-}, 15000);
+}, 15000).unref();
 
 // Public API: Fast synchronization of deleted application IDs blacklist
 app.get('/api/appointments/deleted-ids', (req, res) => {
@@ -1933,7 +2146,19 @@ app.get('/api/appointments/:id', async (req: Request, res: Response) => {
   });
 
   if (found) {
-    return res.json(found);
+    const matchingTxn = getPaymentTransactions().find(
+      (t: any) =>
+        (found as any).gatewayTxnId
+          ? t.txnid === (found as any).gatewayTxnId
+          : String(t.appId || t.tokenId || '').toLowerCase() === String((found as any).appId || (found as any).id || '').toLowerCase()
+    );
+    return res.json({
+      ...found,
+      liveCaptured: Boolean(matchingTxn?.liveCaptured),
+      apiVerified: Boolean(matchingTxn?.apiVerified),
+      payuEnv: matchingTxn?.payuEnv || undefined,
+      qrToken: matchingTxn?.qrToken || undefined,
+    });
   }
 
   // 2. Fallback to Supabase 'applications' table (using safe UUID / token lookup)
@@ -1974,8 +2199,8 @@ app.get('/api/appointments/:id', async (req: Request, res: Response) => {
   return res.status(404).json({ error: 'Application record not found' });
 });
 
-// Update appointment status
-app.patch('/api/appointments/:id/status', (req, res) => {
+// Update appointment status (Staff / Admin protected)
+app.patch('/api/appointments/:id/status', authenticateAdmin, (req, res) => {
   const { id } = req.params;
   const { status } = req.body;
   if (!status) return res.status(400).json({ error: 'Status is required' });
@@ -2075,8 +2300,8 @@ app.post('/api/appointments/bulk-delete', authenticateAdmin, async (req: Request
   });
 });
 
-// Delete single appointment (persists across Supabase + local server DB with affected row verification)
-app.delete('/api/appointments/:id', async (req: Request, res: Response) => {
+// Delete single appointment (Staff / Admin protected, persists across Supabase + local server DB)
+app.delete('/api/appointments/:id', authenticateAdmin, async (req: Request, res: Response) => {
   const { id } = req.params;
   const supabaseId = String(req.query.supabaseId || req.body?.supabaseId || '').trim();
 
@@ -4158,8 +4383,8 @@ app.post(['/api/push/send', '/push/send'], authenticateAdmin, pushSendRateLimite
   }
 });
 
-// 7. Get Last 20 Sent Push Notifications (Local + Supabase merged)
-app.get(['/api/push/history', '/push/history'], async (_req: Request, res: Response) => {
+// 7. Get Last 20 Sent Push Notifications (Local + Supabase merged - Staff / Admin protected)
+app.get(['/api/push/history', '/push/history'], authenticateAdmin, async (_req: Request, res: Response) => {
   try {
     const localHistory = getPushNotificationHistory();
     const supaHistory = await getPushNotificationsFromSupabase(20);
@@ -6411,21 +6636,24 @@ app.post('/api/admin/form-articles/:slug/upload-image', authenticateAdmin, (req:
   }
 });
 
-// Public & Admin Sarkari Posts Feed (Excludes draft/archived/merged unless includeAll=1)
-app.get('/api/sarkari-posts', (req: Request, res: Response) => {
+// Public & Admin Sarkari Posts Feed (Excludes draft/archived/merged unless authenticated with includeAll=1)
+app.get('/api/sarkari-posts', (req: Request, res: Response, next: NextFunction) => {
   const includeAll = req.query.includeAll === '1' || req.query.includeAll === 'true';
+  if (includeAll) {
+    return authenticateAdmin(req, res, () => {
+      res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+      const merged = getAllMergedSarkariPosts();
+      return res.json({
+        success: true,
+        posts: merged,
+      });
+    });
+  }
+  return next();
+}, (req: Request, res: Response) => {
   const summaryOnly = req.query.summary === '1' || req.query.summary === 'true';
   const page = Math.max(0, parseInt(String(req.query.page || '0'), 10) || 0);
   const limit = Math.min(200, Math.max(0, parseInt(String(req.query.limit || '0'), 10) || 0));
-
-  if (includeAll) {
-    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
-    const merged = getAllMergedSarkariPosts();
-    return res.json({
-      success: true,
-      posts: merged,
-    });
-  }
 
   const cacheKey = `sarkari-posts:${getDbRevision()}:s=${summaryOnly ? 1 : 0}:p=${page}:l=${limit}`;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -6456,6 +6684,95 @@ app.get('/api/sarkari-posts', (req: Request, res: Response) => {
   });
   publicApiCache.set(cacheKey, payload, { ttlMs: 60_000, tags: ['posts'] });
   return res.send(payload);
+});
+
+// Staff Operations: AdSense & SEO Screening Summary (word counts, originality warnings, source warnings, SEO previews, local JSON size)
+app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Response) => {
+  try {
+    const merged = getAllMergedSarkariPosts();
+    const healthMap = getAutoSyncSourceHealth();
+    const recentRuns = getAutoSyncRuns(10);
+    const dbPath = getResolvedDbPath();
+    let dbJsonBytes = 0;
+    try {
+      if (fs.existsSync(dbPath)) {
+        dbJsonBytes = fs.statSync(dbPath).size;
+      }
+    } catch {}
+
+    const sourceWarnings = Object.values(healthMap || {})
+      .filter((h: any) => Boolean(h?.lastError) || (h?.consecutiveFailures || 0) > 0 || h?.status === 'degraded' || h?.status === 'failing')
+      .map((h: any) => ({
+        sourceId: h.sourceId,
+        sourceName: h.sourceName || h.sourceId,
+        status: h.status || 'warning',
+        consecutiveFailures: h.consecutiveFailures || 0,
+        lastError: h.lastError || '',
+        lastAttemptAt: h.lastAttemptAt || h.lastFailureAt || '',
+      }));
+
+    for (const run of recentRuns) {
+      if (Array.isArray((run as any).warnings)) {
+        for (const w of (run as any).warnings.slice(0, 5)) {
+          sourceWarnings.push({
+            sourceId: (run as any).id || 'sync-run',
+            sourceName: 'Auto-Sync Run',
+            status: 'warning',
+            consecutiveFailures: 0,
+            lastError: String(w),
+            lastAttemptAt: (run as any).startedAt || '',
+          });
+        }
+      }
+    }
+
+    const items = merged.map((post) => {
+      const seoTitlePreview = formatPostSeoTitle(post);
+      const seoDescriptionPreview = formatPostSeoDescription(post);
+      const copyCheck = evaluatePostCopyAndWords(
+        [post.shortInfo, post.summary, post.eligibility, ...(post.howToApply || [])].filter(Boolean).join(' '),
+        post.sourceExcerpt
+      );
+      const copiedWarning = Boolean(copyCheck.copiedCheck?.hasExcessiveCopy);
+      const warnings: string[] = [];
+      if (copyCheck.wordCount < 250) warnings.push(`Thin copy (${copyCheck.wordCount} words)`);
+      if (copiedWarning) warnings.push('Copied source snippet warning');
+      if (seoTitlePreview.length > 68) warnings.push(`Title length ${seoTitlePreview.length} chars`);
+      if (seoDescriptionPreview.length < 70 || seoDescriptionPreview.length > 165) {
+        warnings.push(`Meta description ${seoDescriptionPreview.length} chars`);
+      }
+      if (!post.officialNotificationUrl && !post.officialLink) {
+        warnings.push('Missing official source link');
+      }
+      if (post.editorialReviewRequired) {
+        warnings.push('Flagged for editorial review');
+      }
+
+      return {
+        id: post.id,
+        title: post.title,
+        category: post.category,
+        publicationStatus: post.publicationStatus || 'published',
+        wordCount: copyCheck.wordCount,
+        copiedWarning,
+        seoTitlePreview,
+        seoDescriptionPreview,
+        updatedAt: post.updatedAt || post.postDate || '',
+        warnings,
+      };
+    });
+
+    return res.json({
+      success: true,
+      dbJsonBytes,
+      sourceWarnings: sourceWarnings.slice(0, 30),
+      totalPosts: items.length,
+      flaggedCount: items.filter((i) => i.warnings.length > 0).length,
+      items,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to build AdSense & SEO report.' });
+  }
 });
 
 // Lightweight Homepage Feed API (Compact summaries only — avoids sending 500 KB full catalog)
@@ -8781,22 +9098,16 @@ app.post('/api/staff/content-health/bulk-noindex-class-d', authenticateAdmin, (r
 });
 
 // Admin helper: Fetch & parse verifiable metadata from an official authority URL without fabricating data
-app.post('/api/admin/fetch-official-source', async (req: Request, res: Response) => {
+app.post('/api/admin/fetch-official-source', authenticateAdmin, async (req: Request, res: Response) => {
   try {
     const rawUrl = String(req.body?.url || '').trim();
     let parsedUrl: URL;
     try {
-      parsedUrl = new URL(rawUrl);
-    } catch {
+      parsedUrl = await assertSafeExternalHttpUrl(rawUrl);
+    } catch (err: any) {
       return res.status(400).json({
         success: false,
-        error: 'Please enter a valid http:// or https:// official source URL.',
-      });
-    }
-    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      return res.status(400).json({
-        success: false,
-        error: 'Official source URL must use http:// or https://.',
+        error: err?.message || 'Please enter a valid public http:// or https:// official source URL.',
       });
     }
 
@@ -8806,12 +9117,25 @@ app.post('/api/admin/fetch-official-source', async (req: Request, res: Response)
     try {
       response = await fetch(parsedUrl.toString(), {
         signal: controller.signal,
-        redirect: 'follow',
+        redirect: 'manual',
         headers: {
           'User-Agent': 'Mozilla/5.0 (compatible; CSCDOST-Verifier/1.0; +https://www.cscdost.com)',
           Accept: 'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8',
         },
       });
+      if (response.status >= 300 && response.status < 400) {
+        const locationHeader = response.headers.get('location') || '';
+        const redirectTarget = new URL(locationHeader, parsedUrl.toString());
+        await assertSafeExternalHttpUrl(redirectTarget.toString());
+        response = await fetch(redirectTarget.toString(), {
+          signal: controller.signal,
+          redirect: 'manual',
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (compatible; CSCDOST-Verifier/1.0; +https://www.cscdost.com)',
+            Accept: 'text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8',
+          },
+        });
+      }
     } finally {
       clearTimeout(timer);
     }
@@ -9023,8 +9347,8 @@ app.get(
   }
 );
 
-// 3. Generate / Preview 2048x677 Thumbnail from Post Data (AI + Master Reference Engine)
-app.post('/api/thumbnails/generate', async (req: Request, res: Response) => {
+// 3. Generate / Preview 2048x677 Thumbnail from Post Data (Staff / Admin protected)
+app.post('/api/thumbnails/generate', authenticateAdmin, async (req: Request, res: Response) => {
   try {
     const body = req.body || {};
     const format: 'png' | 'webp' = body.format === 'webp' ? 'webp' : 'png';
@@ -9087,8 +9411,8 @@ app.post('/api/thumbnails/generate', async (req: Request, res: Response) => {
   }
 });
 
-// 4. Save Generated or Custom Uploaded Thumbnail (Uploads to Supabase Storage + Local Public Dir + Associates with Post)
-app.post('/api/thumbnails/save', async (req: Request, res: Response) => {
+// 4. Save Generated or Custom Uploaded Thumbnail (Staff / Admin protected)
+app.post('/api/thumbnails/save', authenticateAdmin, async (req: Request, res: Response) => {
   try {
     const body = req.body || {};
     const postId = String(body.postId || body.id || `post-${Date.now()}`)
@@ -9188,8 +9512,8 @@ app.post('/api/thumbnails/save', async (req: Request, res: Response) => {
   }
 });
 
-// 5. Create or Update a Post with its Associated Metadata & Thumbnail
-app.post('/api/posts', async (req: Request, res: Response) => {
+// 5. Create or Update a Post with its Associated Metadata & Thumbnail (Staff / Admin protected)
+app.post('/api/posts', authenticateAdmin, async (req: Request, res: Response) => {
   try {
     const body = req.body || {};
     if (!body.title || !String(body.title).trim()) {
@@ -9472,7 +9796,7 @@ app.post('/api/posts', async (req: Request, res: Response) => {
   }
 });
 
-app.delete('/api/posts/:id', (req: Request, res: Response) => {
+app.delete('/api/posts/:id', authenticateAdmin, (req: Request, res: Response) => {
   try {
     const id = req.params.id;
     const actor = (req as any).adminUser?.email || 'Admin Delete API';
@@ -10756,6 +11080,46 @@ async function startServer() {
         invalidatePublicCaches(`auto-sync:${run.id}`);
       }
     });
+
+    // Opt-in single-writer background PayU payment reconciler (off by default: PAYU_RECONCILE=0)
+    if (process.env.PAYU_RECONCILE === '1' && !(globalThis as any).__cscPayuReconcilerStarted) {
+      (globalThis as any).__cscPayuReconcilerStarted = true;
+      let reconciling = false;
+      const runPayuReconcilerPass = async () => {
+        if (reconciling || !isPayUConfigured()) return;
+        reconciling = true;
+        try {
+          const cutoffMs = Date.now() - 72 * 60 * 60 * 1000;
+          const candidates = getPaymentTransactions()
+            .filter((t: any) => {
+              if (!t || !t.txnid || String(t.txnid).startsWith('CASH_')) return false;
+              const ts = Date.parse(String(t.updatedAt || t.createdAt || '')) || 0;
+              if (ts < cutoffMs) return false;
+              const st = String(t.status || '').toLowerCase();
+              return st === 'initiated' || st === 'pending' || Boolean(t.remoteSyncWarning);
+            })
+            .slice(0, 5);
+
+          for (const txn of candidates) {
+            try {
+              if (String(txn.status || '').toLowerCase() === 'paid' && txn.remoteSyncWarning) {
+                const retryRes = await recordSupabasePaymentTransaction(txn);
+                if (retryRes.success) {
+                  const updated = upsertPaymentTransaction({ ...txn, remoteSyncWarning: false, remoteSyncError: undefined });
+                  broadcastRealtimeEvent('PAYU_TRANSACTION_UPDATED', updated);
+                }
+              } else {
+                const verifyResult = await verifyPaymentWithPayU(txn.txnid);
+                await reconcilePayUTransactionResult({ txnid: txn.txnid, verifyResult });
+              }
+            } catch {}
+          }
+        } finally {
+          reconciling = false;
+        }
+      };
+      setInterval(runPayuReconcilerPass, 2 * 60 * 1000).unref();
+    }
     const onListen = () => {
       const distStatus = HAS_DISK_BUILT_INDEX ? 'ready(disk)' : EMBEDDED_DIST_INDEX_HTML ? 'ready(embedded)' : 'missing';
       const listenTarget = typeof PORT === 'string' ? PORT : `http://0.0.0.0:${PORT}`;
@@ -10794,7 +11158,7 @@ async function startServer() {
   }
 }
 
-if (!process.env.VERCEL) {
+if (!process.env.VERCEL && process.env.CSC_SKIP_AUTO_START !== '1') {
   startServer().catch((err) => {
     console.error('Fatal error setting up server:', err);
   });

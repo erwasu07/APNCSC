@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   isIgnouItem,
   isRecruitmentSarkariItem,
@@ -93,6 +93,7 @@ function SarkariBulletinPageView({
   onNavigateRoute,
 }: SarkariDedicatedPageViewProps) {
   const { t } = useLanguage();
+  const [summaryExpanded, setSummaryExpanded] = useState(true);
 
   const statusInfo = useMemo(() => computeSarkariStatus(item), [item]);
   const effectiveType = useMemo(
@@ -399,10 +400,47 @@ function SarkariBulletinPageView({
           </div>
 
           <div className="pb-lh-right">
-            <div className="pb-lh-doc-type">Information Bulletin</div>
+            <div className="pb-lh-doc-type">{orgName}</div>
             {lastUpdatedText && (
               <div className="pb-lh-updated">Updated {lastUpdatedText}</div>
             )}
+          </div>
+        </div>
+
+        {/* Compact Article Header Utility & Source Navigation Strip (Hidden in Print) */}
+        <div className="pb-header-actions pb-print-hide" aria-label="Bulletin quick actions">
+          <div className="pb-header-nav-group">
+            {breadcrumbSegments[0]?.href && (
+              <a
+                href={breadcrumbSegments[0].href}
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && e.button === 0) {
+                    e.preventDefault();
+                    navigateInternal(breadcrumbSegments[0].href!);
+                  }
+                }}
+                className="pb-header-link"
+              >
+                ← All {breadcrumbSegments[0].label}
+              </a>
+            )}
+            <a
+              href={portalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="pb-header-link"
+            >
+              Official Source ({enrichment.sourceDomain}) ↗
+            </a>
+          </div>
+          <div className="pb-header-nav-group">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="pb-header-action-btn"
+            >
+              Print Bulletin
+            </button>
           </div>
         </div>
 
@@ -562,14 +600,30 @@ function SarkariBulletinPageView({
             ))}
           </section>
 
-          {/* QUICK SUMMARY SECTION */}
+          {/* COLLAPSIBLE QUICK SUMMARY SECTION */}
           {enrichment.quickSummary.length > 0 && (
             <section className="pb-section" aria-labelledby="pb-sec-quick-summary">
-              <h2 id="pb-sec-quick-summary" className="pb-h2">
-                <span className="pb-sec-num">{nextSectionNumber()}.</span>
-                <span>Quick summary</span>
-              </h2>
-              <ul className="pb-prose-list">
+              <div className="pb-h2 pb-h2--toggle-row">
+                <div className="pb-h2-title-group">
+                  <span className="pb-sec-num">{nextSectionNumber()}.</span>
+                  <h2 id="pb-sec-quick-summary" className="pb-h2-heading">
+                    Quick summary
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  aria-expanded={summaryExpanded}
+                  aria-controls="pb-quick-summary-list"
+                  onClick={() => setSummaryExpanded((prev) => !prev)}
+                  className="pb-summary-toggle pb-print-hide"
+                >
+                  {summaryExpanded ? 'Collapse' : `Expand (${enrichment.quickSummary.length})`}
+                </button>
+              </div>
+              <ul
+                id="pb-quick-summary-list"
+                className={`pb-prose-list ${summaryExpanded ? '' : 'pb-summary-body--collapsed'}`}
+              >
                 {enrichment.quickSummary.map((line, idx) => (
                   <li key={`qs-${idx}`}>{line}</li>
                 ))}
@@ -1020,6 +1074,29 @@ function SarkariBulletinPageView({
               <div>
                 Always cross-check live dates, eligibility criteria, and official PDF corrigenda directly on the official source before{' '}
                 {explicitFee && !isOfflineMode ? 'payment or submission' : 'submission'}.
+              </div>
+              <div className="pb-source-nav pb-print-hide">
+                <a href={enrichment.portalUrl} target="_blank" rel="noopener noreferrer">
+                  Open Official Portal ↗
+                </a>
+                {pdfUrl && pdfUrl !== enrichment.portalUrl && (
+                  <a href={pdfUrl} target="_blank" rel="noopener noreferrer">
+                    Direct Notification PDF ↗
+                  </a>
+                )}
+                {breadcrumbSegments[0]?.href && (
+                  <a
+                    href={breadcrumbSegments[0].href}
+                    onClick={(e) => {
+                      if (!e.metaKey && !e.ctrlKey && e.button === 0) {
+                        e.preventDefault();
+                        navigateInternal(breadcrumbSegments[0].href!);
+                      }
+                    }}
+                  >
+                    Browse All {breadcrumbSegments[0].label}
+                  </a>
+                )}
               </div>
             </div>
           </section>

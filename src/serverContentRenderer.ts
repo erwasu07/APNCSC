@@ -1798,15 +1798,19 @@ export function renderHomepageSubstantiveHtml(
             <a href="/service/csc-pmkisan" class="csc-ssr-chip">PM-KISAN</a>
             <a href="/service/csc-aadhaar" class="csc-ssr-chip">Aadhaar</a>
           </div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:10px;">
+            <a href="/apply" style="background:#F59E0B; color:#101A36; font-weight:700; font-size:12px; padding:7px 12px; border-radius:8px; text-decoration:none;">Apply for Service →</a>
+            <a href="/track" style="background:rgba(255,255,255,0.14); color:#ffffff; border:1px solid rgba(255,255,255,0.28); font-weight:700; font-size:12px; padding:7px 12px; border-radius:8px; text-decoration:none;">Track Application</a>
+          </div>
         </div>
       </section>
 
       <div class="csc-ssr-stats-wrap">
-        <section aria-label="Highlights" class="csc-ssr-stats">
-          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary);">1,200+</strong><span style="font-size:10.5px; color:var(--text-muted);">Vacancies</span></div>
-          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary);">Daily</strong><span style="font-size:10.5px; color:var(--text-muted);">Updates</span></div>
-          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary);">40+</strong><span style="font-size:10.5px; color:var(--text-muted);">Services</span></div>
-          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary);">Free</strong><span style="font-size:10.5px; color:var(--text-muted);">Alerts</span></div>
+        <section aria-label="Loaded Portal Highlights" class="csc-ssr-stats">
+          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary); font-variant-numeric:tabular-nums;">${homepageFeed.verifiedPosts.length}</strong><span style="font-size:10.5px; color:var(--text-muted);">Loaded Posts</span></div>
+          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary); font-variant-numeric:tabular-nums;">${homepageFeed.buckets.jobs.length}</strong><span style="font-size:10.5px; color:var(--text-muted);">Job Updates</span></div>
+          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary); font-variant-numeric:tabular-nums;">${homepageFeed.buckets.admission.length}</strong><span style="font-size:10.5px; color:var(--text-muted);">Admissions</span></div>
+          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary); font-variant-numeric:tabular-nums;">${services.length}</strong><span style="font-size:10.5px; color:var(--text-muted);">CSC Services</span></div>
         </section>
       </div>
     </div>

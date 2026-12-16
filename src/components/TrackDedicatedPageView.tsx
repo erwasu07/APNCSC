@@ -18,6 +18,7 @@ import {
   CreditCard,
   ShieldCheck
 } from 'lucide-react';
+import QRCode from 'qrcode';
 import { db } from '../lib/firebase';
 import { doc, onSnapshot, getDoc } from 'firebase/firestore';
 import { isDeletedApplicationRecord } from '../lib/supabase';
@@ -55,6 +56,10 @@ export interface TrackingData {
   hasExplicitHistory: boolean;
   operatorRemark?: string;
   finalReceiptUrl?: string;
+  apiVerified?: boolean;
+  liveCaptured?: boolean;
+  payuEnv?: string;
+  qrToken?: string;
 }
 
 interface TrackDedicatedPageViewProps {
@@ -311,7 +316,11 @@ export function mapApplicationToTrackingData(rawApp: any, fallbackToken: string)
     hasExplicitHistory,
     operatorRemark,
     finalReceiptUrl:
-      rawApp.finalReceiptUrl || rawApp.payload?.finalReceiptUrl || undefined
+      rawApp.finalReceiptUrl || rawApp.payload?.finalReceiptUrl || undefined,
+    apiVerified: Boolean(rawApp.apiVerified),
+    liveCaptured: Boolean(rawApp.liveCaptured),
+    payuEnv: rawApp.payuEnv ? String(rawApp.payuEnv) : undefined,
+    qrToken: rawApp.qrToken ? String(rawApp.qrToken) : undefined
   };
 }
 
@@ -333,6 +342,8 @@ export default function TrackDedicatedPageView({
   const [copiedToken, setCopiedToken] = useState<boolean>(false);
   const [retryCount, setRetryCount] = useState<number>(0);
   const [payuInitiating, setPayuInitiating] = useState<boolean>(false);
+  const [payuConfigured, setPayuConfigured] = useState<boolean>(false);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [paymentBanner, setPaymentBanner] = useState<{
     status: 'success' | 'failed' | 'tampered';
     message: string;
@@ -342,6 +353,32 @@ export default function TrackDedicatedPageView({
   } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/payu/config')
+      .then((r) => r.json())
+      .then((d) => {
+        if (active) setPayuConfigured(Boolean(d?.configured));
+      })
+      .catch(() => {
+        if (active) setPayuConfigured(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!liveData?.qrToken) {
+      setQrDataUrl('');
+      return;
+    }
+    const qrUrl = `${window.location.origin}/api/payu/qr/${encodeURIComponent(liveData.qrToken)}`;
+    QRCode.toDataURL(qrUrl, { width: 132, margin: 1 })
+      .then((url) => setQrDataUrl(url))
+      .catch(() => setQrDataUrl(''));
+  }, [liveData?.qrToken]);
 
   // Check URL parameters for PayU callback redirects
   useEffect(() => {
@@ -408,6 +445,7 @@ export default function TrackDedicatedPageView({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          appId: liveData.appId,
           applicationId: liveData.appId,
           serviceName: liveData.serviceName,
           customerName: liveData.applicantName || 'Applicant',
@@ -416,7 +454,7 @@ export default function TrackDedicatedPageView({
         })
       });
       const payuData = await payuRes.json();
-      if (payuData.success && payuData.actionUrl && payuData.params) {
+      if (payuRes.ok && payuData.success && payuData.actionUrl && payuData.params) {
         const form = document.createElement('form');
         form.method = 'POST';
         form.action = payuData.actionUrl;
@@ -1135,6 +1173,78 @@ export default function TrackDedicatedPageView({
                   )}
                 </dl>
 
+                {/* Verified Live-Capture Receipt PDF & Opaque QR Reference */}
+                {liveData.paymentStatus?.toLowerCase() === 'paid' && liveData.gatewayTxnId && (
+                  <div className="mt-4 p-4 rounded-xl bg-slate-50 border border-[#E2E8F0] space-y-3">
+                    {liveData.liveCaptured && liveData.apiVerified ? (
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="space-y-1.5">
+                          <p className="text-sm font-bold text-[#102A43] flex items-center gap-1.5">
+                            <ShieldCheck className="w-4 h-4 text-[#16A34A]" aria-hidden="true" />
+                            <span>Verified Online Capture Receipt</span>
+                          </p>
+                          <p className="text-xs text-[#475569] leading-relaxed">
+                            Gateway capture confirms payment receipt for reference <span className="font-mono font-semibold text-[#102A43]">{liveData.gatewayTxnId}</span>. Bank settlement follows merchant schedule.
+                          </p>
+                          <div className="pt-1 flex flex-wrap items-center gap-2.5">
+                            <a
+                              href={`/api/payu/receipt/${encodeURIComponent(liveData.gatewayTxnId)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 bg-[#16A34A] hover:bg-[#15803D] text-white text-xs font-bold rounded-lg transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <Download className="w-4 h-4" aria-hidden="true" />
+                              <span>Download Verified Receipt PDF</span>
+                            </a>
+                            {liveData.qrToken && (
+                              <a
+                                href={`/api/payu/qr/${encodeURIComponent(liveData.qrToken)}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 bg-white hover:bg-[#F8FAFC] text-[#102A43] border border-[#CBD5E1] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
+                              >
+                                <span>Verify QR Reference</span>
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                        {qrDataUrl && (
+                          <div className="shrink-0 bg-white border border-[#E2E8F0] rounded-lg p-2 flex flex-col items-center gap-1 self-start sm:self-center">
+                            <img
+                              src={qrDataUrl}
+                              alt="Opaque receipt verification QR code"
+                              className="w-24 h-24 object-contain"
+                            />
+                            <span className="text-[10px] font-mono text-[#64748B]">Scan to verify ref</span>
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <p className="text-xs font-bold text-[#92400E] flex items-center gap-1.5">
+                            <AlertCircle className="w-4 h-4 text-[#D97706]" aria-hidden="true" />
+                            <span>Test-mode or unverified capture — live PDF receipt disabled</span>
+                          </p>
+                          <p className="text-xs text-[#64748B]">
+                            Official paid PDF receipts are issued only after live gateway verification ({liveData.payuEnv || 'test'} mode).
+                          </p>
+                        </div>
+                        {liveData.qrToken && (
+                          <a
+                            href={`/api/payu/qr/${encodeURIComponent(liveData.qrToken)}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-[#F8FAFC] text-[#102A43] border border-[#CBD5E1] text-xs font-semibold rounded-lg shrink-0 whitespace-nowrap"
+                          >
+                            <span>Inspect Reference JSON</span>
+                          </a>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Online PayU Payment CTA for unpaid applications */}
                 {liveData.paymentStatus?.toLowerCase() !== 'paid' &&
                   liveData.paymentStatus?.toLowerCase() !== 'not required' &&
@@ -1147,20 +1257,30 @@ export default function TrackDedicatedPageView({
                           <span>Complete Online Payment</span>
                         </p>
                         <p className="text-xs text-blue-800 mt-0.5">
-                          Amount due: <strong className="font-mono">₹{liveData.totalAmount}</strong>. Pay securely now via PayU Hosted Checkout using UPI, Debit/Credit Card, or NetBanking.
+                          {payuConfigured ? (
+                            <>
+                              Amount due: <strong className="font-mono tabular-nums">₹{liveData.totalAmount}</strong>. Pay securely now via PayU Hosted Checkout using UPI, Debit/Credit Card, or NetBanking.
+                            </>
+                          ) : (
+                            <>
+                              Amount due: <strong className="font-mono tabular-nums">₹{liveData.totalAmount}</strong>. Online PayU checkout is unavailable until merchant credentials are configured; please pay at the CSC counter.
+                            </>
+                          )}
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={handlePayOnlineForTrackedApp}
-                        disabled={payuInitiating}
-                        className="min-h-[40px] px-4 py-2 bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-bold rounded-lg shrink-0 inline-flex items-center gap-2 transition cursor-pointer shadow-sm"
+                        disabled={!payuConfigured || payuInitiating}
+                        className="min-h-[40px] px-4 py-2 bg-[#2563EB] hover:bg-[#1D4ED8] disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed text-white text-xs font-bold rounded-lg shrink-0 inline-flex items-center gap-2 transition cursor-pointer shadow-sm whitespace-nowrap"
                       >
                         {payuInitiating ? (
                           <>
                             <RefreshCw className="w-3.5 h-3.5 animate-spin" />
                             <span>Connecting PayU...</span>
                           </>
+                        ) : !payuConfigured ? (
+                          <span>PayU Unavailable</span>
                         ) : (
                           <>
                             <ShieldCheck className="w-4 h-4 text-emerald-300" />

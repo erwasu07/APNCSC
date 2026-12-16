@@ -19,6 +19,7 @@ import {
 } from './sarkariStatus';
 import { isOlderThan12Months } from './postLifecycle';
 import {
+  classifySarkariNotice,
   isGenuineAdmitCardPost,
   isGenuineResultPost,
   isGenuineAnswerKeyPost,
@@ -127,6 +128,9 @@ export function buildHomepageFeedData(
   const admission: SarkariItem[] = [];
 
   for (const item of verifiedPosts) {
+    const cls = classifySarkariNotice(item);
+    if (cls.isProcurementOrVendor) continue;
+
     if (isGenuineAnswerKeyPost(item)) {
       answer_key.push(item);
     } else if (isGenuineResultPost(item)) {
@@ -138,7 +142,9 @@ export function buildHomepageFeedData(
     } else if (isEducationSarkariItem(item)) {
       admission.push(item);
     } else if (isRecruitmentSarkariItem(item)) {
-      jobs.push(item);
+      if (cls.canonicalType === 'recruitment' || cls.canonicalType === 'document_verification') {
+        jobs.push(item);
+      }
     }
   }
 

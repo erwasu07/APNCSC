@@ -7,6 +7,7 @@ import {
   saveAutoSyncSourceHealth,
   commitAutoSyncPostAtomic,
   upsertReviewQueueItem,
+  getReviewQueue,
   createAutomaticDbBackup,
   addAutoSyncNotification,
   getAutoSyncJobs,
@@ -80,6 +81,7 @@ import {
   computeTitleSimilarity,
   type ExistingCorpusSnapshot,
   type DedupEvaluationResult,
+  type ReviewQueueFingerprintRecord,
 } from './dedupEngine';
 import {
   sanitizeAlertLogText,
@@ -2963,13 +2965,16 @@ function buildExistingPostUpdatePatch(params: {
     ? prevAmendmentUrls
     : [...prevAmendmentUrls, candidate.officialNotificationUrl];
 
-  const prevAmendmentPdfHashes = existing.verification?.amendmentPdfHashes || [];
-  const nextAmendmentPdfHashes =
-    candidate.pdfSha256 && !prevAmendmentPdfHashes.includes(candidate.pdfSha256)
-      ? [...prevAmendmentPdfHashes, candidate.pdfSha256]
-      : prevAmendmentPdfHashes;
-
   const existingPrimaryHash = (existing as any)?.pdfSha256 || (existing as any)?.autoSyncMeta?.pdfSha256;
+  const prevAmendmentPdfHashes = existing.verification?.amendmentPdfHashes || [];
+  const amendHashSet = new Set(prevAmendmentPdfHashes.filter(Boolean));
+  if (candidate.pdfSha256) amendHashSet.add(candidate.pdfSha256);
+  if (existingPrimaryHash && candidate.pdfSha256 && existingPrimaryHash !== candidate.pdfSha256) {
+    // Preserve the original article's primary PDF hash in history when the same URL swaps to a new binary
+    amendHashSet.add(existingPrimaryHash);
+  }
+  const nextAmendmentPdfHashes = Array.from(amendHashSet);
+
   const pdfAlreadyRecordedOnPost = Boolean(
     candidate.pdfSha256 &&
       (existingPrimaryHash === candidate.pdfSha256 || prevAmendmentPdfHashes.includes(candidate.pdfSha256))
@@ -4372,6 +4377,7 @@ async function finalizeAutoSyncRun(params: {
   // Reload fresh corpus snapshot and keep updating it in-memory during this run so cross-portal duplicates
   // (e.g., 21 Regional RRBs posting the same CEN notice simultaneously) are deduplicated immediately!
   const corpus: ExistingCorpusSnapshot = loadFullExistingCorpus();
+  const priorLiveRuns = getAutoSyncRuns(50).filter((r) => r && !r.dryRun);
   let committedMutationsThisRun = 0;
   let backupCreatedPath: string | null = null;
 
@@ -4379,6 +4385,112 @@ async function finalizeAutoSyncRun(params: {
     if (!dryRun && !backupCreatedPath) {
       backupCreatedPath = createAutomaticDbBackup('pre-autosync');
     }
+  };
+
+  // Pre-compute read-only run-log hash lookup maps for pre-queue idempotency checks
+  const preQueueRunHashesByPostAndUrl = new Map<string, Set<string>>();
+  const preQueueRunHashesByUrlHash = new Map<string, Set<string>>();
+  const preQueueRunHashesByPostId = new Map<string, Set<string>>();
+  const addPreQueueRunHash = (map: Map<string, Set<string>>, key: string, val: string) => {
+    if (!key || !val) return;
+    let s = map.get(key);
+    if (!s) {
+      s = new Set<string>();
+      map.set(key, s);
+    }
+    s.add(val);
+  };
+  for (const run of priorLiveRuns) {
+    for (const item of run.draftItems || []) {
+      if (!item || item.dryRunSimulated) continue;
+      const h = String(item.pdfSha256 || '').trim().toLowerCase();
+      if (!h) continue;
+      const uh = hashNormalizedUrl(item.officialUrl);
+      const pk = String(item.postId || '').trim().toLowerCase();
+      if (pk && uh) addPreQueueRunHash(preQueueRunHashesByPostAndUrl, `${pk}|${uh}`, h);
+      if (uh) addPreQueueRunHash(preQueueRunHashesByUrlHash, uh, h);
+      if (pk) addPreQueueRunHash(preQueueRunHashesByPostId, pk, h);
+    }
+  }
+
+  const findPendingOrRecordedRevisionConflict = (
+    targetPost: SarkariItem,
+    candidate: ExtractedNoticeCandidate,
+    propId: string
+  ): string | null => {
+    const candHash = String(candidate.pdfSha256 || '').trim().toLowerCase();
+    const candUrlHash = hashNormalizedUrl(candidate.officialNotificationUrl);
+    const targetPostKey = targetPost.id.toLowerCase();
+
+    const matchesKnown = (known: string): boolean => {
+      const k = known.trim().toLowerCase();
+      if (!k || !candHash) return false;
+      if (k.length >= 64) return candHash === k;
+      return k.length >= 10 && candHash.startsWith(k);
+    };
+
+    // 1. Check original article's stored hashes and correctionHistory markers
+    if (candHash) {
+      const primaryHash = String((targetPost as any)?.pdfSha256 || (targetPost as any)?.autoSyncMeta?.pdfSha256 || '').trim().toLowerCase();
+      if (primaryHash && matchesKnown(primaryHash)) {
+        return `Revision PDF SHA-256 (${candHash.slice(0, 12)}…) matches original post "${targetPost.id}"`;
+      }
+      for (const ah of targetPost.verification?.amendmentPdfHashes || []) {
+        if (matchesKnown(String(ah || ''))) {
+          return `Revision PDF SHA-256 (${candHash.slice(0, 12)}…) already recorded on post "${targetPost.id}"`;
+        }
+      }
+      for (const hist of targetPost.verification?.correctionHistory || []) {
+        const regex = /\[sha256:([a-f0-9]{10,64})\]/gi;
+        let m: RegExpExecArray | null;
+        while ((m = regex.exec(String(hist || ''))) !== null) {
+          if (matchesKnown(m[1])) {
+            return `Revision PDF SHA-256 (${candHash.slice(0, 12)}…) already recorded in correctionHistory on "${targetPost.id}"`;
+          }
+        }
+      }
+    }
+
+    // 2. Check live review queue (pending, approved, AND dismissed) + read-only legacy run logs
+    for (const r of getReviewQueue()) {
+      if (!r || !r.id) continue;
+      if (r.id === propId) {
+        return `Update proposal "${r.id}" (${r.status}) already exists in Staff Review Queue — skipping without rewriting`;
+      }
+      const rPostKey = String(r.postId || '').trim().toLowerCase();
+      const rUrlHash = hashNormalizedUrl(r.officialNotificationUrl || r.sourceUrl);
+      const samePost = Boolean(rPostKey && rPostKey === targetPostKey);
+      const sameUrl = Boolean(candUrlHash && rUrlHash && candUrlHash === rUrlHash);
+      if (!samePost && !sameUrl) continue;
+
+      const rHashes = new Set<string>();
+      const directHash = String(r.pdfSha256 || '').trim().toLowerCase();
+      if (directHash) {
+        rHashes.add(directHash);
+      } else {
+        const correlated =
+          (rPostKey && rUrlHash ? preQueueRunHashesByPostAndUrl.get(`${rPostKey}|${rUrlHash}`) : undefined) ||
+          (rUrlHash ? preQueueRunHashesByUrlHash.get(rUrlHash) : undefined) ||
+          (rPostKey ? preQueueRunHashesByPostId.get(rPostKey) : undefined);
+        if (correlated) {
+          for (const ch of correlated) rHashes.add(ch);
+        }
+        const idSuffix = r.id.match(/^upd_.+_([a-f0-9]{10,64})$/i)?.[1];
+        if (idSuffix) rHashes.add(idSuffix.toLowerCase());
+      }
+
+      if (candHash && Array.from(rHashes).some((rh) => matchesKnown(rh))) {
+        return `Revision PDF SHA-256 (${candHash.slice(0, 12)}…) already ${r.status} in review queue "${r.id}" — skipping repeated revision`;
+      }
+      if (r.status === 'pending' && sameUrl && rHashes.size === 0) {
+        return `Legacy pending revision "${r.id}" already awaiting review at identical URL — skipping repeated queue entry`;
+      }
+      if (!candHash && sameUrl) {
+        return `Official URL already present in review queue "${r.id}" (${r.status}) without binary PDF hash`;
+      }
+    }
+
+    return null;
   };
 
   for (const candidate of extractedCandidates) {
@@ -4518,6 +4630,44 @@ async function finalizeAutoSyncRun(params: {
         articleWordCount: `${merged.title} ${merged.shortInfo || ''} ${merged.summary || ''}`.split(/\s+/).filter(Boolean).length + 140,
       });
 
+      // Deterministic idempotency key per (postId + PDF SHA-256 or URL hash) so identical PDFs
+      // NEVER create or rewrite repeated update_proposal queue entries across runs!
+      const proposalFingerprint = (
+        candidate.pdfSha256 ||
+        hashNormalizedUrl(candidate.officialNotificationUrl) ||
+        'rev'
+      ).slice(0, 12);
+      const propId = `upd_${merged.id}_${proposalFingerprint}`;
+
+      // Pre-queue pending / original / dismissed revision guard: skip cleanly BEFORE backup,
+      // upsertReviewQueueItem, commitAutoSyncPostAtomic, counter increments, or alerts!
+      const preQueueSkipReason = findPendingOrRecordedRevisionConflict(evalRes.matchedPost, candidate, propId);
+      if (preQueueSkipReason) {
+        duplicateItems.push({
+          postId: evalRes.matchedPost.id,
+          title: candidate.title,
+          category: candidate.category,
+          noticeCategoryLabel: candidate.noticeCategoryLabel,
+          org: candidate.org,
+          stage: candidate.stage,
+          postDate: candidate.postDate,
+          documentDate: candidate.documentDate,
+          officialPublicationDate: candidate.officialPublicationDate,
+          examinationDate: candidate.eventDate,
+          deadlineDate: candidate.lastDate,
+          publishedDateSource: candidate.publishedDateSource,
+          sourceId: candidate.sourceId,
+          sourceName: candidate.sourceName,
+          officialUrl: candidate.officialNotificationUrl,
+          pdfSha256: candidate.pdfSha256,
+          confidence: candidate.confidence,
+          reason: preQueueSkipReason,
+          action: 'duplicate_skipped',
+          dryRunSimulated: dryRun,
+        });
+        continue;
+      }
+
       if (!dryRun && updateSmartGate.eligible) {
         ensurePreMutationBackup();
         await commitAutoSyncPostAtomic({
@@ -4535,14 +4685,6 @@ async function finalizeAutoSyncRun(params: {
         committedMutationsThisRun++;
       } else if (!dryRun) {
         ensurePreMutationBackup();
-        // Deterministic idempotency key per (postId + PDF SHA-256 or URL hash) so identical PDFs
-        // NEVER create repeated update_proposal queue entries across runs!
-        const proposalFingerprint = (
-          candidate.pdfSha256 ||
-          hashNormalizedUrl(candidate.officialNotificationUrl) ||
-          'rev'
-        ).slice(0, 12);
-        const propId = `upd_${merged.id}_${proposalFingerprint}`;
         const prop: ReviewQueueItem = {
           id: propId,
           kind: 'update_proposal',
@@ -4570,21 +4712,28 @@ async function finalizeAutoSyncRun(params: {
 
         // Synchronize in-run corpus reviewQueue maps immediately so same-run duplicates are caught too
         const notifHash = hashNormalizedUrl(candidate.officialNotificationUrl);
-        const rqFp = {
+        const rqFp: ReviewQueueFingerprintRecord = {
           id: propId,
-          kind: 'update_proposal' as const,
-          status: 'pending' as const,
+          kind: 'update_proposal',
+          status: 'pending',
           postId: merged.id,
           pdfSha256: candidate.pdfSha256,
+          resolvedPdfHashes: candidate.pdfSha256 ? [candidate.pdfSha256.toLowerCase()] : [],
           officialUrl: candidate.officialNotificationUrl,
         };
         if (notifHash) {
           corpus.reviewQueueUrls.add(notifHash);
-          corpus.reviewQueueByUrlHash?.set(notifHash, rqFp);
+          const urlList = corpus.reviewQueueByUrlHash?.get(notifHash) || [];
+          urlList.push(rqFp);
+          corpus.reviewQueueByUrlHash?.set(notifHash, urlList);
         }
+        const postList = corpus.reviewQueueByPostId?.get(merged.id.toLowerCase()) || [];
+        postList.push(rqFp);
+        corpus.reviewQueueByPostId?.set(merged.id.toLowerCase(), postList);
         if (candidate.pdfSha256) {
-          corpus.reviewQueuePdfHashes?.set(candidate.pdfSha256, rqFp);
-          corpus.allKnownPdfHashes?.set(candidate.pdfSha256, {
+          const normSha = candidate.pdfSha256.toLowerCase();
+          corpus.reviewQueuePdfHashes?.set(normSha, rqFp);
+          corpus.allKnownPdfHashes?.set(normSha, {
             id: merged.id,
             source: 'review_queue',
             status: 'update_proposal:pending',
@@ -4778,8 +4927,9 @@ async function finalizeAutoSyncRun(params: {
       }
 
       if (publicationStatus === 'draft') {
+        const newDraftQueueId = `draft_${newPost.id}`;
         upsertReviewQueueItem({
-          id: `draft_${newPost.id}`,
+          id: newDraftQueueId,
           kind: 'new_draft',
           postId: newPost.id,
           title: newPost.title,
@@ -4803,6 +4953,37 @@ async function finalizeAutoSyncRun(params: {
           status: 'pending',
           detectedAt: now.toISOString(),
         });
+
+        // Synchronize in-run corpus reviewQueue maps for new_draft too
+        const notifHash = hashNormalizedUrl(candidate.officialNotificationUrl);
+        const rqFp: ReviewQueueFingerprintRecord = {
+          id: newDraftQueueId,
+          kind: 'new_draft',
+          status: 'pending',
+          postId: newPost.id,
+          pdfSha256: candidate.pdfSha256,
+          resolvedPdfHashes: candidate.pdfSha256 ? [candidate.pdfSha256.toLowerCase()] : [],
+          officialUrl: candidate.officialNotificationUrl,
+        };
+        if (notifHash) {
+          corpus.reviewQueueUrls.add(notifHash);
+          const urlList = corpus.reviewQueueByUrlHash?.get(notifHash) || [];
+          urlList.push(rqFp);
+          corpus.reviewQueueByUrlHash?.set(notifHash, urlList);
+        }
+        const postList = corpus.reviewQueueByPostId?.get(newPost.id.toLowerCase()) || [];
+        postList.push(rqFp);
+        corpus.reviewQueueByPostId?.set(newPost.id.toLowerCase(), postList);
+        if (candidate.pdfSha256) {
+          const normSha = candidate.pdfSha256.toLowerCase();
+          corpus.reviewQueuePdfHashes?.set(normSha, rqFp);
+          corpus.allKnownPdfHashes?.set(normSha, {
+            id: newPost.id,
+            source: 'review_queue',
+            status: 'new_draft:pending',
+            post: newPost,
+          });
+        }
       }
       committedMutationsThisRun++;
     }
@@ -4811,7 +4992,7 @@ async function finalizeAutoSyncRun(params: {
     corpus.allPosts.unshift(newPost);
     corpus.uniqueIndex.slugs[newPost.id.toLowerCase()] = newPost.id;
     for (const h of evalRes.urlHashes) corpus.uniqueIndex.urlHashes[h] = newPost.id;
-    if (candidate.pdfSha256) corpus.uniqueIndex.pdfHashes[candidate.pdfSha256] = newPost.id;
+    if (candidate.pdfSha256) corpus.uniqueIndex.pdfHashes[candidate.pdfSha256.toLowerCase()] = newPost.id;
     for (const ck of evalRes.compositeKeys) corpus.uniqueIndex.compositeKeys[ck] = newPost.id;
 
     const logEntry: AutoSyncItemLog = {

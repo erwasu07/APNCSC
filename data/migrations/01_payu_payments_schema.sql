@@ -2,6 +2,9 @@
 -- CSC DOST: PAYU INDIA HOSTED CHECKOUT & PAYMENT RECONCILIATION MIGRATION
 -- Project: cscdost.com
 -- Author: CSC DOST Architecture Team
+--
+-- NOTICE: FOR FRESH INSTALLATIONS ONLY — DO NOT REPLAY ON PRODUCTION.
+-- For existing deployments, apply 03_payu_private.sql on staging first.
 -- ============================================================================
 
 -- 1. EXTEND 'applications' TABLE WITH EXPLICIT PAYMENT COLUMNS
@@ -71,26 +74,19 @@ CREATE INDEX IF NOT EXISTS idx_payment_transactions_token
 CREATE INDEX IF NOT EXISTS idx_payment_transactions_status 
   ON public.payment_transactions (status);
 
--- 3. ENABLE ROW LEVEL SECURITY (RLS)
+-- 3. ENABLE ROW LEVEL SECURITY (RLS) & RESTRICT TO SERVICE ROLE
 ALTER TABLE public.payment_transactions ENABLE ROW LEVEL SECURITY;
 
--- Allow public/anonymous clients to INSERT new payment attempt records
-CREATE POLICY "Allow public insert on payment_transactions"
+REVOKE ALL ON TABLE public.payment_transactions FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.payment_transactions TO service_role;
+
+CREATE POLICY "Allow service role full access on payment_transactions"
   ON public.payment_transactions
-  FOR INSERT
+  AS PERMISSIVE
+  FOR ALL
+  TO service_role
+  USING (true)
   WITH CHECK (true);
-
--- Allow public/anonymous clients to READ own transaction by exact txnid or token_id
-CREATE POLICY "Allow public read own payment_transactions"
-  ON public.payment_transactions
-  FOR SELECT
-  USING (true);
-
--- Allow service role / authenticated backend to update transactions
-CREATE POLICY "Allow service role update on payment_transactions"
-  ON public.payment_transactions
-  FOR UPDATE
-  USING (true);
 
 -- 4. UPDATE EXISTING APPLICATIONS WITH NORMALIZED PAYMENT STATUS
 UPDATE public.applications

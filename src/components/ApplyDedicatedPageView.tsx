@@ -102,8 +102,37 @@ export default function ApplyDedicatedPageView({
   const [isFormSubmitted, setIsFormSubmitted] = useState<boolean>(false);
   const [submissionReceipt, setSubmissionReceipt] = useState<any>(null);
   const [copiedToken, setCopiedToken] = useState<boolean>(false);
-  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<'online_payu' | 'pay_at_centre'>('online_payu');
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<'online_payu' | 'pay_at_centre'>('pay_at_centre');
+  const [payuConfig, setPayuConfig] = useState<{ loading: boolean; configured: boolean; env: string }>({
+    loading: true,
+    configured: false,
+    env: 'test'
+  });
   const [payuInitiating, setPayuInitiating] = useState<boolean>(false);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/payu/config')
+      .then((r) => r.json())
+      .then((d) => {
+        if (!active) return;
+        const configured = Boolean(d?.configured);
+        setPayuConfig({ loading: false, configured, env: String(d?.env || 'test') });
+        if (configured) {
+          setSelectedPaymentMethod((prev) => (prev === 'pay_at_centre' ? 'online_payu' : prev));
+        } else {
+          setSelectedPaymentMethod('pay_at_centre');
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setPayuConfig({ loading: false, configured: false, env: 'test' });
+        setSelectedPaymentMethod('pay_at_centre');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Stable idempotency token for the current submission attempt to prevent duplicates on retry
   const pendingSubmissionIdRef = useRef<string | null>(null);
@@ -701,6 +730,7 @@ export default function ApplyDedicatedPageView({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          appId: submissionReceipt.appId,
           applicationId: submissionReceipt.appId,
           serviceId: formData.selectedService || 'general',
           serviceName: sName,
@@ -714,7 +744,7 @@ export default function ApplyDedicatedPageView({
         })
       });
       const payuData = await payuRes.json();
-      if (payuData.success && payuData.actionUrl && payuData.params) {
+      if (payuRes.ok && payuData.success && payuData.actionUrl && payuData.params) {
         const form = document.createElement('form');
         form.method = 'POST';
         form.action = payuData.actionUrl;
@@ -2176,10 +2206,12 @@ export default function ApplyDedicatedPageView({
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       {/* Option 1: Pay Online via PayU */}
                       <label
-                        className={`relative p-3.5 rounded-xl border-2 transition-all cursor-pointer flex flex-col justify-between ${
-                          selectedPaymentMethod === 'online_payu'
-                            ? 'border-[#2563EB] bg-[#EFF6FF]'
-                            : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1]'
+                        className={`relative p-3.5 rounded-xl border-2 transition-all flex flex-col justify-between ${
+                          !payuConfig.loading && !payuConfig.configured
+                            ? 'border-[#E2E8F0] bg-[#F8FAFC] opacity-70 cursor-not-allowed'
+                            : selectedPaymentMethod === 'online_payu'
+                            ? 'border-[#2563EB] bg-[#EFF6FF] cursor-pointer'
+                            : 'border-[#E2E8F0] bg-white hover:border-[#CBD5E1] cursor-pointer'
                         }`}
                       >
                         <div className="flex items-start gap-2.5">
@@ -2187,9 +2219,12 @@ export default function ApplyDedicatedPageView({
                             type="radio"
                             name="checkoutPaymentMethod"
                             value="online_payu"
+                            disabled={!payuConfig.loading && !payuConfig.configured}
                             checked={selectedPaymentMethod === 'online_payu'}
-                            onChange={() => setSelectedPaymentMethod('online_payu')}
-                            className="mt-1 w-4 h-4 text-[#2563EB] border-[#CBD5E1] focus:ring-[#2563EB]"
+                            onChange={() => {
+                              if (payuConfig.configured) setSelectedPaymentMethod('online_payu');
+                            }}
+                            className="mt-1 w-4 h-4 text-[#2563EB] border-[#CBD5E1] focus:ring-[#2563EB] disabled:opacity-50"
                           />
                           <div className="min-w-0">
                             <span className="text-xs font-bold text-[#102A43] flex items-center gap-1.5">
@@ -2197,13 +2232,17 @@ export default function ApplyDedicatedPageView({
                               <span>Pay Online (PayU)</span>
                             </span>
                             <p className="text-[11px] text-[#475569] mt-0.5 leading-relaxed">
-                              UPI, Cards, Net Banking &amp; QR via PayU Hosted Gateway. Instant receipt.
+                              {!payuConfig.loading && !payuConfig.configured
+                                ? 'Online PayU checkout is unavailable until merchant credentials are configured on this server.'
+                                : 'UPI, Cards, Net Banking & QR via PayU Hosted Gateway. Instant receipt.'}
                             </p>
                           </div>
                         </div>
                         <div className="mt-3 pt-2 border-t border-[#DBEAFE] flex items-center justify-between text-xs font-semibold">
-                          <span className="text-[#2563EB]">Instant Confirmation</span>
-                          <span className="font-mono font-bold text-[#102A43]">
+                          <span className={!payuConfig.loading && !payuConfig.configured ? 'text-[#64748B]' : 'text-[#2563EB]'}>
+                            {!payuConfig.loading && !payuConfig.configured ? 'Disabled (No Merchant Keys)' : 'Instant Confirmation'}
+                          </span>
+                          <span className="font-mono tabular-nums font-bold text-[#102A43]">
                             ₹{computedPriceDetails.totalAmount}
                           </span>
                         </div>
@@ -2473,8 +2512,11 @@ export default function ApplyDedicatedPageView({
                 </div>
               </dl>
 
-              {/* Pay Online Now action for offline/unpaid requests */}
-              {submissionReceipt?.totalAmount && submissionReceipt.totalAmount > 0 && submissionReceipt.paymentMode === 'pay_at_centre' && (
+              {/* Pay Online Now action for offline/unpaid requests when PayU is configured */}
+              {payuConfig.configured &&
+                submissionReceipt?.totalAmount &&
+                submissionReceipt.totalAmount > 0 &&
+                submissionReceipt.paymentMode === 'pay_at_centre' && (
                 <div className="mt-4 p-4 rounded-xl bg-blue-50/70 border border-blue-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                   <div>
                     <p className="text-sm font-bold text-blue-950">

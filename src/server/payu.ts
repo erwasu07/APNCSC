@@ -58,12 +58,18 @@ export function isPayUConfigured(): boolean {
   const key = getPayUMerchantKey();
   const salt = getPayUMerchantSalt();
 
-  const isPlaceholder = (val: string) =>
-    !val ||
-    val.includes('<') ||
-    val.includes('>') ||
-    val.includes('placeholder') ||
-    val === 'YOUR_KEY_HERE';
+  const isPlaceholder = (val: string) => {
+    const lower = val.toLowerCase();
+    return (
+      !val ||
+      val.includes('<') ||
+      val.includes('>') ||
+      lower.includes('placeholder') ||
+      lower.includes('mock') ||
+      val === 'TEST_KEY' ||
+      val === 'YOUR_KEY_HERE'
+    );
+  };
 
   return Boolean(key && salt && !isPlaceholder(key) && !isPlaceholder(salt));
 }
@@ -386,23 +392,10 @@ export async function verifyPaymentWithPayU(txnid: string): Promise<{
   const verifyUrl = getPayUVerifyUrl();
 
   if (!isPayUConfigured()) {
-    // If running in development/test with placeholders, handle simulated test records
-    if (txnid.startsWith('MOCK_') || txnid.startsWith('TEST_PAYU_')) {
-      return {
-        success: true,
-        status: 'success',
-        mihpayid: `PAYU_MOCK_${Date.now()}`,
-        bankRefNum: `AXIS_${Date.now().toString().slice(-6)}`,
-        amount: 70,
-        mode: 'UPI',
-        message: 'Mock verification completed (Test Mode)'
-      };
-    }
-
     return {
       success: false,
       status: 'error',
-      message: 'PayU credentials are not configured in production environment.'
+      message: 'PayU credentials are not configured on this server.'
     };
   }
 

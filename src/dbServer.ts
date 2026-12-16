@@ -2040,7 +2040,14 @@ export function upsertReviewQueueItem(item: ReviewQueueItem): ReviewQueueItem {
     db.reviewQueue.unshift(item);
   }
   if (db.reviewQueue.length > 200) {
-    db.reviewQueue = db.reviewQueue.slice(0, 200);
+    // Never evict active pending items ahead of older approved/dismissed items
+    const pendingItems = db.reviewQueue.filter(r => r && r.status === 'pending');
+    const resolvedItems = db.reviewQueue.filter(r => r && r.status !== 'pending');
+    const remainingSlots = Math.max(0, 200 - pendingItems.length);
+    db.reviewQueue = [
+      ...pendingItems.slice(0, 200),
+      ...resolvedItems.slice(0, remainingSlots),
+    ];
   }
   saveDb(db);
   return item;

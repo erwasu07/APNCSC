@@ -72,7 +72,12 @@ export default function AdminFormArticlesTab({ adminToken }: AdminFormArticlesTa
   const [importantLinks, setImportantLinks] = useState<FormArticleLinkItem[]>([]);
 
   const authHeaders = (extra: Record<string, string> = {}) => {
-    const token = adminToken || 'csc-staff-secret-auth-token-2026-vle';
+    const token =
+      adminToken ||
+      (typeof window !== 'undefined' ? window.sessionStorage.getItem('csc_admin_token') || '' : '');
+    if (!token) {
+      return { ...extra };
+    }
     return {
       ...extra,
       Authorization: `Bearer ${token}`,

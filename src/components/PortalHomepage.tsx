@@ -428,17 +428,44 @@ const PortalHomepage = React.memo(function PortalHomepage({
                 );
               })}
             </div>
+            {/* Application Quick Shortcuts */}
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <a
+                href="/apply"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate('/apply');
+                }}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-[9px] bg-[#F59E0B] hover:bg-[#D97706] text-[#101A36] text-[12px] font-bold no-underline inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>Apply for Service</span>
+                <span aria-hidden="true">→</span>
+              </a>
+              <a
+                href="/track"
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigate('/track');
+                }}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-[9px] bg-white/12 hover:bg-white/20 text-white border border-white/25 text-[12px] font-bold no-underline inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              >
+                <span>Track Application</span>
+              </a>
+            </div>
           </div>
         </section>
 
-        {/* 4. STATS STRIP (Overlaps hero bottom below 1024px; sits in hero bottom row >=1024px) */}
+        {/* 4. STATS STRIP (Loaded list counts; may differ from full catalog totals) */}
         <div className="max-w-[1180px] mx-auto px-3 sm:px-4 lg:px-6 -mt-8 lg:mt-7 lg:pb-7 relative z-20">
-          <div className="grid grid-cols-4 gap-2 lg:gap-4">
+          <div
+            className="grid grid-cols-4 gap-2 lg:gap-4"
+            aria-label="Loaded portal counts (reflects currently loaded lists)"
+          >
             {[
-              { value: '1,200+', label: 'Vacancies' },
-              { value: 'Daily', label: 'Updates' },
-              { value: '40+', label: 'Services' },
-              { value: 'Free', label: 'Alerts' },
+              { value: String(homepageFeed.verifiedPosts.length), label: 'Loaded Posts' },
+              { value: String(bucketedLists.jobs.length), label: 'Job Updates' },
+              { value: String(bucketedLists.admission.length), label: 'Admissions' },
+              { value: String(services.length), label: 'CSC Services' },
             ].map((stat) => (
               <div
                 key={stat.label}

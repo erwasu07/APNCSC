@@ -228,16 +228,24 @@ export default function WhatsAppBroadcaster({
   const [useWhatsAppWebLink, setUseWhatsAppWebLink] = useState(false);
 
   // Admin authentication headers
+  const getSessionAdminToken = (): string => {
+    try {
+      const s = typeof window !== 'undefined' ? window.sessionStorage.getItem('csc_admin_token') || '' : '';
+      if (s) return s;
+    } catch {}
+    return getSafeLocal('csc_admin_token') || getSafeLocal('adminToken') || '';
+  };
+
   const getAdminHeaders = (): Record<string, string> => {
-    const token =
-      getSafeLocal('csc_admin_token') ||
-      getSafeLocal('adminToken') ||
-      'secret-admin-session-token-xyz-2026';
-    return {
+    const token = getSessionAdminToken();
+    const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      'x-admin-token': token,
-      Authorization: `Bearer ${token}`,
     };
+    if (token) {
+      headers['x-admin-token'] = token;
+      headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
   };
 
   // WhatsApp Configuration Drawer / Modal State
@@ -742,8 +750,11 @@ export default function WhatsAppBroadcaster({
   useEffect(() => {
     let es: EventSource | null = null;
     try {
-      es = new EventSource('/api/realtime/stream');
-      es.onmessage = (e) => {
+      const sseToken = getSessionAdminToken();
+      if (sseToken) {
+        es = new EventSource(`/api/realtime/stream?adminToken=${encodeURIComponent(sseToken)}`);
+      }
+      if (es) es.onmessage = (e) => {
         try {
           const payload = JSON.parse(e.data);
           if (payload?.type === 'WHATSAPP_STATUS_UPDATED') {

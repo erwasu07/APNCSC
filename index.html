@@ -471,7 +471,25 @@
 
     <!-- 5. Defer Non-Critical JavaScript (AdSense) -->
     <meta name="google-adsense-account" content="ca-pub-3600904217061779" />
-    <script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-3600904217061779" crossorigin="anonymous"></script>
+    <script>
+      // No ad script on direct visits to private pages. Use full page transitions on the ad boundary.
+      (function(){
+        function eligible(){
+          return /^\/(?:post\/[^/]+\/?)?$/i.test(location.pathname) &&
+           !location.search && !/(admin|staff|track|payment|apply|checkout|receipt)/i.test(location.hash);
+        }
+        const initial=eligible();
+        for(const key of ['pushState','replaceState']){
+          const original=history[key];
+          history[key]=function(...args){const result=original.apply(this,args);if(eligible()!==initial)location.reload();return result}
+        }
+        for(const key of ['hashchange','popstate'])addEventListener(key,()=>{if(eligible()!==initial)location.reload()})
+        if(initial){
+          const ad=document.createElement('script');
+          ad.src='https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-3600904217061779';ad.crossOrigin='anonymous';ad.async=true;document.head.append(ad)
+        }
+      })()
+    </script>
 
     <!-- Structured Data JSON-LD for Google Search -->
     <script type="application/ld+json">
