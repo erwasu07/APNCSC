@@ -214,18 +214,57 @@ export function splitSummaryParagraphs(summary?: string): {
   if (!summary || !summary.trim()) {
     return { intro: '', remainder: '' };
   }
-  const clean = summary.replace(/\s+/g, ' ').trim();
-  if (clean.length <= 240) {
-    return { intro: clean, remainder: '' };
-  }
-  const sentences = clean.match(/[^.!?]+[.!?]+/g);
-  if (sentences && sentences.length >= 2) {
-    const firstTwo = sentences.slice(0, 2).join(' ').trim();
-    const rest = sentences.slice(2).join(' ').trim();
-    if (firstTwo.length <= 280) {
-      return { intro: firstTwo, remainder: rest };
+  const paragraphs = summary
+    .split(/\n\s*\n+/)
+    .map((p) => p.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+
+  if (paragraphs.length >= 2) {
+    const first = paragraphs[0];
+    if (first.length <= 340) {
+      return {
+        intro: first,
+        remainder: paragraphs.slice(1).join(' '),
+      };
     }
   }
+
+  const clean = summary.replace(/\s+/g, ' ').trim();
+  if (clean.length <= 260) {
+    return { intro: clean, remainder: '' };
+  }
+
+  // Split only on real sentence endings, ignoring abbreviations (No., Advt., Dt., Dept., Govt., F., J., K., etc.)
+  const boundaryRegex = /(?<!\b(?:No|Advt|Dt|Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|Dept|Gov|Govt|etc|vs|Sl|Ref|Vol|Sec|Art|Fig|Dist|S\.O|G\.O|F\.No|i\.e|e\.g))(?<!\b[A-Za-z])([.!?])\s+(?=[A-Z0-9])/g;
+  const sentences: string[] = [];
+  let lastIdx = 0;
+  for (const match of clean.matchAll(boundaryRegex)) {
+    const endIdx = (match.index ?? 0) + match[1].length;
+    sentences.push(clean.slice(lastIdx, endIdx).trim());
+    lastIdx = (match.index ?? 0) + match[0].length;
+  }
+  const tail = clean.slice(lastIdx).trim();
+  if (tail) {
+    sentences.push(tail);
+  }
+
+  if (sentences.length >= 2) {
+    const first = sentences[0];
+    const firstTwo = `${sentences[0]} ${sentences[1]}`.trim();
+    if (firstTwo.length <= 300 && sentences.length > 2) {
+      return {
+        intro: firstTwo,
+        remainder: sentences.slice(2).join(' ').trim(),
+      };
+    }
+    if (first.length <= 340) {
+      return {
+        intro: first,
+        remainder: sentences.slice(1).join(' ').trim(),
+      };
+    }
+  }
+
   return { intro: clean, remainder: '' };
 }
 

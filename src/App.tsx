@@ -1524,7 +1524,7 @@ export default function App() {
         isAdminView
           ? 'min-h-screen w-full bg-[var(--bg-page)] text-[var(--text-primary)] font-sans'
           : activeJobPost
-          ? 'min-h-screen w-full bg-[#E4E8E6] dark:bg-[#0B1210] text-[#17201D] dark:text-[#E7EFEB] transition-colors duration-200'
+          ? 'min-h-screen w-full bg-[#F4F6FB] dark:bg-[#0B1120] text-[#112746] dark:text-[#EEF5FF] transition-colors duration-200'
           : isCategoryListingView
           ? 'min-h-screen w-full bg-[#F3F6FC] dark:bg-[#070A12] text-[#0B1226] dark:text-[#EAF0FF] transition-colors duration-200'
           : 'min-h-screen w-full bg-[#DFE5F2] dark:bg-[#05080F] lg:bg-[#F4F6FB] dark:lg:bg-[#0B1120] text-[#101A36] dark:text-[#F1F5F9] font-sans transition-colors duration-200'

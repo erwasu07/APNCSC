@@ -429,8 +429,8 @@ body {
     print-color-adjust: exact !important;
   }
 
-  /* Hide all elements on the page by default when printing */
-  body * {
+  /* Isolate printed page to receipt only when #printable-digital-slip is active */
+  body:has(#printable-digital-slip) * {
     visibility: hidden !important;
   }
 
@@ -476,14 +476,16 @@ body {
     display: inline-block !important;
   }
 
-  /* Explicitly hide action buttons, floating WhatsApp badge, header and navigation in print mode */
+  /* Hide action buttons, floating WhatsApp badge, top site header and footer in print mode without hiding .la-hero */
   .no-print,
   .no-print *,
   #whatsapp-floating-badge,
-  button,
-  footer,
-  nav,
-  header {
+  body:has(#printable-digital-slip) button,
+  body:has(#printable-digital-slip) footer,
+  body:has(#printable-digital-slip) nav,
+  body:has(#printable-digital-slip) header,
+  body > div > div > header:not(.la-hero),
+  body > div > div > footer {
     display: none !important;
     visibility: hidden !important;
   }

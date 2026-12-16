@@ -26,21 +26,31 @@ import {
 } from './utils/noticeClassification';
 import {
   buildPostFaqs,
+  getCategoryBreadcrumb,
   getChecklistTitleForType,
-  getCustomFeeCategories,
   getDocumentsForPost,
   getProcessSectionConfig,
   hasExplicitFee,
   hasRealDataValue,
+  isGenericNoticePlaceholder,
   isNonApplicationTemplateType,
-  isZeroOrExemptFee,
   resolveApplicationMode,
-  resolveApplicationModeLabel,
   resolveEffectiveTemplateType,
   resolvePostPdfUrl,
   resolvePostPortalUrl,
+  splitSummaryParagraphs,
   stripLeadingStepNumber,
 } from './components/post/postHelpers';
+import {
+  buildBulletinKeyFacts,
+  buildFeeNoticeBox,
+  buildImportantDateRows,
+  extractVacancyTotalLabel,
+  formatLongDate,
+  getShortOrgName,
+  parseAgeLimitRows,
+  parseEligibilityBlocks,
+} from './components/post/postBulletinHelpers';
 import {
   buildHomepageFeedData,
   formatShortChipTitle,
@@ -76,6 +86,54 @@ function escapeHtml(str: unknown): string {
     .replace(/'/g, '&#039;');
 }
 
+const SSR_TITLE_ACCENT_RE =
+  /^(.{4,})\s+(e-Admit Card\s*&\s*Exam Time Table|Admit Card\s*(?:20\d{2})?|Final Selection List\s*(?:20\d{2})?|Provisional Selection List\s*(?:20\d{2})?|Selection List\s*(?:20\d{2})?|Provisional Answer Key(?:\s*&\s*Objections)?|Answer Key\s*(?:20\d{2})?|Document Verification(?:\s*Schedule)?|Examination Schedule\s*(?:20\d{2})?|Date Sheet\s*(?:20\d{2})?|Notification\s*(?:20\d{2})?|Recruitment\s*(?:20\d{2})?|Admissions?\s*(?:20\d{2})?|Result\s*(?:20\d{2})?|20\d{2})$/i;
+
+function splitSsrLakeTitle(rawTitle: string): { title: string; accent?: string } {
+  const clean = String(rawTitle || '').trim();
+  const match = clean.match(SSR_TITLE_ACCENT_RE);
+  if (match && match[1] && match[2] && match[1].trim().length >= 4) {
+    return { title: match[1].trim(), accent: match[2].trim() };
+  }
+  return { title: clean };
+}
+
+function getSsrLakeCategoryLabel(item: SarkariItem, effectiveType: string, isIgnou: boolean): string {
+  if (isIgnou) return 'IGNOU Update';
+  if (item.category === 'scholarships') return 'Scholarships';
+  if (item.category === 'govt_schemes' || item.noticeType === 'scheme') return 'Government Schemes';
+  switch (effectiveType) {
+    case 'admit_card': return 'Admit Cards';
+    case 'result': return 'Results';
+    case 'answer_key': return 'Answer Keys';
+    case 'exam': return 'Exam Schedule';
+    case 'dv': return 'Document Verification';
+    case 'admission': return 'Admissions';
+    case 'upcoming': return 'Upcoming Notification';
+    default: return 'Jobs & Recruitment';
+  }
+}
+
+function getSsrFactsSectionTitle(item: SarkariItem, effectiveType: string): string {
+  if (item.category === 'scholarships') return 'Scholarship at a glance';
+  if (item.category === 'govt_schemes' || item.noticeType === 'scheme') return 'Scheme at a glance';
+  switch (effectiveType) {
+    case 'admit_card':
+    case 'exam':
+      return 'Exam at a glance';
+    case 'result':
+      return 'Result at a glance';
+    case 'answer_key':
+      return 'Answer key at a glance';
+    case 'dv':
+      return 'Verification at a glance';
+    case 'admission':
+      return 'Admission at a glance';
+    default:
+      return 'Recruitment at a glance';
+  }
+}
+
 function renderFormArticleSubstantiveHtml(item: SarkariItem): string {
   const cfg = item.formArticle!;
   const safeTitle = escapeHtml(item.title);
@@ -101,113 +159,190 @@ function renderFormArticleSubstantiveHtml(item: SarkariItem): string {
     '/images/jk-cbdc-ration-banner-2026.jpg';
   const featuredImageHtml = isDefaultRationBanner
     ? `<picture>
-        <source type="image/avif" srcset="/images/jk-cbdc-ration-banner-2026.avif 1200w" sizes="(max-width: 640px) 100vw, (max-width: 1024px) 92vw, 912px" />
-        <source type="image/webp" srcset="/images/jk-cbdc-ration-banner-2026-480.webp 480w, /images/jk-cbdc-ration-banner-2026-800.webp 800w, /images/jk-cbdc-ration-banner-2026.webp 1200w" sizes="(max-width: 640px) 100vw, (max-width: 1024px) 92vw, 912px" />
-        <img src="/images/jk-cbdc-ration-banner-2026.jpg" alt="${safeImgAlt}" width="1200" height="670" fetchpriority="high" decoding="async" style="width:100%; height:auto; aspect-ratio:1200/670; object-fit:cover; border-radius:12px; display:block;" />
+        <source type="image/avif" srcset="/images/jk-cbdc-ration-banner-2026.avif 1200w" sizes="(max-width: 640px) 100vw, (max-width: 1024px) 92vw, 720px" />
+        <source type="image/webp" srcset="/images/jk-cbdc-ration-banner-2026-480.webp 480w, /images/jk-cbdc-ration-banner-2026-800.webp 800w, /images/jk-cbdc-ration-banner-2026.webp 1200w" sizes="(max-width: 640px) 100vw, (max-width: 1024px) 92vw, 720px" />
+        <img src="/images/jk-cbdc-ration-banner-2026.jpg" alt="${safeImgAlt}" width="1200" height="670" fetchpriority="high" decoding="async" style="width:100%; height:auto; display:block; object-fit:cover;" />
       </picture>`
-    : `<img src="${safeImgUrl}" alt="${safeImgAlt}" width="1200" height="675" fetchpriority="high" decoding="async" style="width:100%; height:auto; aspect-ratio:16/9; object-fit:cover; border-radius:12px; display:block;" />`;
+    : `<img src="${safeImgUrl}" alt="${safeImgAlt}" width="1200" height="675" fetchpriority="high" decoding="async" style="width:100%; height:auto; display:block; object-fit:cover;" />`;
+
+  const publishedDate = formatLongDate(item.postDate) || item.postDate || 'Recent';
+  const verifiedRaw = item.verification?.lastVerified || item.verification?.verifiedAt;
+  const verifiedDate = verifiedRaw ? formatLongDate(verifiedRaw) || verifiedRaw : '';
+  const safeVerified = escapeHtml(verifiedDate || formatLongDate(item.updatedAt || item.postDate) || 'Recent');
 
   return `
-  <div class="csc-ssr-shell">
+  <div class="la-page">
   ${renderPrimaryCategoryNavHtml('schemes')}
-  <main class="ssr-article-wrapper" style="max-width:960px; width:100%; margin:0 auto; padding:16px 16px 32px 16px; color:var(--text-primary); line-height:1.6;">
-    <nav aria-label="Breadcrumb" style="font-size:13px; color:#5B6478; margin-bottom:16px;">
-      <a href="/" style="color:var(--text-primary); font-weight:600; text-decoration:none;">Home</a>
-      <span style="margin:0 6px;">/</span>
-      <a href="/schemes" style="color:var(--text-primary); font-weight:600; text-decoration:none;">Government Schemes</a>
-      <span style="margin:0 6px;">/</span>
-      <span style="color:var(--text-primary); font-weight:700;">${safeTitle}</span>
+  <main>
+  <article class="la" aria-labelledby="post-page-h1">
+    <nav aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/schemes">Government Schemes</a>
+      <span aria-hidden="true">/</span>
+      <span>${escapeHtml(meta.documentName)}</span>
     </nav>
 
-    <h1 style="font-size:26px; font-weight:800; color:var(--text-primary); margin:0 0 10px 0; line-height:1.25;">${safeTitle}</h1>
-    <p style="font-size:13px; color:#5B6478; margin:0 0 16px 0; font-weight:600;">
-      Published: ${escapeHtml(item.postDate || '2026')} · Last Updated &amp; Verified: ${escapeHtml(item.verification?.lastVerified || item.verification?.verifiedAt || item.postDate || '14/12/2026')} · Related: <a href="/service/csc-ration" style="color:#047857; font-weight:700;">J&amp;K Ration Card Assistance</a> · <a href="/schemes" style="color:#047857; font-weight:700;">Government Schemes</a>
-    </p>
+    <header class="la-hero">
+      <div><b>Government Schemes · Jammu &amp; Kashmir</b></div>
+      <h1 id="post-page-h1">${safeTitle}</h1>
+      <p>Original ${escapeHtml(meta.totalPages)}-page ${escapeHtml(meta.paperSize)} blank ${escapeHtml(meta.documentName)} ready to download, preview, and print (${escapeHtml(meta.downloadFee)}).</p>
+    </header>
 
-    <section aria-label="Download CBDC Form PDF" style="background:#f0fdf7; border:2px solid #047857; border-radius:14px; padding:18px; margin-bottom:24px; color:#101A36;">
-      <h2 style="font-size:18px; font-weight:800; margin:0 0 10px 0;">Free PDF Download — ${escapeHtml(meta.documentName)}</h2>
-      <p style="margin:0 0 12px 0; font-size:14px;">
-        <strong>State/UT:</strong> ${escapeHtml(meta.stateUt)} |
-        <strong>Category:</strong> ${escapeHtml(meta.beneficiaryCategory)} |
-        <strong>Format:</strong> ${escapeHtml(meta.fileFormat)} (${escapeHtml(meta.fileSize)}, ${escapeHtml(meta.totalPages)} Page, ${escapeHtml(meta.paperSize)}) |
-        <strong>Fee:</strong> ${escapeHtml(meta.downloadFee)}
-      </p>
-      <div style="display:flex; flex-wrap:wrap; gap:10px;">
-        <a href="${safePdfUrl}" download="${safePdfName}" style="display:inline-flex; align-items:center; justify-content:center; min-height:44px; background:#047857; color:#fff; font-weight:800; padding:10px 20px; border-radius:10px; text-decoration:none;">Download CBDC Form PDF</a>
-        <a href="${safePdfUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-flex; align-items:center; justify-content:center; min-height:44px; background:#2455e6; color:#fff; font-weight:700; padding:10px 18px; border-radius:10px; text-decoration:none;">Preview PDF</a>
+    <div class="la-credit">
+      <i aria-hidden="true">WA</i>
+      <div>
+        <strong>Wasim Ahmad Khanday · CSC DOST Editorial Desk</strong>
+        <small>Published ${escapeHtml(publishedDate)} · Last verified ${safeVerified}</small>
       </div>
-    </section>
+    </div>
 
-    <figure style="margin:0 0 24px 0; border-radius:12px; overflow:hidden; background:#101A36;">
-      ${featuredImageHtml}
-    </figure>
+    <div class="la-grid">
+      <div>
+        <section aria-label="Official links">
+          <h2>Official links</h2>
+          <div class="la-links">
+            <a href="${safePdfUrl}" download="${safePdfName}">Download CBDC Form PDF</a>
+            <a href="${escapeHtml(cfg.digitalRationCardGuide.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(cfg.digitalRationCardGuide.buttonText)}</a>
+          </div>
+          <a class="la-source" href="${escapeHtml(cfg.digitalRationCardGuide.url)}" target="_blank" rel="noopener noreferrer">Source · J&amp;K FCS&amp;CA SmartPDS Portal ↗</a>
+        </section>
 
-    <section style="margin-bottom:24px;">
-      <h2 style="font-size:22px; font-weight:800;">Introduction</h2>
-      ${cfg.introParagraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join('\n')}
-    </section>
+        <section aria-label="Document at a glance">
+          <h2>Document at a glance</h2>
+          <div class="la-facts">
+            <div><small>Category</small><strong>${escapeHtml(meta.beneficiaryCategory)}</strong></div>
+            <div><small>Format &amp; Size</small><strong>${escapeHtml(meta.fileFormat)} · ${escapeHtml(meta.fileSize)}</strong></div>
+            <div><small>Pages &amp; Paper</small><strong>${escapeHtml(meta.totalPages)} · ${escapeHtml(meta.paperSize)}</strong></div>
+            <div><small>Fee</small><strong>${escapeHtml(meta.downloadFee)}</strong></div>
+          </div>
+        </section>
 
-    <section style="margin-bottom:24px;">
-      <h2 style="font-size:22px; font-weight:800;">${escapeHtml(cfg.whatIsCbdcHeading || 'What is CBDC?')}</h2>
-      ${cfg.whatIsCbdcParagraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join('\n')}
-    </section>
+        <section aria-label="${escapeHtml(cfg.howToFillHeading || 'How to Fill the CBDC Form')}">
+          <h2>${escapeHtml(cfg.howToFillHeading || 'How to Fill the CBDC Form?')}</h2>
+          ${cfg.howToFillSteps
+            .map((s, idx) => {
+              const cleaned = stripLeadingStepNumber(s.replace(/^Step\s*\d+\s*:\s*/i, ''));
+              return `<div class="la-step"><i aria-hidden="true">${idx + 1}</i><div><strong>Step ${idx + 1}</strong><p>${escapeHtml(cleaned)}</p></div></div>`;
+            })
+            .join('')}
+        </section>
 
-    <section style="margin-bottom:24px;">
-      <h2 style="font-size:22px; font-weight:800;">${escapeHtml(cfg.whoShouldFillHeading || 'Who Should Fill Out This Form?')}</h2>
-      <ul>${cfg.whoShouldFill.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>
-    </section>
+        <section class="la-body">
+          <figure style="margin:0 0 22px 0; border-radius:12px; overflow:hidden; border:1px solid var(--line);">
+            ${featuredImageHtml}
+          </figure>
 
-    <section style="margin-bottom:24px;">
-      <h2 style="font-size:22px; font-weight:800;">${escapeHtml(cfg.requiredDetailsHeading || 'Required Details')}</h2>
-      <table style="width:100%; border-collapse:collapse; border:1px solid #e3e8f2;">
-        <thead><tr style="background:#101A36; color:#fff;"><th style="padding:10px; text-align:left;">Field</th><th style="padding:10px; text-align:left;">Details</th></tr></thead>
-        <tbody>
-          ${cfg.requiredDetailsTable.map((r) => `<tr><td style="padding:10px; border-top:1px solid #e3e8f2; font-weight:700;">${escapeHtml(r.field)}</td><td style="padding:10px; border-top:1px solid #e3e8f2;">${escapeHtml(r.details)}</td></tr>`).join('')}
-        </tbody>
-      </table>
-    </section>
+          <div class="la-body-section">
+            <h2>Introduction</h2>
+            ${cfg.introParagraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join('\n')}
+          </div>
 
-    <section style="margin-bottom:24px;">
-      <h2 style="font-size:22px; font-weight:800;">${escapeHtml(cfg.howToFillHeading || 'How to Fill the CBDC Form?')}</h2>
-      <ol>${cfg.howToFillSteps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
-    </section>
+          <div class="la-body-section">
+            <h2>${escapeHtml(cfg.whatIsCbdcHeading || 'What is CBDC?')}</h2>
+            ${cfg.whatIsCbdcParagraphs.map((p) => `<p>${escapeHtml(p)}</p>`).join('\n')}
+          </div>
 
-    <section style="margin-bottom:24px;">
-      <h2 style="font-size:22px; font-weight:800;">${escapeHtml(cfg.digitalRationCardGuide.heading)}</h2>
-      <p>${escapeHtml(cfg.digitalRationCardGuide.intro)}</p>
-      <ol>${cfg.digitalRationCardGuide.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
-      <p><a href="${escapeHtml(cfg.digitalRationCardGuide.url)}" target="_blank" rel="noopener noreferrer" style="font-weight:700; color:#2455e6;">${escapeHtml(cfg.digitalRationCardGuide.buttonText)}</a></p>
-    </section>
+          <div class="la-body-section">
+            <h2>${escapeHtml(cfg.whoShouldFillHeading || 'Who Should Fill Out This Form?')}</h2>
+            <ul>${cfg.whoShouldFill.map((x) => `<li>${escapeHtml(x)}</li>`).join('')}</ul>
+          </div>
 
-    <section style="margin-bottom:24px;">
-      <h2 style="font-size:22px; font-weight:800;">${escapeHtml(cfg.aadhaarMobileCheckGuide.heading)}</h2>
-      <p>${escapeHtml(cfg.aadhaarMobileCheckGuide.intro)}</p>
-      <ol>${cfg.aadhaarMobileCheckGuide.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
-      <p><a href="${escapeHtml(cfg.aadhaarMobileCheckGuide.url)}" target="_blank" rel="noopener noreferrer" style="font-weight:700; color:#101A36;">${escapeHtml(cfg.aadhaarMobileCheckGuide.buttonText)}</a></p>
-    </section>
+          <div class="la-body-section">
+            <h2>${escapeHtml(cfg.requiredDetailsHeading || 'Required Details')}</h2>
+            <div class="la-table-wrap">
+              <table class="la-table">
+                <thead><tr><th>Form Field</th><th>Information to Enter</th></tr></thead>
+                <tbody>
+                  ${cfg.requiredDetailsTable.map((r) => `<tr><td><strong>${escapeHtml(r.field)}</strong></td><td>${escapeHtml(r.details)}</td></tr>`).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
 
-    <section style="margin-bottom:24px;">
-      <h2 style="font-size:22px; font-weight:800;">Important Links</h2>
-      <ul>
-        ${cfg.importantLinks.map((l) => `<li><strong>${escapeHtml(l.label)}:</strong> <a href="${escapeHtml(l.url)}" ${l.kind === 'download_pdf' ? `download="${safePdfName}"` : 'target="_blank" rel="noopener noreferrer"'}>${escapeHtml(l.buttonText)}</a></li>`).join('')}
-      </ul>
-    </section>
+          <div class="la-body-section">
+            <h2>${escapeHtml(cfg.digitalRationCardGuide.heading)}</h2>
+            <p>${escapeHtml(cfg.digitalRationCardGuide.intro)}</p>
+            <ol>${cfg.digitalRationCardGuide.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
+            <p><a href="${escapeHtml(cfg.digitalRationCardGuide.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(cfg.digitalRationCardGuide.buttonText)} ↗</a></p>
+          </div>
 
-    ${faqs.length > 0 ? `
-    <section style="margin-bottom:24px;">
-      <h2 style="font-size:22px; font-weight:800;">Frequently Asked Questions</h2>
-      ${faqs.map((f, i) => `<div style="margin-bottom:12px;"><h3 style="font-size:16px; margin:0 0 4px 0;">Q${i + 1}. ${escapeHtml(f.question)}</h3><p style="margin:0;">${escapeHtml(f.answer)}</p></div>`).join('')}
-    </section>` : ''}
+          <div class="la-body-section">
+            <h2>${escapeHtml(cfg.aadhaarMobileCheckGuide.heading)}</h2>
+            <p>${escapeHtml(cfg.aadhaarMobileCheckGuide.intro)}</p>
+            <ol>${cfg.aadhaarMobileCheckGuide.steps.map((s) => `<li>${escapeHtml(s)}</li>`).join('')}</ol>
+            <p><a href="${escapeHtml(cfg.aadhaarMobileCheckGuide.url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(cfg.aadhaarMobileCheckGuide.buttonText)} ↗</a></p>
+          </div>
 
-    <aside role="note" style="background:#fffbeb; border:2px solid #f59e0b; border-radius:12px; padding:16px; color:#78350f;">
-      <h2 style="font-size:18px; margin:0 0 8px 0;">Important Notice</h2>
-      <ul>${cfg.importantNoticeLines.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>
-    </aside>
+          <div class="la-body-section">
+            <h2>Important Links</h2>
+            <ul>
+              ${cfg.importantLinks.map((l) => `<li><strong>${escapeHtml(l.label)}:</strong> <a href="${escapeHtml(l.url)}" ${l.kind === 'download_pdf' ? `download="${safePdfName}"` : 'target="_blank" rel="noopener noreferrer"'}>${escapeHtml(l.buttonText)}</a></li>`).join('')}
+            </ul>
+          </div>
+
+          <div class="la-body-section">
+            <div class="la-alert la-alert--warn" role="note">
+              <strong>Important Notice</strong>
+              <ul>${cfg.importantNoticeLines.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>
+            </div>
+          </div>
+        </section>
+
+        ${faqs.length > 0 ? `
+        <section aria-label="Frequently asked questions">
+          <h2>Frequently asked questions</h2>
+          ${faqs.map((f, i) => `<details${i === 0 ? ' open' : ''}><summary><span>${escapeHtml(f.question)}</span></summary><p>${escapeHtml(f.answer)}</p></details>`).join('')}
+        </section>` : ''}
+
+        <section aria-label="Related guides">
+          <h2>Related guides</h2>
+          <a class="la-related" href="/schemes">Browse all Government Schemes</a>
+          <a class="la-related" href="/service/csc-ration">J&amp;K Ration Card Assistance Service</a>
+        </section>
+      </div>
+
+      <aside>
+        <section class="la-night" aria-label="Before you leave checklist">
+          <h2>Before you leave</h2>
+          <label><input type="checkbox" /> <span>Printed 1-page A4 CBDC collection form</span></label>
+          <label><input type="checkbox" /> <span>12-digit Ration Card Number (AAY / PHH)</span></label>
+          <label><input type="checkbox" /> <span>Aadhaar Card copies of Head &amp; family members</span></label>
+          <label><input type="checkbox" /> <span>Aadhaar-linked active mobile number for OTP</span></label>
+        </section>
+
+        <section class="la-about">
+          <h2>About this guide</h2>
+          <p>CSC Dost is an independent publisher. Always confirm dates and instructions with the issuing authority.</p>
+          ${verifiedDate ? `<p>Source checked ${escapeHtml(verifiedDate)}</p>` : ''}
+        </section>
+      </aside>
+    </div>
 
     ${faqs.length > 0 ? `<script type="application/ld+json">${faqSchemaJson}</script>` : ''}
+  </article>
+  ${renderSsrPolicyFooterHtml()}
   </main>
   </div>`;
 }
+
+const SSR_TIMETABLE_ROWS = [
+  {
+    exam: 'Coast Guard Enrolled Persons Test (CGEPT) 01/2027 & 02/2027',
+    dates: '17 – 18 November 2026',
+    mode: 'Computer Based Exam',
+  },
+  {
+    exam: 'Annual Departmental Typing & Stenographer Skill Test 2025',
+    dates: '20 – 21 November 2026',
+    mode: 'Skill / Typing Test',
+  },
+  {
+    exam: 'Sub-Inspector in Delhi Police & CAPFs Examination (Paper-II)',
+    dates: '28 November 2026',
+    mode: 'Computer Based Exam',
+  },
+];
 
 export function renderPostSubstantiveHtml(
   item: SarkariItem,
@@ -216,62 +351,61 @@ export function renderPostSubstantiveHtml(
   if (item.formArticle) {
     return renderFormArticleSubstantiveHtml(item);
   }
+
   const computed = computeSarkariStatus(item);
   const effectiveType = resolveEffectiveTemplateType(item, computed);
   const nonAppTemplate = isNonApplicationTemplateType(effectiveType);
   const orgName = item.org || resolvePostOrg(item);
+  const shortOrg = getShortOrgName(orgName);
   const portalUrl = resolvePostPortalUrl(item);
   const pdfUrl = resolvePostPdfUrl(item, portalUrl);
-
-  const safeTitle = escapeHtml(item.title);
-  const safeOrg = escapeHtml(orgName);
-  const safeCategory = escapeHtml(item.category?.replace(/_/g, ' ').toUpperCase() || 'RECRUITMENT NOTICE');
-  const safePostDate = escapeHtml(item.postDate || 'Recent');
-  const safeLastUpdated = escapeHtml(item.updatedAt || item.postDate || item.documentDate || 'Recent');
-  const safeStartDate = escapeHtml(item.applyStart || item.startDate || 'As per official notice');
-  const safeLastDate = escapeHtml(computed.dateValue || item.applyEnd || item.lastDate || 'Check Official Notice');
-  const safeAdvtNo = escapeHtml(item.advertisementNo || '');
-  const safeTotalPosts = escapeHtml(item.totalPosts || 'As per official notice');
-  const safeAgeLimit = escapeHtml(item.ageLimit || 'As per official notice');
-  const safeEligibility = escapeHtml(item.eligibility || item.qualification || 'As per official notice');
-  const safeShortInfo = escapeHtml(item.summary || item.shortInfo || 'Official notification details, important schedule, and verified portal links.');
-  const safeGenObc = escapeHtml(item.fees?.genObc || item.fee?.genObc || 'As per official notice');
-  const safeScSt = escapeHtml(item.fees?.scSt || item.fee?.scSt || 'As per official notice');
-  const safeOfficialLink = escapeHtml(portalUrl);
-
-  const appMode = resolveApplicationMode(item);
-  const appModeLabel = resolveApplicationModeLabel(item);
-  const isOfflineMode = appMode === 'offline';
+  const isOfflineMode = resolveApplicationMode(item) === 'offline';
   const explicitFee = hasExplicitFee(item);
-  const isZeroFee = isZeroOrExemptFee(item);
-
-  const paymentInstructionText = item.paymentInstructions
-    ? escapeHtml(item.paymentInstructions)
-    : isZeroFee
-      ? '₹0/- (Exempted / Free for all candidates). No payment is required.'
-      : isOfflineMode
-        ? 'No online payment is specified; check the official notification PDF for fee details.'
-        : 'Pay online through the official authority portal as specified in the notification';
 
   const isIgnouPost = isIgnouItem(item);
-  const isEducationPost = isEducationSarkariItem(item) || item.section === 'education';
+  const isEducationPost = isEducationSarkariItem(item) || item.section === 'education' || isIgnouPost;
   const isSscTimetablePost = item.id === 'ssc-examination-schedule-cgept-dept-steno-cpo-nov-2026';
 
-  const isDateSheet =
-    effectiveType === 'exam' ||
-    item.noticeType === 'date_sheet' ||
-    item.category === 'exam_forms' ||
-    item.stage === 'date_sheet' ||
-    isSscTimetablePost;
+  const { intro, remainder } = splitSummaryParagraphs(item.summary || item.shortInfo);
+  const { title: heroTitle, accent: heroAccent } = splitSsrLakeTitle(item.title);
+  const lakeCategory = getSsrLakeCategoryLabel(item, effectiveType, isIgnouPost);
 
-  const docsChecklist = getDocumentsForPost(item, effectiveType);
-  const checklistTitle = getChecklistTitleForType(effectiveType);
-  const processConfig = getProcessSectionConfig(item, effectiveType, computed, portalUrl);
-  const faqItems = buildPostFaqs(item, effectiveType, orgName, portalUrl, computed);
+  const publishedDateText = formatLongDate(item.postDate) || item.postDate || 'Recent';
+  const lastUpdatedText = formatLongDate(item.updatedAt || item.verification?.lastVerified || item.postDate || item.documentDate) || item.postDate || 'Recent';
+  const verifiedEvidenceRaw = item.verification?.lastVerified || item.verification?.verifiedAt;
+  const verifiedEvidenceText = verifiedEvidenceRaw ? formatLongDate(verifiedEvidenceRaw) : '';
+
   const isStale90 = isStaleOver90Days(item);
   const daysClosed = getDaysSinceClosing(item);
   const enrichment = buildPostEnrichmentData(item, effectiveType, computed, orgName, portalUrl);
   const relatedNotices = getRelatedNoticesForPost(item, allPosts, 4);
+
+  const keyFacts = buildBulletinKeyFacts(item, effectiveType, computed, orgName);
+  if (
+    nonAppTemplate &&
+    hasRealDataValue(item.totalPosts) &&
+    !isGenericNoticePlaceholder(item.totalPosts) &&
+    keyFacts[2]?.label === 'Category'
+  ) {
+    const compactTotal = String(item.totalPosts).replace(/\s*\([^)]*\)/, '').trim();
+    if (compactTotal) {
+      keyFacts[2] = { label: isEducationPost ? 'Seats' : 'Vacancies', value: compactTotal };
+    }
+  }
+
+  const dateRows = buildImportantDateRows(item, effectiveType, computed);
+  const feeNotice = buildFeeNoticeBox(item, effectiveType);
+  const vacancyRows = item.vacancyTable || item.departmentBreakdown || [];
+  const hasFeeCol = vacancyRows.some((r) => hasRealDataValue(r.fee));
+  const vacancyTotalLabel = extractVacancyTotalLabel(item, vacancyRows);
+  const parsedEligibility = parseEligibilityBlocks(item.eligibility, item.qualification);
+  const ageRows = !nonAppTemplate ? parseAgeLimitRows(item.ageLimit, item.ageRelaxationDetails) : [];
+  const docsChecklist = getDocumentsForPost(item, effectiveType);
+  const checklistTitle = getChecklistTitleForType(effectiveType);
+  const processConfig = getProcessSectionConfig(item, effectiveType, computed, portalUrl);
+  const faqItems = buildPostFaqs(item, effectiveType, orgName, portalUrl, computed);
+  const breadcrumb = getCategoryBreadcrumb(item);
+
   const faqSchemaJson = JSON.stringify({
     '@context': 'https://schema.org',
     '@type': 'FAQPage',
@@ -282,329 +416,299 @@ export function renderPostSubstantiveHtml(
     })),
   }).replace(/</g, '\\u003c');
 
+  // Official verified HTTPS links only
+  const actions: Array<{ text: string; href: string }> = [];
+  const seenHref = new Set<string>();
+  const addAction = (text: string, href?: string) => {
+    if (!href || !/^https:\/\//i.test(href) || seenHref.has(href)) return;
+    seenHref.add(href);
+    actions.push({ text, href });
+  };
+  const primaryActionText =
+    computed.isCancelled || computed.isClosed
+      ? `Official ${shortOrg} Notice`
+      : effectiveType === 'admit_card'
+      ? `Download ${shortOrg} Admit Card`
+      : effectiveType === 'result'
+      ? `View ${shortOrg} Result`
+      : effectiveType === 'answer_key'
+      ? `Check ${shortOrg} Answer Key`
+      : effectiveType === 'exam'
+      ? `Official ${shortOrg} Schedule`
+      : effectiveType === 'dv'
+      ? `Official ${shortOrg} DV Notice`
+      : computed.isUpcoming
+      ? `Official ${shortOrg} Portal`
+      : isOfflineMode
+      ? `Official ${shortOrg} Notification`
+      : `Apply on ${shortOrg} Portal`;
+
+  addAction(primaryActionText, portalUrl);
+  if (pdfUrl) {
+    addAction(
+      effectiveType === 'admit_card'
+        ? 'Admit Card Notice PDF'
+        : effectiveType === 'result'
+        ? 'Official Result PDF'
+        : effectiveType === 'answer_key'
+        ? 'Official Answer Key PDF'
+        : 'Notification PDF',
+      pdfUrl
+    );
+  }
+  if (Array.isArray(item.verification?.amendmentUrls)) {
+    item.verification.amendmentUrls.forEach((url, idx) => {
+      const label =
+        effectiveType === 'admit_card' || /tt|time|schedule/i.test(url)
+          ? idx === 0
+            ? 'Exam Time Table PDF'
+            : `Schedule / Amendment PDF #${idx + 1}`
+          : `Amendment / Corrigendum PDF${item.verification!.amendmentUrls!.length > 1 ? ` #${idx + 1}` : ''}`;
+      addAction(label, url);
+    });
+  }
+
+  const alertsHtmlParts: string[] = [];
+  if (isStale90) {
+    alertsHtmlParts.push(
+      `<div class="la-alert la-alert--closed" role="status"><strong>Closed notice</strong> — The submission deadline passed ${daysClosed !== null && daysClosed > 0 ? `${daysClosed} days ago` : 'over 90 days ago'} (${escapeHtml(formatLongDate(item.applyEnd || item.lastDate) || item.lastDate)}). Retained for historical reference only.</div>`
+    );
+  }
+  if (item.duplicateOfId) {
+    alertsHtmlParts.push(
+      `<div class="la-alert la-alert--info" role="note"><strong>Updated notice available.</strong> <a href="/post/${escapeHtml(item.duplicateOfId)}">View updated notice</a></div>`
+    );
+  }
+  if (computed.isCancelled) {
+    alertsHtmlParts.push(
+      `<div class="la-alert la-alert--closed" role="alert"><strong>Notification Cancelled / Withdrawn.</strong> This notice has been cancelled or superseded by ${escapeHtml(orgName)}.</div>`
+    );
+  } else if (!nonAppTemplate && !isStale90 && computed.isClosed) {
+    alertsHtmlParts.push(
+      `<div class="la-alert la-alert--warn" role="status"><strong>Submission Window Closed.</strong> ${escapeHtml(computed.closingTimeNote || `The deadline (${formatLongDate(item.applyEnd || item.lastDate) || computed.dateValue}) has passed.`)}</div>`
+    );
+  }
+  if (computed.verificationStatus === 'needs_verification') {
+    alertsHtmlParts.push(
+      `<div class="la-alert la-alert--warn" role="note"><strong>Pending Official Portal Verification.</strong> Confirm live dates directly on ${escapeHtml(enrichment.sourceDomain)}.</div>`
+    );
+  }
+  if (item.id === 'army-agniveer-rally-guide-2026') {
+    alertsHtmlParts.push(
+      `<div class="la-alert la-alert--warn" role="note">Last updated 13 Aug 2026. Confirm latest schedule on <a href="https://joinindianarmy.nic.in" target="_blank" rel="noopener noreferrer">joinindianarmy.nic.in</a>.</div>`
+    );
+  }
+  if (item.isTentative) {
+    alertsHtmlParts.push(
+      `<div class="la-alert la-alert--warn" role="note"><strong>Tentative Schedule.</strong> Confirm final exam dates on your official hall ticket or final authority circular.</div>`
+    );
+  }
+
+  const showEligibilitySection =
+    !nonAppTemplate &&
+    (Boolean(parsedEligibility) ||
+      ageRows.length > 0 ||
+      Boolean(item.selectionProcess && item.selectionProcess.length > 0));
+  const showVacancySection = vacancyRows.length > 0 || isSscTimetablePost;
+  const showDatesSection =
+    dateRows.length > 0 ||
+    Boolean(feeNotice) ||
+    (!nonAppTemplate && computed.isClosed && !computed.isCancelled) ||
+    computed.isUpcoming;
+
+  const stepsHeading =
+    effectiveType === 'application' || effectiveType === 'admission'
+      ? 'How to apply'
+      : processConfig?.title || '';
+
   return `
+  <div class="la-page">
   ${renderPrimaryCategoryNavHtml(isEducationPost ? 'education' : 'jobs')}
-  <main class="ssr-article-wrapper" style="max-width:960px; margin:0 auto; padding:16px 16px 32px 16px; font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; color:#101A36; line-height:1.6;">
-    <!-- Breadcrumb Navigation -->
-    <nav aria-label="Breadcrumb" style="font-size:13px; color:#64748b; margin-bottom:16px;">
-      <a href="/" style="color:#101A36; font-weight:600; text-decoration:none;">Home</a>
-      <span style="margin:0 6px;">/</span>
-      ${
-        isIgnouPost
-          ? `<a href="/education" style="color:#101A36; font-weight:600; text-decoration:none;">Education &amp; Admissions</a>
-             <span style="margin:0 6px;">/</span>
-             <a href="/education/ignou" style="color:#101A36; font-weight:600; text-decoration:none;">IGNOU</a>`
-          : isEducationPost
-          ? `<a href="/education" style="color:#101A36; font-weight:600; text-decoration:none;">Education &amp; Admissions</a>`
-          : `<a href="/jobs" style="color:#101A36; font-weight:600; text-decoration:none;">Jobs &amp; Recruitment</a>`
-      }
-      <span style="margin:0 6px;">/</span>
-      <span style="color:#101A36; font-weight:700;">${safeTitle}</span>
-    </nav>
+  <main>
+    <article class="la" aria-labelledby="post-page-h1">
+      <nav aria-label="Breadcrumb">
+        <a href="/">Home</a>
+        <span aria-hidden="true">/</span>
+        ${
+          isIgnouPost
+            ? `<a href="/education">Education &amp; Admissions</a><span aria-hidden="true">/</span><a href="/education/ignou">IGNOU</a><span aria-hidden="true">/</span><span>${escapeHtml(item.learnerGroup || orgName)}</span>`
+            : `<a href="${escapeHtml(breadcrumb.sectionPath)}">${escapeHtml(breadcrumb.sectionLabel)}</a><span aria-hidden="true">/</span><span>${escapeHtml(breadcrumb.categoryLabel)}</span>`
+        }
+      </nav>
 
-    <!-- Government Transparency Notice -->
-    <aside style="background:#fffbeb; border-left:4px solid #f59e0b; padding:10px 14px; border-radius:0 8px 8px 0; margin-bottom:18px; font-size:13px; color:#92400e;">
-      <strong>Independent Summary (${safeOrg}):</strong> Verify official dates, fees, and eligibility directly on <a href="${safeOfficialLink}" target="_blank" rel="noopener noreferrer" style="color:#92400e; font-weight:700;">${escapeHtml(enrichment.sourceDomain)}</a>.
-    </aside>
-    ${isStale90 ? `
-    <aside role="status" style="background:#fef2f2; border:1px solid #fecaca; border-left:4px solid #dc2626; padding:12px 16px; border-radius:0 8px 8px 0; margin-bottom:20px; font-size:14px; color:#7f1d1d;">
-      <strong>Closed (${escapeHtml(safeLastDate)}):</strong> This ${safeOrg} notice passed closing${daysClosed !== null && daysClosed > 0 ? ` ${daysClosed} days ago` : ''}; verify any new cycle on ${escapeHtml(enrichment.sourceDomain)}.
-    </aside>
-    ` : ''}
-    ${!computed.canApplyOnline ? `
-    <aside style="background:${computed.verificationStatus === 'needs_verification' ? '#fffbeb' : computed.isCancelled ? '#fff1f2' : '#f8fafc'}; border:1px solid ${computed.verificationStatus === 'needs_verification' ? '#fde68a' : computed.isCancelled ? '#fecdd3' : '#cbd5e1'}; border-left:4px solid ${computed.verificationStatus === 'needs_verification' ? '#d97706' : computed.isCancelled ? '#e11d48' : '#475569'}; padding:12px 16px; border-radius:0 8px 8px 0; margin-bottom:20px; font-size:13px; color:#0f172a;">
-      <strong>${escapeHtml(computed.badgeLabel)} (${safeOrg}):</strong> ${
-        computed.verificationStatus === 'needs_verification'
-          ? `Confirm the current status of this notice directly on ${escapeHtml(enrichment.sourceDomain)}.`
-          : computed.isCancelled
-          ? `${safeOrg} cancelled or withdrew this notice.`
-          : computed.isClosed
-          ? escapeHtml(computed.closingTimeNote || `Application window closed on ${safeLastDate}.`)
-          : computed.isUpcoming
-          ? `${safeOrg} scheduled opening date: ${safeStartDate}.`
-          : `Check ${escapeHtml(enrichment.sourceDomain)} for official ${safeOrg} updates.`
-      }
-    </aside>
-    ` : ''}
-
-    ${item.id === 'army-agniveer-rally-guide-2026' ? `
-    <aside role="note" style="background:#FFFFFF; border:2px solid #D97706; padding:12px 16px; border-radius:10px; margin-bottom:16px; font-size:14px; font-weight:600; color:#101A36;">
-      Last updated 13 Aug 2026. Confirm the latest details on the official site (<a href="https://joinindianarmy.nic.in" target="_blank" rel="noopener noreferrer" style="color:#1F9D6B; font-weight:700;">joinindianarmy.nic.in</a>).
-    </aside>
-    ` : ''}
-
-    ${item.isTentative ? `
-    <aside style="background:#fffbeb; border:1px solid #fde68a; border-left:4px solid #d97706; padding:12px 16px; border-radius:0 8px 8px 0; margin-bottom:20px; font-size:13px; color:#92400e;">
-      <strong>Tentative Date Sheet Notice:</strong> This schedule is explicitly marked as <strong>Tentative</strong>${item.learnerGroup ? ` for <strong>${escapeHtml(item.learnerGroup)}</strong>` : ''}. Verify clash adjustments and the final date sheet directly on the official portal before examinations.
-    </aside>
-    ` : ''}
-
-    <!-- Article Header -->
-    <article style="background:#ffffff; border:1px solid #e2e8f0; border-radius:12px; padding:24px; box-shadow:0 1px 3px rgba(0,0,0,0.05);">
-      <header style="border-bottom:1px solid #e2e8f0; padding-bottom:18px; margin-bottom:20px;">
-        <span style="display:inline-block; background:#eff6ff; color:#1d4ed8; font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:0.5px; padding:4px 10px; border-radius:6px; margin-bottom:10px;">
-          ${isIgnouPost ? 'IGNOU UPDATE' : isDateSheet ? 'EXAMINATION SCHEDULE' : safeOrg} · ${escapeHtml(effectiveType.replace(/_/g, ' ').toUpperCase())}${item.isTentative ? ' · TENTATIVE' : ''}
-        </span>
-        <h1 style="font-size:26px; line-height:1.3; font-weight:800; color:#101A36; margin:0 0 12px 0;">
-          ${safeTitle}
-        </h1>
-        <div style="font-size:13px; color:#475569; display:flex; flex-wrap:wrap; gap:14px;">
-          <span><strong>Published:</strong> ${safePostDate}</span>
-          <span><strong>Last updated:</strong> ${safeLastUpdated}</span>
-          ${item.documentDate ? `<span><strong>Circular Date:</strong> ${escapeHtml(item.documentDate)}</span>` : ''}
-          ${item.learnerGroup ? `<span><strong>Learner Group:</strong> <strong style="color:#0369a1;">${escapeHtml(item.learnerGroup)}</strong></span>` : ''}
-          ${safeAdvtNo ? `<span><strong>Advt / Ref No:</strong> ${safeAdvtNo}</span>` : ''}
-          <span><strong>${escapeHtml(computed.dateLabel)}:</strong> <strong style="color:#101A36;">${safeLastDate}</strong></span>
-        </div>
+      <header class="la-hero">
+        <div><b>${escapeHtml(lakeCategory)}</b></div>
+        <h1 id="post-page-h1">${escapeHtml(heroTitle)}${heroAccent ? ` <span>${escapeHtml(heroAccent)}</span>` : ''}</h1>
+        <p>${escapeHtml(intro || item.shortInfo || orgName)}</p>
       </header>
 
-      <!-- Short Summary & Quick Summary -->
-      <section style="margin-bottom:24px;">
-        <h2 style="font-size:18px; font-weight:700; color:#101A36; margin:0 0 8px 0;">Notification Overview</h2>
-        <p style="font-size:15px; color:#334155; line-height:1.7; margin:0 0 14px 0;">
-          ${safeShortInfo}
-        </p>
-        <h3 style="font-size:16px; font-weight:700; color:#101A36; margin:0 0 8px 0;">Quick summary</h3>
-        <ul style="padding-left:20px; margin:0; font-size:14px; color:#334155; line-height:1.75;">
-          ${enrichment.quickSummary.map(point => `<li>${escapeHtml(point)}</li>`).join('')}
-        </ul>
-      </section>
-
-      <!-- Key Dates & Conditional Application Fee (Strictly hidden on DV, Admit Card, Exam, Result, Answer Key) -->
-      <section style="margin-bottom:24px; display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:16px;">
-        <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:16px;">
-          <h3 style="font-size:15px; font-weight:700; color:#101A36; margin:0 0 10px 0;">Important Dates</h3>
-          <ul style="list-style:none; padding:0; margin:0; font-size:14px; color:#334155; line-height:1.8;">
-            <li><strong>Published:</strong> ${safePostDate}</li>
-            <li><strong>Last updated:</strong> ${safeLastUpdated}</li>
-            ${
-              !nonAppTemplate
-                ? `<li><strong>Window Opens:</strong> ${safeStartDate}</li>
-                   <li><strong>${escapeHtml(computed.dateLabel)}:</strong> <span style="font-weight:700; color:#101A36;">${safeLastDate}</span></li>`
-                : `<li><strong>${escapeHtml(computed.dateLabel)}:</strong> <span style="font-weight:700; color:#101A36;">${safeLastDate}</span></li>
-                   ${hasRealDataValue(item.eventDate) && item.eventDate !== computed.dateValue ? `<li><strong>${escapeHtml(item.eventLabel || 'Event Date')}:</strong> ${escapeHtml(item.eventDate)}</li>` : ''}`
-            }
-            <li><strong>Status:</strong> ${escapeHtml(computed.badgeLabel)}</li>
-          </ul>
-        </div>
-
-        ${
-          !nonAppTemplate && explicitFee
-            ? (() => {
-                const customFeeRows = getCustomFeeCategories(item);
-                const feeListItems =
-                  customFeeRows.length > 0 && !isZeroFee
-                    ? customFeeRows
-                        .map(
-                          (row) =>
-                            `<li><strong>${escapeHtml(row.label)}:</strong> ${escapeHtml(row.amount)}</li>`
-                        )
-                        .join('\n            ')
-                    : `<li><strong>General / OBC / EWS:</strong> ${isZeroFee ? '₹0/- (Exempted)' : safeGenObc}</li>
-            ${
-              safeScSt && safeScSt !== safeGenObc
-                ? `<li><strong>SC / ST / PwD / Female:</strong> ${isZeroFee ? '₹0/- (Exempted)' : safeScSt}</li>`
-                : isZeroFee
-                ? `<li><strong>SC / ST / PwD / Female:</strong> ₹0/- (Exempted)</li>`
-                : ''
-            }`;
-                return `<div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:16px;">
-          <h3 style="font-size:15px; font-weight:700; color:#101A36; margin:0 0 10px 0;">Application Fee</h3>
-          <ul style="list-style:none; padding:0; margin:0; font-size:14px; color:#334155; line-height:1.8;">
-            ${feeListItems}
-            <li><strong>Payment Note:</strong> ${paymentInstructionText}</li>
-          </ul>
-        </div>`;
-              })()
-            : `<div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:16px;">
-          <h3 style="font-size:15px; font-weight:700; color:#101A36; margin:0 0 10px 0;">Official Notice &amp; Submission Details</h3>
-          <ul style="list-style:none; padding:0; margin:0; font-size:14px; color:#334155; line-height:1.8;">
-            <li><strong>Issuing Body:</strong> ${safeOrg}</li>
-            ${!nonAppTemplate ? `<li><strong>Application Mode:</strong> ${escapeHtml(appModeLabel)}</li>` : ''}
-            ${hasRealDataValue(item.paymentInstructions) ? `<li><strong>Fee Note:</strong> ${escapeHtml(item.paymentInstructions)}</li>` : ''}
-            ${hasRealDataValue(item.postalAddress) ? `<li><strong>Postal Address:</strong> ${escapeHtml(item.postalAddress)}</li>` : ''}
-            ${hasRealDataValue(item.envelopeSuperscription) ? `<li><strong>Envelope Superscription:</strong> ${escapeHtml(item.envelopeSuperscription)}</li>` : ''}
-            ${hasRealDataValue(item.venue) ? `<li><strong>Venue:</strong> ${escapeHtml(item.venue)}</li>` : ''}
-            ${hasRealDataValue(item.reportingTime) ? `<li><strong>Reporting Time:</strong> ${escapeHtml(item.reportingTime)}</li>` : ''}
-            <li><strong>Official Source:</strong> <a href="${safeOfficialLink}" target="_blank" rel="noopener noreferrer" style="color:#1F9D6B; font-weight:600;">${escapeHtml(enrichment.sourceDomain)}</a></li>
-          </ul>
-        </div>`
-        }
-      </section>
-
-      <!-- Key Facts & Qualification Table -->
-      <section style="margin-bottom:24px;">
-        <h2 style="font-size:18px; font-weight:700; color:#101A36; margin:0 0 12px 0;">${nonAppTemplate ? 'Notice Summary &amp; Key Facts' : 'Eligibility Criteria &amp; Vacancy Details'}</h2>
-        <div style="width:100%; overflow-x:auto;">
-        <table style="width:100%; border-collapse:collapse; font-size:14px; text-align:left; border:1px solid #e2e8f0;">
-          <tbody>
-            ${
-              !nonAppTemplate
-                ? `<tr style="border-bottom:1px solid #e2e8f0;">
-              <th style="padding:10px 14px; background:#f1f5f9; width:32%; font-weight:600; color:#101A36;">Application Mode</th>
-              <td style="padding:10px 14px; color:#101A36; font-weight:600;">${escapeHtml(appModeLabel)}</td>
-            </tr>`
-                : ''
-            }
-            ${
-              !nonAppTemplate && hasRealDataValue(item.totalPosts)
-                ? `<tr style="border-bottom:1px solid #e2e8f0;">
-              <th style="padding:10px 14px; background:#f1f5f9; width:32%; font-weight:600; color:#101A36;">Total Vacancies / Intake</th>
-              <td style="padding:10px 14px; color:#101A36; font-weight:600;">${safeTotalPosts}</td>
-            </tr>`
-                : ''
-            }
-            ${
-              !nonAppTemplate && !isEducationPost && hasRealDataValue(item.ageLimit)
-                ? `<tr style="border-bottom:1px solid #e2e8f0;">
-              <th style="padding:10px 14px; background:#f1f5f9; font-weight:600; color:#101A36;">Age Limit / Tenure</th>
-              <td style="padding:10px 14px; color:#334155;">
-                ${safeAgeLimit}
-                ${item.ageRelaxationDetails ? `<div style="margin-top:4px; font-size:13px; color:#475569;"><strong>Relaxation Details:</strong> ${escapeHtml(item.ageRelaxationDetails)}</div>` : ''}
-              </td>
-            </tr>`
-                : ''
-            }
-            <tr style="border-bottom:1px solid #e2e8f0;">
-              <th style="padding:10px 14px; background:#f1f5f9; width:32%; font-weight:600; color:#101A36;">Qualification / Covered Candidates</th>
-              <td style="padding:10px 14px; color:#334155;">${safeEligibility}</td>
-            </tr>
-            ${
-              item.selectionProcess && item.selectionProcess.length > 0
-                ? `<tr style="border-bottom:1px solid #e2e8f0;">
-              <th style="padding:10px 14px; background:#f1f5f9; font-weight:600; color:#101A36;">${nonAppTemplate ? 'Exam / Verification Scheme' : 'Selection Process'}</th>
-              <td style="padding:10px 14px; color:#334155;">${item.selectionProcess.map(s => escapeHtml(s)).join('<br>')}</td>
-            </tr>`
-                : ''
-            }
-          </tbody>
-        </table>
-        </div>
-      </section>
-
-      ${docsChecklist.length > 0 ? `
-      <section style="margin-bottom:24px;">
-        <h2 style="font-size:18px; font-weight:700; color:#101A36; margin:0 0 10px 0;">${escapeHtml(checklistTitle)}</h2>
-        <ul style="padding-left:20px; font-size:14px; color:#334155; line-height:1.8; margin:0;">
-          ${docsChecklist.map(doc => `<li>${escapeHtml(doc)}</li>`).join('')}
-        </ul>
-      </section>
-      ` : ''}
-
-      ${processConfig ? `
-      <section style="margin-bottom:28px;">
-        <h2 style="font-size:18px; font-weight:700; color:#101A36; margin:0 0 6px 0;">${escapeHtml(processConfig.title)}</h2>
-        <p style="font-size:14px; color:#475569; margin:0 0 12px 0;">${escapeHtml(processConfig.subtitle)}</p>
-        <ol style="padding-left:20px; font-size:14px; color:#334155; line-height:1.8; margin:0;">
-          ${processConfig.steps.map(step => `<li><strong>${escapeHtml(step.title)}:</strong> ${escapeHtml(step.description)}</li>`).join('')}
-        </ol>
-      </section>
-      ` : ''}
-
-      <section style="margin-bottom:24px; display:grid; grid-template-columns:repeat(auto-fit, minmax(260px, 1fr)); gap:16px;">
-        <div style="background:#ecfdf5; border:1px solid #a7f3d0; border-radius:8px; padding:16px;">
-          <h2 style="font-size:16px; font-weight:700; color:#065f46; margin:0 0 8px 0;">Who should apply</h2>
-          <ul style="padding-left:18px; margin:0; font-size:14px; color:#1e293b; line-height:1.7;">
-            ${enrichment.whoShouldApply.map(point => `<li>${escapeHtml(point)}</li>`).join('')}
-          </ul>
-        </div>
-        <div style="background:#fff1f2; border:1px solid #fecdd3; border-radius:8px; padding:16px;">
-          <h2 style="font-size:16px; font-weight:700; color:#9f1239; margin:0 0 8px 0;">Who should not apply</h2>
-          <ul style="padding-left:18px; margin:0; font-size:14px; color:#1e293b; line-height:1.7;">
-            ${enrichment.whoShouldNotApply.map(point => `<li>${escapeHtml(point)}</li>`).join('')}
-          </ul>
-        </div>
-      </section>
-
-      <section style="margin-bottom:24px;">
-        <h2 style="font-size:18px; font-weight:700; color:#101A36; margin:0 0 8px 0;">Common mistakes to avoid</h2>
-        <ul style="padding-left:20px; font-size:14px; color:#334155; line-height:1.75; margin:0;">
-          ${enrichment.commonMistakes.map(point => `<li>${escapeHtml(point)}</li>`).join('')}
-        </ul>
-      </section>
-
-      <section style="margin-bottom:24px;">
-        <h2 style="font-size:18px; font-weight:700; color:#101A36; margin:0 0 8px 0;">What to do next</h2>
-        <ol style="padding-left:20px; font-size:14px; color:#334155; line-height:1.75; margin:0;">
-          ${enrichment.whatToDoNext.map(point => `<li>${escapeHtml(stripLeadingStepNumber(point))}</li>`).join('')}
-        </ol>
-      </section>
-
-      <section style="margin-bottom:24px;">
-        <h2 style="font-size:18px; font-weight:700; color:#101A36; margin:0 0 10px 0;">Frequently Asked Questions</h2>
-        <div style="display:flex; flex-direction:column; gap:10px;">
-          ${faqItems.map(f => `
-          <details style="border:1px solid #e2e8f0; border-radius:10px; padding:12px;">
-            <summary style="font-weight:700; color:#101A36; cursor:pointer;">${escapeHtml(f.question)}</summary>
-            <p style="margin:8px 0 0 0; font-size:14px; color:#334155;">${escapeHtml(f.answer)}</p>
-          </details>`).join('')}
-        </div>
-      </section>
-
-      <section style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:16px; margin-bottom:20px; font-size:14px; color:#334155;">
-        <h2 style="font-size:16px; font-weight:700; color:#101A36; margin:0 0 8px 0;">Source and last verified</h2>
-        <p style="margin:0 0 6px 0;"><strong>Official source:</strong> <a href="${safeOfficialLink}" target="_blank" rel="noopener noreferrer" style="color:#1F9D6B; font-weight:700;">${escapeHtml(enrichment.sourceDomain)}</a></p>
-        ${
-          Array.isArray(item.verification?.amendmentUrls) && item.verification.amendmentUrls.length > 0
-            ? `<p style="margin:0 0 6px 0;"><strong>Latest circular / amendment:</strong> ${item.verification.amendmentUrls
-                .map((u, idx) => `<a href="${escapeHtml(u)}" target="_blank" rel="noopener noreferrer" style="color:#1F9D6B; font-weight:600;">Official Amendment PDF${item.verification!.amendmentUrls!.length > 1 ? ` #${idx + 1}` : ''} ↗</a>`)
-                .join(' · ')}</p>`
-            : ''
-        }
-        <p style="margin:0 0 8px 0;"><strong>Last verified:</strong> ${escapeHtml(enrichment.verifiedDateText)}</p>
-        <p style="margin:0; padding-top:8px; border-top:1px solid #e2e8f0;">
-          <strong>Editorial review:</strong> ${escapeHtml(EDITORIAL_AUTHOR_TEXT)}. <a href="/about-us" style="color:#1F9D6B; font-weight:600;">About CSC DOST Editorial Desk →</a>
-        </p>
-      </section>
-
-      ${relatedNotices.length > 0 ? `
-      <section data-audit-boilerplate="true" style="margin-bottom:24px;">
-        <h2 style="font-size:18px; font-weight:700; color:#101A36; margin:0 0 10px 0;">Related notices</h2>
-        <div style="display:flex; flex-direction:column; gap:10px;">
-          ${relatedNotices.map(rel => `
-          <a href="/post/${escapeHtml(rel.id)}" style="display:block; background:#f8fafc; border:1px solid #e2e8f0; border-left:4px solid #1F9D6B; border-radius:8px; padding:12px 14px; text-decoration:none; color:#101A36;">
-            <div style="font-size:12px; font-weight:700; color:#0E6450; margin-bottom:3px;">${escapeHtml(rel.relationLabel)}${rel.dateText ? ` · Date / Closing: ${escapeHtml(rel.dateText)}` : ''}</div>
-            <div style="font-size:14px; font-weight:700; color:#101A36;">${escapeHtml(rel.title)} →</div>
-          </a>`).join('')}
-        </div>
-      </section>
-      ` : ''}
-
-      <!-- Official Links Action Section -->
-      <section data-audit-boilerplate="true" style="background:#f1f5f9; border-radius:10px; padding:18px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
+      <div class="la-credit">
+        <i aria-hidden="true">WA</i>
         <div>
-          <div style="font-weight:700; font-size:15px; color:#101A36;">Official ${safeOrg} Source Links</div>
-          <div style="font-size:13px; color:#475569;">Confirm official notice details directly on ${escapeHtml(enrichment.sourceDomain)}.</div>
+          <strong>Wasim Ahmad Khanday · CSC DOST Editorial Desk</strong>
+          <small>Published ${escapeHtml(publishedDateText)}${lastUpdatedText && lastUpdatedText !== publishedDateText ? ` · Updated ${escapeHtml(lastUpdatedText)}` : ''}</small>
         </div>
-        <div style="display:flex; gap:10px; flex-wrap:wrap;">
-          <a href="${safeOfficialLink}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background:#1F9D6B; color:#ffffff; font-weight:700; font-size:14px; padding:10px 18px; border-radius:8px; text-decoration:none;">
-            ${isSscTimetablePost ? 'Official Portal (ssc.gov.in) ↗' : isOfflineMode ? `Official ${safeOrg} PDF &amp; Application Form ↗` : isIgnouPost ? 'Official IGNOU Circular / Portal ↗' : `${safeOrg} Official Portal ↗`}
-          </a>
-          ${
-            pdfUrl
-              ? `<a href="${escapeHtml(pdfUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background:#ffffff; color:#101A36; border:1px solid #cbd5e1; font-weight:700; font-size:14px; padding:10px 18px; border-radius:8px; text-decoration:none;">
-            Notification PDF ↗
-          </a>`
-              : ''
-          }
-          ${!computed.canApplyOnline ? `
-          <a href="/" style="display:inline-block; background:#ffffff; color:#101A36; border:1px solid #cbd5e1; font-weight:600; font-size:14px; padding:10px 18px; border-radius:8px; text-decoration:none;">
-            CSC DOST Home
-          </a>
-          ` : `
-          <a href="/apply?service=${encodeURIComponent(item.title)}" style="display:inline-block; background:#101A36; color:#ffffff; font-weight:600; font-size:14px; padding:10px 18px; border-radius:8px; text-decoration:none;">
-            Request Assistance
-          </a>
-          `}
+      </div>
+
+      ${alertsHtmlParts.length > 0 ? `<div class="la-alert-stack">${alertsHtmlParts.join('')}</div>` : ''}
+
+      <div class="la-grid">
+        <div>
+          ${actions.length > 0 || /^https:\/\//i.test(portalUrl) ? `
+          <section aria-label="Official links">
+            <h2>Official links</h2>
+            <div class="la-links">
+              ${actions.map((a) => `<a href="${escapeHtml(a.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(a.text)}</a>`).join('')}
+            </div>
+            ${/^https:\/\//i.test(portalUrl) ? `<a class="la-source" href="${escapeHtml(portalUrl)}" target="_blank" rel="noopener noreferrer">Source · ${escapeHtml(orgName)} (${escapeHtml(enrichment.sourceDomain)}) ↗</a>` : ''}
+          </section>` : ''}
+
+          <section aria-label="${escapeHtml(getSsrFactsSectionTitle(item, effectiveType))}">
+            <h2>${escapeHtml(getSsrFactsSectionTitle(item, effectiveType))}</h2>
+            <div class="la-facts">
+              ${keyFacts.map((f) => `<div><small>${escapeHtml(f.label)}</small><strong>${escapeHtml(f.value)}</strong></div>`).join('')}
+            </div>
+          </section>
+
+          ${processConfig && processConfig.steps.length > 0 ? `
+          <section aria-label="${escapeHtml(stepsHeading)}">
+            <h2>${escapeHtml(stepsHeading)}</h2>
+            ${processConfig.steps.map((s, idx) => `<div class="la-step"><i aria-hidden="true">${idx + 1}</i><div><strong>${escapeHtml(s.title)}</strong><p>${escapeHtml(s.description)}</p></div></div>`).join('')}
+          </section>` : ''}
+
+          <section class="la-body">
+            ${remainder || hasRealDataValue(item.advertisementNo) ? `
+            <div class="la-body-section">
+              <h2>Notification overview</h2>
+              ${hasRealDataValue(item.advertisementNo) ? `<p><strong>Reference / Advt. No:</strong> ${escapeHtml(item.advertisementNo)}</p>` : ''}
+              ${remainder ? `<p>${escapeHtml(remainder)}</p>` : ''}
+            </div>` : ''}
+
+            ${enrichment.quickSummary.length > 0 ? `
+            <div class="la-body-section">
+              <h2>Quick summary</h2>
+              <ul>${enrichment.quickSummary.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>
+            </div>` : ''}
+
+            ${showDatesSection ? `
+            <div class="la-body-section">
+              <h2>Important dates${feeNotice ? ' &amp; fee' : ''}</h2>
+              ${dateRows.length > 0 ? `
+              <div class="la-table-wrap">
+                <table class="la-table">
+                  <thead><tr><th>Event</th><th>Date / Schedule</th></tr></thead>
+                  <tbody>${dateRows.map((r) => `<tr><td>${escapeHtml(r.event)}</td><td>${escapeHtml(r.date)}</td></tr>`).join('')}</tbody>
+                </table>
+              </div>` : ''}
+              ${feeNotice && feeNotice.rows && feeNotice.rows.length > 0 ? `
+              <h3>Application fee</h3>
+              <div class="la-table-wrap">
+                <table class="la-table">
+                  <thead><tr><th>Category</th><th>Application fee</th></tr></thead>
+                  <tbody>${feeNotice.rows.map((r) => `<tr><td>${escapeHtml(r.label)}</td><td>${escapeHtml(r.amount)}</td></tr>`).join('')}</tbody>
+                </table>
+              </div>
+              ${feeNotice.body ? `<p><strong>${escapeHtml(feeNotice.strongPrefix)}</strong> ${escapeHtml(feeNotice.body)}</p>` : ''}` : feeNotice ? `<p><strong>${escapeHtml(feeNotice.strongPrefix)}</strong> ${escapeHtml(feeNotice.body)}</p>` : ''}
+            </div>` : ''}
+
+            ${showVacancySection ? `
+            <div class="la-body-section">
+              <h2>${isSscTimetablePost ? 'Examination timetable' : isEducationPost ? 'Programme &amp; seat details' : 'Vacancy details'}</h2>
+              <div class="la-table-wrap">
+                <table class="la-table la-table--multi">
+                  ${isSscTimetablePost ? `
+                  <thead><tr><th>Examination</th><th>Scheduled Dates</th><th>Stage / Mode</th></tr></thead>
+                  <tbody>${SSR_TIMETABLE_ROWS.map((r) => `<tr><td>${escapeHtml(r.exam)}</td><td>${escapeHtml(r.dates)}</td><td>${escapeHtml(r.mode)}</td></tr>`).join('')}</tbody>` : `
+                  <thead><tr><th>Department / Cadre</th><th>Post / Programme</th><th>Posts / Seats</th><th>Qualification</th>${hasFeeCol ? '<th>Pay / Fee</th>' : ''}</tr></thead>
+                  <tbody>
+                    ${vacancyRows.map((r) => `<tr><td>${escapeHtml(r.department)}</td><td>${escapeHtml(r.postName)}</td><td><strong>${escapeHtml(r.posts)}</strong></td><td>${escapeHtml(r.qualification)}</td>${hasFeeCol ? `<td>${escapeHtml(r.fee || '—')}</td>` : ''}</tr>`).join('')}
+                    ${vacancyTotalLabel ? `<tr class="la-row-total"><td>Total</td><td>All notified cadres</td><td>${escapeHtml(vacancyTotalLabel)}</td><td>As per official notice</td>${hasFeeCol ? '<td>—</td>' : ''}</tr>` : ''}
+                  </tbody>`}
+                </table>
+              </div>
+            </div>` : ''}
+
+            ${showEligibilitySection ? `
+            <div class="la-body-section">
+              <h2>Eligibility &amp; selection criteria</h2>
+              ${parsedEligibility ? `<div class="la-qual-grid">${parsedEligibility.cards.map((c) => `<div class="la-qual-card">${c.title ? `<h4>${escapeHtml(c.title)}</h4>` : ''}<p>${escapeHtml(c.lines.join(' · '))}</p></div>`).join('')}</div>` : ''}
+              ${ageRows.length > 0 ? `<div class="la-table-wrap"><table class="la-table"><thead><tr><th>Category</th><th>Upper age limit</th></tr></thead><tbody>${ageRows.map((r) => `<tr><td>${escapeHtml(r.category)}</td><td>${escapeHtml(r.limit)}</td></tr>`).join('')}</tbody></table></div>` : ''}
+              ${item.selectionProcess && item.selectionProcess.length > 0 ? `<h3>Selection stages</h3><ol>${item.selectionProcess.map((s) => `<li>${escapeHtml(stripLeadingStepNumber(s))}</li>`).join('')}</ol>` : ''}
+            </div>` : ''}
+
+            ${docsChecklist.length > 0 ? `
+            <div class="la-body-section">
+              <h2>${escapeHtml(checklistTitle)}</h2>
+              <ul>${docsChecklist.map((d) => `<li>${escapeHtml(d)}</li>`).join('')}</ul>
+            </div>` : ''}
+
+            <div class="la-body-section">
+              <h2>Applicant suitability</h2>
+              <div class="la-two-col">
+                <div class="la-subcard la-subcard--good"><h3>Who should apply / proceed</h3><ul>${enrichment.whoShouldApply.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ul></div>
+                <div class="la-subcard la-subcard--skip"><h3>Who should not apply</h3><ul>${enrichment.whoShouldNotApply.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ul></div>
+              </div>
+            </div>
+
+            <div class="la-body-section">
+              <h2>Common mistakes &amp; next steps</h2>
+              <h3>Common mistakes to avoid</h3>
+              <ul>${enrichment.commonMistakes.map((p) => `<li>${escapeHtml(p)}</li>`).join('')}</ul>
+              <h3>What to do next</h3>
+              <ol>${enrichment.whatToDoNext.map((p) => `<li>${escapeHtml(stripLeadingStepNumber(p))}</li>`).join('')}</ol>
+            </div>
+
+            <div class="la-body-section">
+              <h2>Source &amp; editorial verification</h2>
+              <p><strong>Official authority:</strong> ${escapeHtml(orgName)} (<a href="${escapeHtml(enrichment.portalUrl)}" target="_blank" rel="noopener noreferrer">${escapeHtml(enrichment.sourceDomain)}</a>)</p>
+              <p><strong>Last verified:</strong> ${escapeHtml(enrichment.verifiedDateText)}. Always verify live dates and rules on ${escapeHtml(enrichment.sourceDomain)} before ${explicitFee && !isOfflineMode ? 'payment or submission' : 'submission'}.</p>
+              <p><strong>Editorial review:</strong> ${escapeHtml(EDITORIAL_AUTHOR_TEXT)}. <a href="/about-us">Editorial policy &amp; VLE verification →</a></p>
+            </div>
+          </section>
+
+          ${faqItems.length > 0 ? `
+          <section aria-label="Frequently asked questions">
+            <h2>Frequently asked questions</h2>
+            ${faqItems.map((f, i) => `<details${i === 0 ? ' open' : ''}><summary><span>${escapeHtml(f.question)}</span></summary><p>${escapeHtml(f.answer)}</p></details>`).join('')}
+          </section>` : ''}
+
+          ${relatedNotices.length > 0 ? `
+          <section aria-label="Related guides">
+            <h2>Related guides</h2>
+            ${relatedNotices.map((rel) => `<a class="la-related" href="/post/${escapeHtml(rel.id)}"><span><span>${escapeHtml(rel.title)}</span><small>${escapeHtml(rel.relationLabel)}${rel.dateText ? ` · ${escapeHtml(rel.dateText)}` : ''}</small></span></a>`).join('')}
+          </section>` : ''}
         </div>
-      </section>
+
+        <aside>
+          ${Array.isArray(item.timelineSteps) && item.timelineSteps.length > 0 ? `
+          <section aria-label="Recruitment tracker">
+            <h2>Recruitment tracker</h2>
+            ${item.timelineSteps.map((s, idx) => {
+              const cls = s.status === 'active' ? 'current' : s.status === 'done' ? 'done' : 'other';
+              return `<div class="la-stage ${cls}"><i aria-hidden="true">${s.status === 'done' ? '✓' : idx + 1}</i><span>${escapeHtml(s.label)}</span><small>${escapeHtml(s.date || '')}</small></div>`;
+            }).join('')}
+          </section>` : ''}
+
+          ${docsChecklist.length > 0 && (effectiveType === 'admit_card' || effectiveType === 'exam' || effectiveType === 'dv' || effectiveType === 'application' || effectiveType === 'admission') ? `
+          <section class="la-night" aria-label="Before you leave checklist">
+            <h2>Before you leave</h2>
+            ${docsChecklist.map((d) => `<label><input type="checkbox" /> <span>${escapeHtml(d)}</span></label>`).join('')}
+          </section>` : ''}
+
+          <section class="la-about">
+            <h2>About this guide</h2>
+            <p>CSC Dost is an independent publisher. Always confirm dates and instructions with the issuing authority.</p>
+            ${verifiedEvidenceText && /^https:\/\//i.test(portalUrl) ? `<p>Source checked ${escapeHtml(verifiedEvidenceText)}</p>` : ''}
+          </section>
+        </aside>
+      </div>
+
+      <script type="application/ld+json">${faqSchemaJson}</script>
     </article>
 
-    <script type="application/ld+json">${faqSchemaJson}</script>
-
-    <!-- Footer Disclaimers -->
     ${renderSsrPolicyFooterHtml()}
   </main>
+  </div>
   `;
 }
 
@@ -1713,13 +1817,13 @@ export function renderHomepageSubstantiveHtml(
 
   const categoryCards = [
     { href: '/jobs', emoji: '💼', title: 'Jobs' },
-    { href: '/jobs?tab=exams', emoji: '🪪', title: 'Admit Card' },
+    { href: '/jobs?tab=admit_cards', emoji: '🪪', title: 'Admit Cards' },
     { href: '/jobs?tab=results', emoji: '📊', title: 'Results' },
-    { href: '/jobs?tab=results&filter=answer_key', emoji: '🔑', title: 'Answer Key' },
-    { href: '/education', emoji: '🎓', title: 'Admission' },
+    { href: '/jobs?tab=answer_keys', emoji: '🔑', title: 'Answer Keys' },
+    { href: '/education', emoji: '🎓', title: 'Admissions' },
     { href: '/schemes', emoji: '🏛️', title: 'Schemes' },
-    { href: '/tools', emoji: '🧮', title: 'Tools' },
-    { href: '/deadlines', emoji: '⏰', title: 'Deadlines' },
+    { href: '/services', emoji: '⊞', title: 'Services' },
+    { href: '/deadlines', emoji: '📅', title: 'Deadlines' },
   ];
 
   const closingSoonHtml =
