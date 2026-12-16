@@ -56,10 +56,10 @@ const LiveTickerBar = React.memo(function LiveTickerBar({ posts, onOpenPost }: L
     <div
       role="region"
       aria-label="Live Latest Updates Ticker"
-      className="w-full bg-[#101A36] text-slate-100 text-[12px] leading-tight border-b border-white/10"
+      className="w-full bg-[#0A1329] text-slate-100 text-[12px] leading-tight border-b border-white/10"
     >
-      <div className="max-w-[1180px] mx-auto px-3 sm:px-4 lg:px-6 py-1.5 flex items-center gap-2 overflow-hidden">
-        <span className="bg-[#F59E0B] text-[#101A36] text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-[5px] shrink-0 leading-none">
+      <div className="max-w-[1180px] mx-auto px-3 sm:px-4 lg:px-6 py-1.5 flex items-center gap-2.5 overflow-hidden">
+        <span className="bg-[#F59E0B] text-[#0A1329] text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-[5px] shrink-0 leading-none">
           LIVE
         </span>
         <div className="flex-1 min-w-0 overflow-hidden whitespace-nowrap relative">

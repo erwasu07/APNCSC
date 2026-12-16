@@ -1780,39 +1780,25 @@ export function renderHomepageSubstantiveHtml(
     <div class="csc-ssr-hero-band">
       <section class="csc-ssr-hero" aria-labelledby="ssr-hero-h1">
         <div class="csc-ssr-hero-content">
+          <div style="font-size:11px; font-weight:800; letter-spacing:0.07em; color:#1D4ED8; margin-bottom:10px;">• JAMMU &amp; KASHMIR + ALL INDIA</div>
           <h1 id="ssr-hero-h1">
-            Every government update, <span style="color:#F59E0B;">one trusted place</span>
+            Find your <span style="color:#1D4ED8;">next opportunity.</span>
           </h1>
           <p class="csc-ssr-hero-sub">
-            J&amp;K and all-India jobs, results and CSC services.
+            Jobs, admit cards, results and citizen services in one place.
           </p>
           <form role="search" action="/jobs" method="get" class="csc-ssr-search">
-            <input type="search" name="q" aria-label="Search jobs, schemes or CSC services" placeholder="Search JKSSB, SSC, PM-KISAN, PAN..." />
-            <button type="submit">Go</button>
+            <input type="search" name="q" aria-label="Search jobs, schemes or CSC services" placeholder="Search JKSSB, SSC, PAN card..." />
+            <button type="submit">Search</button>
           </form>
           <div class="csc-ssr-chips">
             <a href="/jobs?org=JKSSB" class="csc-ssr-chip">JKSSB</a>
             <a href="/jobs?org=SSC" class="csc-ssr-chip">SSC</a>
-            <a href="/jobs?org=RRB" class="csc-ssr-chip">Railway</a>
-            <a href="/jobs?org=Indian+Army" class="csc-ssr-chip">Army</a>
-            <a href="/service/csc-pmkisan" class="csc-ssr-chip">PM-KISAN</a>
-            <a href="/service/csc-aadhaar" class="csc-ssr-chip">Aadhaar</a>
-          </div>
-          <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:10px;">
-            <a href="/apply" style="background:#F59E0B; color:#101A36; font-weight:700; font-size:12px; padding:7px 12px; border-radius:8px; text-decoration:none;">Apply for Service →</a>
-            <a href="/track" style="background:rgba(255,255,255,0.14); color:#ffffff; border:1px solid rgba(255,255,255,0.28); font-weight:700; font-size:12px; padding:7px 12px; border-radius:8px; text-decoration:none;">Track Application</a>
+            <a href="/jobs?org=RRB" class="csc-ssr-chip">RRB</a>
+            <a href="/jobs?org=JKBOSE" class="csc-ssr-chip">JKBOSE</a>
           </div>
         </div>
       </section>
-
-      <div class="csc-ssr-stats-wrap">
-        <section aria-label="Loaded Portal Highlights" class="csc-ssr-stats">
-          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary); font-variant-numeric:tabular-nums;">${homepageFeed.verifiedPosts.length}</strong><span style="font-size:10.5px; color:var(--text-muted);">Loaded Posts</span></div>
-          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary); font-variant-numeric:tabular-nums;">${homepageFeed.buckets.jobs.length}</strong><span style="font-size:10.5px; color:var(--text-muted);">Job Updates</span></div>
-          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary); font-variant-numeric:tabular-nums;">${homepageFeed.buckets.admission.length}</strong><span style="font-size:10.5px; color:var(--text-muted);">Admissions</span></div>
-          <div class="csc-ssr-stat-card"><strong style="display:block; font-size:13px; color:var(--text-primary); font-variant-numeric:tabular-nums;">${services.length}</strong><span style="font-size:10.5px; color:var(--text-muted);">CSC Services</span></div>
-        </section>
-      </div>
     </div>
 
     <div class="csc-ssr-container">

@@ -196,10 +196,10 @@
         letter-spacing: -0.02em;
       }
       .csc-ssr-logo-box {
-        width: 30px;
-        height: 30px;
-        border-radius: 9px;
-        background: linear-gradient(135deg, #2455E6, #7C3AED);
+        width: 32px;
+        height: 32px;
+        border-radius: 10px;
+        background: linear-gradient(135deg, #2563EB, #1D4ED8);
         color: #FFFFFF;
         font-weight: 800;
         font-size: 12px;
@@ -245,40 +245,52 @@
         line-height: 1.25;
       }
       .csc-ssr-hero-band {
+        max-width: 1180px;
         width: 100%;
+        margin: 0 auto;
+        padding: 14px 12px 0 12px;
       }
       .csc-ssr-hero {
-        background: linear-gradient(135deg, #101A36 0%, #1C2C66 100%);
-        color: #FFFFFF;
-        max-width: 1180px;
-        margin: 0 auto;
-        padding: 16px 12px 44px 12px;
+        background: linear-gradient(135deg, #F3F8FF 0%, #E0EEFF 58%, #CCE2FF 100%);
+        color: #0F172A;
+        border: 1px solid #D4E2F7;
+        border-radius: 20px;
+        padding: 20px;
+      }
+      html.dark .csc-ssr-hero {
+        background: linear-gradient(135deg, #0E1B36 0%, #14284E 55%, #1A3668 100%);
+        color: #F1F5F9;
+        border-color: #283757;
       }
       .csc-ssr-hero-content {
-        max-width: 640px;
+        max-width: 600px;
       }
       .csc-ssr-hero h1 {
-        font-size: 21px;
+        font-size: 26px;
         font-weight: 800;
-        line-height: 1.25;
+        line-height: 1.14;
         letter-spacing: -0.02em;
-        color: #FFFFFF;
+        color: inherit;
         margin: 0 0 10px 0;
       }
       .csc-ssr-hero-sub {
-        font-size: 13px;
+        font-size: 13.5px;
+        color: #475569;
+        line-height: 1.45;
+        margin: 0 0 12px 0;
+      }
+      html.dark .csc-ssr-hero-sub {
         color: #CBD5E1;
-        line-height: 1.375;
-        margin: 0 0 10px 0;
       }
       .csc-ssr-search {
         background: #FFFFFF;
-        border-radius: 12px;
-        padding: 4px 4px 4px 12px;
+        border: 1px solid #DCE5F5;
+        border-radius: 14px;
+        padding: 5px 5px 5px 14px;
         display: flex;
         align-items: center;
         gap: 6px;
-        margin-bottom: 10px;
+        margin-bottom: 12px;
       }
       .csc-ssr-search input {
         flex: 1;
@@ -287,17 +299,17 @@
         outline: none;
         background: transparent;
         font-size: 13.5px;
-        color: #101A36;
+        color: #0F172A;
         padding: 6px 0;
         font-family: inherit;
       }
       .csc-ssr-search button {
-        background: #2455E6;
+        background: #1D4ED8;
         color: #FFFFFF;
         border: none;
-        border-radius: 9px;
+        border-radius: 10px;
         min-height: 40px;
-        padding: 0 16px;
+        padding: 0 18px;
         font-size: 13px;
         font-weight: 700;
         cursor: pointer;
@@ -306,73 +318,53 @@
       .csc-ssr-chips {
         display: flex;
         align-items: center;
-        gap: 6px;
+        gap: 8px;
         overflow-x: auto;
         padding-top: 2px;
       }
       .csc-ssr-chip {
-        min-height: 36px;
+        min-height: 32px;
         padding: 4px 12px;
         border-radius: 9999px;
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 700;
         white-space: nowrap;
         flex-shrink: 0;
-        background: rgba(255, 255, 255, 0.12);
-        color: #FFFFFF;
-        border: 1px solid rgba(255, 255, 255, 0.3);
+        background: #FFFFFF;
+        color: #1E293B;
+        border: 1px solid #DCE5F5;
         text-decoration: none;
         display: inline-flex;
         align-items: center;
       }
-      .csc-ssr-stats-wrap {
-        max-width: 1180px;
-        margin: -32px auto 0 auto;
-        padding: 0 12px;
-        position: relative;
-        z-index: 20;
-      }
-      .csc-ssr-stats {
-        display: grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 8px;
-      }
-      .csc-ssr-stat-card {
-        background: var(--bg-card);
-        border: 1px solid var(--border-default);
-        border-radius: 12px;
-        padding: 10px 4px;
-        text-align: center;
-        box-shadow: 0 4px 14px rgba(16, 26, 54, 0.08);
-      }
       .csc-ssr-container {
         max-width: 1180px;
         margin: 0 auto;
-        padding: 12px;
+        padding: 16px 12px;
       }
       .csc-ssr-cat-grid {
         display: grid;
         grid-template-columns: repeat(4, minmax(0, 1fr));
-        gap: 8px;
+        gap: 10px;
       }
       .csc-ssr-cat-card {
         background: var(--bg-card);
         border: 1px solid var(--border-default);
-        border-radius: 12px;
-        padding: 10px 4px;
-        min-height: 68px;
+        border-radius: 16px;
+        padding: 12px 6px;
+        min-height: 86px;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        gap: 4px;
+        gap: 6px;
         text-decoration: none;
         color: var(--text-primary);
         text-align: center;
       }
       @media (min-width: 640px) {
         .csc-ssr-shell { max-width: 720px; }
-        .csc-ssr-header-row, .csc-ssr-ticker-inner, .csc-ssr-disclosure, .csc-ssr-hero, .csc-ssr-stats-wrap { padding-left: 16px; padding-right: 16px; }
+        .csc-ssr-header-row, .csc-ssr-ticker-inner, .csc-ssr-disclosure, .csc-ssr-hero-band { padding-left: 16px; padding-right: 16px; }
         .csc-ssr-container { padding: 16px; }
       }
       @media (min-width: 1024px) {
@@ -380,15 +372,13 @@
         .csc-ssr-header-row { height: 64px; padding: 0 24px; gap: 24px; }
         .csc-ssr-ticker-inner, .csc-ssr-disclosure { padding-left: 24px; padding-right: 24px; }
         .csc-ssr-desk-nav { display: flex; }
-        .csc-ssr-hero-band { background: linear-gradient(135deg, #101A36 0%, #1C2C66 100%); }
-        .csc-ssr-hero { background: none; padding: 32px 24px 0 24px; }
-        .csc-ssr-hero h1 { font-size: 34px; line-height: 1.18; margin-bottom: 14px; }
-        .csc-ssr-hero-sub { font-size: 15px; margin-bottom: 14px; }
-        .csc-ssr-stats-wrap { margin-top: 28px; padding: 0 24px 28px 24px; }
-        .csc-ssr-stats { gap: 16px; }
+        .csc-ssr-hero-band { padding: 24px 24px 0 24px; }
+        .csc-ssr-hero { padding: 40px 44px; }
+        .csc-ssr-hero h1 { font-size: 38px; line-height: 1.12; margin-bottom: 12px; }
+        .csc-ssr-hero-sub { font-size: 15px; margin-bottom: 16px; }
         .csc-ssr-container { padding: 24px; }
-        .csc-ssr-cat-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 12px; }
-        .csc-ssr-cat-card { min-height: 78px; }
+        .csc-ssr-cat-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 14px; }
+        .csc-ssr-cat-card { min-height: 100px; }
       }
 
       /* Critical Header Skeleton (Prevents Layout Shift) */

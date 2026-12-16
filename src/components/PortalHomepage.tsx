@@ -2,12 +2,13 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   ArrowRight,
   BarChart3,
+  Bookmark,
   Briefcase,
   Calculator,
+  CalendarClock,
   Camera,
   Car,
   ChevronDown,
-  Clock,
   FileCheck2,
   FileDown,
   FileStack,
@@ -20,6 +21,7 @@ import {
   Image as ImageIcon,
   KeyRound,
   Landmark,
+  LayoutGrid,
   MessageCircle,
   PenTool,
   Scissors,
@@ -33,16 +35,28 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
-import type { SarkariItem } from '../data/sarkariMeta';
+import { isEducationSarkariItem, type SarkariItem } from '../data/sarkariMeta';
 import { resolvePostOrg } from '../data/sarkariMigration';
 import { computeSarkariStatus, getActiveClosingDeadlines } from '../utils/sarkariStatus';
 import { useSyncedSarkariPosts, searchPortalApi } from '../utils/postDataSync';
-import { buildHomepageFeedData, type HomepageUpdatesTabId } from '../utils/homepageFeed';
+import {
+  buildHomepageFeedData,
+  isJkPriorityItem,
+  parseHomepagePostTimestamp,
+  type HomepageUpdatesTabId,
+} from '../utils/homepageFeed';
+import {
+  classifySarkariNotice,
+  isGenuineAdmitCardPost,
+  isGenuineAnswerKeyPost,
+  isGenuineResultPost,
+} from '../utils/noticeClassification';
 import type { ServiceItem } from '../data/servicesMeta';
 import type { GuideArticle } from '../data/guidesData';
 import { TOOLS_LIST } from './tools/toolsData';
 import { usePublicAlertsConfig } from './ui/AlertsBox';
 import { AdSlot } from './ui/AdSlot';
+import DalLakeHeroArt from './DalLakeHeroArt';
 
 export interface PortalHomepageProps {
   onOpenJob: (item: SarkariItem) => void;
@@ -56,35 +70,99 @@ export interface PortalHomepageProps {
   services?: ServiceItem[];
 }
 
-type UpdatesTabId = HomepageUpdatesTabId;
+type UpdatesTabId = 'all' | HomepageUpdatesTabId;
 
 const RECENT_SEARCHES_KEY = 'csc_recent_searches';
+const SAVED_POSTS_KEY = 'csc_saved_posts';
 
 const UPDATES_TABS: { id: UpdatesTabId; label: string; viewAllLabel: string; href: string }[] = [
+  { id: 'all', label: 'All updates', viewAllLabel: 'View all updates', href: '/jobs' },
   { id: 'jobs', label: 'Jobs', viewAllLabel: 'View all jobs', href: '/jobs' },
-  { id: 'admit_card', label: 'Admit Card', viewAllLabel: 'View all admit cards', href: '/jobs?tab=admit_cards' },
+  { id: 'admit_card', label: 'Admit Cards', viewAllLabel: 'View all admit cards', href: '/jobs?tab=admit_cards' },
   { id: 'results', label: 'Results', viewAllLabel: 'View all results', href: '/jobs?tab=results' },
-  { id: 'answer_key', label: 'Answer Key', viewAllLabel: 'View all answer keys', href: '/jobs?tab=answer_keys' },
-  { id: 'admission', label: 'Admission', viewAllLabel: 'View all admissions', href: '/education' },
+  { id: 'answer_key', label: 'Answer Keys', viewAllLabel: 'View all answer keys', href: '/jobs?tab=answer_keys' },
+  { id: 'admission', label: 'Admissions', viewAllLabel: 'View all admissions', href: '/education' },
 ];
 
-const HERO_CHIPS = ['JKSSB', 'SSC', 'Railway', 'Army', 'PM-KISAN', 'Aadhaar'] as const;
+const HERO_CHIPS: { label: string; hideOnXs?: boolean }[] = [
+  { label: 'JKSSB' },
+  { label: 'SSC' },
+  { label: 'RRB' },
+  { label: 'JKBOSE', hideOnXs: true },
+];
 
 const CATEGORY_GRID_ITEMS: {
   id: string;
   Icon: LucideIcon;
-  accentClass: string;
+  iconBoxClass: string;
+  iconColorClass: string;
   label: string;
   href: string;
 }[] = [
-  { id: 'jobs', Icon: Briefcase, accentClass: 'text-[#2455E6] dark:text-[#60A5FA]', label: 'Jobs', href: '/jobs' },
-  { id: 'admit', Icon: IdCard, accentClass: 'text-[#0F9D6B] dark:text-[#6EE7B7]', label: 'Admit Card', href: '/jobs?tab=admit_cards' },
-  { id: 'results', Icon: BarChart3, accentClass: 'text-[#7C3AED] dark:text-[#C4B5FD]', label: 'Results', href: '/jobs?tab=results' },
-  { id: 'keys', Icon: KeyRound, accentClass: 'text-[#D97706] dark:text-[#FCD34D]', label: 'Answer Key', href: '/jobs?tab=answer_keys' },
-  { id: 'admission', Icon: GraduationCap, accentClass: 'text-[#0284C7] dark:text-[#7DD3FC]', label: 'Admission', href: '/education' },
-  { id: 'schemes', Icon: Landmark, accentClass: 'text-[#047857] dark:text-[#6EE7B7]', label: 'Schemes', href: '/schemes' },
-  { id: 'tools', Icon: Wrench, accentClass: 'text-[#475569] dark:text-[#CBD5E1]', label: 'Tools', href: '/tools' },
-  { id: 'deadlines', Icon: Clock, accentClass: 'text-[#C81E24] dark:text-[#FCA5A5]', label: 'Deadlines', href: '/deadlines' },
+  {
+    id: 'jobs',
+    Icon: Briefcase,
+    iconBoxClass: 'bg-[#EAF1FF] dark:bg-[#1D4ED8]/20',
+    iconColorClass: 'text-[#1D4ED8] dark:text-[#60A5FA]',
+    label: 'Jobs',
+    href: '/jobs',
+  },
+  {
+    id: 'admit',
+    Icon: IdCard,
+    iconBoxClass: 'bg-[#F3EEFF] dark:bg-[#7C3AED]/20',
+    iconColorClass: 'text-[#7C3AED] dark:text-[#C4B5FD]',
+    label: 'Admit Cards',
+    href: '/jobs?tab=admit_cards',
+  },
+  {
+    id: 'results',
+    Icon: BarChart3,
+    iconBoxClass: 'bg-[#E8FBF0] dark:bg-[#059669]/20',
+    iconColorClass: 'text-[#059669] dark:text-[#6EE7B7]',
+    label: 'Results',
+    href: '/jobs?tab=results',
+  },
+  {
+    id: 'keys',
+    Icon: KeyRound,
+    iconBoxClass: 'bg-[#FFF5E6] dark:bg-[#D97706]/20',
+    iconColorClass: 'text-[#D97706] dark:text-[#FCD34D]',
+    label: 'Answer Keys',
+    href: '/jobs?tab=answer_keys',
+  },
+  {
+    id: 'admission',
+    Icon: GraduationCap,
+    iconBoxClass: 'bg-[#FCEEF4] dark:bg-[#DB2777]/20',
+    iconColorClass: 'text-[#DB2777] dark:text-[#F472B6]',
+    label: 'Admissions',
+    href: '/education',
+  },
+  {
+    id: 'schemes',
+    Icon: Landmark,
+    iconBoxClass: 'bg-[#E6F9FB] dark:bg-[#0891B2]/20',
+    iconColorClass: 'text-[#0891B2] dark:text-[#67E8F9]',
+    label: 'Schemes',
+    href: '/schemes',
+  },
+  {
+    id: 'services',
+    Icon: LayoutGrid,
+    iconBoxClass: 'bg-[#EEF0FF] dark:bg-[#4F46E5]/20',
+    iconColorClass: 'text-[#4F46E5] dark:text-[#A5B4FC]',
+    label: 'Services',
+    href: '/services',
+  },
+  {
+    id: 'deadlines',
+    Icon: CalendarClock,
+    iconBoxClass: 'bg-[#FDECEE] dark:bg-[#E11D48]/20',
+    iconColorClass: 'text-[#E11D48] dark:text-[#FDA4AF]',
+    label: 'Deadlines',
+    href: '/deadlines',
+  },
 ];
 
 const SERVICE_CARD_META: Record<string, { Icon: LucideIcon; shortTitle: string; shortDesc: string }> = {
@@ -118,6 +196,85 @@ const HOMEPAGE_FAQS = [
     a: 'Every notification includes the official portal link and step-by-step instructions. For assisted CSC form filling, document scanning, or status tracking, call +91 70068 33767 or visit Sangran Qazigund.',
   },
 ];
+
+const MONTH_ABBR = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+
+function parseDeadlineTile(dateStr?: string): { day: string; month: string } {
+  const raw = String(dateStr || '').trim();
+  if (!raw) return { day: '—', month: 'SOON' };
+
+  const numericMatch = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/);
+  if (numericMatch) {
+    const day = numericMatch[1].padStart(2, '0');
+    const mIdx = parseInt(numericMatch[2], 10) - 1;
+    return {
+      day,
+      month: MONTH_ABBR[mIdx] || 'SOON',
+    };
+  }
+
+  const textMatch = raw.match(/(\d{1,2})\s+([A-Za-z]{3,})/);
+  if (textMatch) {
+    return {
+      day: textMatch[1].padStart(2, '0'),
+      month: textMatch[2].slice(0, 3).toUpperCase(),
+    };
+  }
+
+  return { day: '!', month: 'SOON' };
+}
+
+function getRowCategoryVisual(item: SarkariItem): {
+  label: string;
+  Icon: LucideIcon;
+  iconBoxClass: string;
+  iconColorClass: string;
+  badgeClass: string;
+} {
+  if (isGenuineAnswerKeyPost(item)) {
+    return {
+      label: 'Answer Keys',
+      Icon: KeyRound,
+      iconBoxClass: 'bg-[#FFF5E6] dark:bg-[#D97706]/20',
+      iconColorClass: 'text-[#D97706] dark:text-[#FCD34D]',
+      badgeClass: 'bg-[#FFF5E6] text-[#B45309] dark:bg-[#D97706]/20 dark:text-[#FCD34D]',
+    };
+  }
+  if (isGenuineResultPost(item)) {
+    return {
+      label: 'Results',
+      Icon: BarChart3,
+      iconBoxClass: 'bg-[#E8FBF0] dark:bg-[#059669]/20',
+      iconColorClass: 'text-[#059669] dark:text-[#6EE7B7]',
+      badgeClass: 'bg-[#E8FBF0] text-[#047857] dark:bg-[#059669]/20 dark:text-[#6EE7B7]',
+    };
+  }
+  if (isGenuineAdmitCardPost(item)) {
+    return {
+      label: 'Admit Cards',
+      Icon: IdCard,
+      iconBoxClass: 'bg-[#F3EEFF] dark:bg-[#7C3AED]/20',
+      iconColorClass: 'text-[#7C3AED] dark:text-[#C4B5FD]',
+      badgeClass: 'bg-[#F3EEFF] text-[#6D28D9] dark:bg-[#7C3AED]/20 dark:text-[#C4B5FD]',
+    };
+  }
+  if (isEducationSarkariItem(item)) {
+    return {
+      label: 'Admissions',
+      Icon: GraduationCap,
+      iconBoxClass: 'bg-[#FCEEF4] dark:bg-[#DB2777]/20',
+      iconColorClass: 'text-[#DB2777] dark:text-[#F472B6]',
+      badgeClass: 'bg-[#FCEEF4] text-[#BE185D] dark:bg-[#DB2777]/20 dark:text-[#F472B6]',
+    };
+  }
+  return {
+    label: 'Jobs',
+    Icon: Briefcase,
+    iconBoxClass: 'bg-[#EAF1FF] dark:bg-[#1D4ED8]/20',
+    iconColorClass: 'text-[#1D4ED8] dark:text-[#60A5FA]',
+    badgeClass: 'bg-[#EAF1FF] text-[#1D4ED8] dark:bg-[#1D4ED8]/20 dark:text-[#93C5FD]',
+  };
+}
 
 function matchesSearchTerm(text: string, query: string): boolean {
   const q = query.trim().toLowerCase();
@@ -158,6 +315,18 @@ function loadRecentSearches(): string[] {
   }
 }
 
+function loadSavedPostIds(): string[] {
+  try {
+    const raw = localStorage.getItem(SAVED_POSTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
 const PortalHomepage = React.memo(function PortalHomepage({
   onOpenJob,
   onOpenService,
@@ -173,16 +342,33 @@ const PortalHomepage = React.memo(function PortalHomepage({
   const [activeFilterQuery, setActiveFilterQuery] = useState('');
   const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
   const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
+  const [savedPostIds, setSavedPostIds] = useState<string[]>(() => loadSavedPostIds());
+  const [showSavedOnly, setShowSavedOnly] = useState(false);
   const [remoteSearchResults, setRemoteSearchResults] = useState<{
     query: string;
     posts: SarkariItem[];
     services: ServiceItem[];
     guides: GuideArticle[];
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<UpdatesTabId>('jobs');
+  const [activeTab, setActiveTab] = useState<UpdatesTabId>('all');
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const searchContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const savedPostIdSet = useMemo(() => new Set(savedPostIds), [savedPostIds]);
+
+  const toggleSavePost = (postId: string, e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setSavedPostIds((prev) => {
+      const exists = prev.includes(postId);
+      const next = exists ? prev.filter((id) => id !== postId) : [postId, ...prev];
+      try {
+        localStorage.setItem(SAVED_POSTS_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
 
   const persistRecentSearch = (query: string) => {
     const cleaned = query.trim();
@@ -272,25 +458,38 @@ const PortalHomepage = React.memo(function PortalHomepage({
   const homepageFeed = useMemo(() => buildHomepageFeedData(effectivePostsForFeed), [effectivePostsForFeed]);
   const bucketedLists = homepageFeed.buckets;
 
-  // Execute cross-list search ("Go" or quick chip) and jump to the first matching tab
+  // Unified newest-first "All updates" list excluding procurement notices
+  const allUpdatesList = useMemo(() => {
+    const filtered = homepageFeed.verifiedPosts.filter(
+      (item) => !classifySarkariNotice(item).isProcurementOrVendor
+    );
+    return [...filtered].sort((a, b) => {
+      const tsDiff =
+        parseHomepagePostTimestamp(b.postDate || b.documentDate) -
+        parseHomepagePostTimestamp(a.postDate || a.documentDate);
+      if (tsDiff !== 0) return tsDiff;
+      const jkA = isJkPriorityItem(a) ? 1 : 0;
+      const jkB = isJkPriorityItem(b) ? 1 : 0;
+      return jkB - jkA;
+    });
+  }, [homepageFeed.verifiedPosts]);
+
+  // Execute cross-list search ("Search" or Popular pill) and scroll to updates
   const applySearchAndJump = (rawQuery: string) => {
     const trimmed = rawQuery.trim();
     setSearchInput(trimmed);
     setActiveFilterQuery(trimmed);
     setSearchDropdownOpen(false);
+    setShowSavedOnly(false);
     if (trimmed) {
       persistRecentSearch(trimmed);
-      const tabOrder: UpdatesTabId[] = [
-        activeTab,
-        ...(['jobs', 'admit_card', 'results', 'answer_key', 'admission'] as UpdatesTabId[]).filter(
-          (id) => id !== activeTab
-        ),
-      ];
-      const firstMatchingTab = tabOrder.find((tabId) =>
-        bucketedLists[tabId].some((item) => postMatchesQuery(item, trimmed))
-      );
-      if (firstMatchingTab) {
-        setActiveTab(firstMatchingTab);
+      if (activeTab !== 'all') {
+        const currentBucketHasMatch = bucketedLists[activeTab].some((item) =>
+          postMatchesQuery(item, trimmed)
+        );
+        if (!currentBucketHasMatch) {
+          setActiveTab('all');
+        }
       }
 
       const sectionEl = document.getElementById('latest-updates-section');
@@ -346,25 +545,25 @@ const PortalHomepage = React.memo(function PortalHomepage({
     return { posts: matchedPosts, services: matchedServices, guides: matchedGuides };
   }, [searchInput, remoteSearchResults, effectivePostsForFeed, services, publishedGuides]);
 
-  // Closing soon notices (within 7 days, shared with SSR)
-  const closingSoonChips = homepageFeed.closingSoonDeadlines;
-
   // Sidebar Closing soon list (within 7 days, fallback to upcoming deadlines)
   const closingSoonSidebarList = useMemo(() => {
-    if (closingSoonChips.length > 0) return closingSoonChips;
+    if (homepageFeed.closingSoonDeadlines.length > 0) return homepageFeed.closingSoonDeadlines;
     return getActiveClosingDeadlines(allPosts, { includeAllActive: true }).slice(0, 4);
-  }, [closingSoonChips, allPosts]);
+  }, [homepageFeed.closingSoonDeadlines, allPosts]);
 
-  // Active tab list (filtered by search query if present; 5 rows on mobile/tablet, up to 7 on desktop)
+  // Active tab list (filtered by search query and optional Saved bookmark filter)
   const visibleTabPosts = useMemo(() => {
-    const source = bucketedLists[activeTab];
-    const filtered = activeFilterQuery
+    const source = activeTab === 'all' ? allUpdatesList : bucketedLists[activeTab];
+    let filtered = activeFilterQuery
       ? source.filter((item) => postMatchesQuery(item, activeFilterQuery))
       : source;
-    return filtered.slice(0, 7);
-  }, [bucketedLists, activeTab, activeFilterQuery]);
+    if (showSavedOnly) {
+      filtered = filtered.filter((item) => savedPostIdSet.has(item.id));
+    }
+    return filtered.slice(0, 8);
+  }, [activeTab, allUpdatesList, bucketedLists, activeFilterQuery, showSavedOnly, savedPostIdSet]);
 
-  // Extra cross-portal matches for Services / Schemes / Tools when filtering (e.g. PM-KISAN, Aadhaar)
+  // Extra cross-portal matches for Services / Schemes / Tools when filtering
   const extraSearchMatches = useMemo(() => {
     if (!activeFilterQuery) return null;
     const serviceSource =
@@ -388,7 +587,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
     return { services: matchedServices, schemes: matchedSchemes, tools: matchedTools };
   }, [activeFilterQuery, publishedGuides, services, remoteSearchResults]);
 
-  // Featured horizontal CSC services row
+  // Featured CSC services row
   const swipeServices = useMemo(() => {
     const orderedIds = Object.keys(SERVICE_CARD_META);
     return orderedIds
@@ -396,7 +595,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
       .filter((s): s is ServiceItem => Boolean(s));
   }, [services]);
 
-  // Featured horizontal Tools row
+  // Featured Tools row
   const swipeTools = useMemo(() => {
     const orderedIds = Object.keys(TOOL_CARD_META);
     return orderedIds
@@ -409,52 +608,6 @@ const PortalHomepage = React.memo(function PortalHomepage({
 
   const currentTabConfig = UPDATES_TABS.find((t) => t.id === activeTab) || UPDATES_TABS[0];
 
-  const getRowStatusLabel = (item: SarkariItem) => {
-    const st = computeSarkariStatus(item);
-    if (st.closesToday && (st.isOpen || st.isClosingSoon)) {
-      return {
-        label: 'Closes Today',
-        cls: 'text-[#C81E24] dark:text-[#FCA5A5]',
-      };
-    }
-    if (
-      st.stage === 'result' ||
-      st.stage === 'grade_card' ||
-      st.stage === 'admit_card' ||
-      st.stage === 'answer_key' ||
-      st.stage === 'objection_window'
-    ) {
-      return {
-        label: 'Released',
-        cls: 'text-[#0A6B49] dark:text-[#6EE7B7]',
-      };
-    }
-    if (item.isNew) {
-      return {
-        label: 'New',
-        cls: 'text-[#0A6B49] dark:text-[#6EE7B7]',
-      };
-    }
-    if (st.canApplyOnline) {
-      return {
-        label: 'Active Form',
-        cls: 'text-[#2455E6] dark:text-[#93C5FD]',
-      };
-    }
-    return {
-      label: st.isClosed ? 'Closed' : 'Notice',
-      cls: 'text-[#5B6478] dark:text-slate-400',
-    };
-  };
-
-  const formatShortChipTitle = (item: SarkariItem) => {
-    const org = item.org || resolvePostOrg(item);
-    const shortTitle = item.title.length > 26 ? `${item.title.slice(0, 24).trim()}…` : item.title;
-    return org && !shortTitle.toUpperCase().startsWith(org.toUpperCase())
-      ? `${org} · ${shortTitle}`
-      : shortTitle;
-  };
-
   const showSuggestionsDropdown =
     searchDropdownOpen &&
     ((instantSuggestions &&
@@ -464,35 +617,47 @@ const PortalHomepage = React.memo(function PortalHomepage({
       (!searchInput.trim() && recentSearches.length > 0));
 
   return (
-    <div className="w-full pb-4 text-start">
+    <div className="w-full pb-6 text-start bg-[#F4F7FC] dark:bg-[#0B1120]">
       {/* ================================================================== */}
-      {/* HERO & STATS STRIP (Full-width navy block on Desktop >=1024)       */}
+      {/* DAL LAKE ROUNDED HERO CARD                                         */}
       {/* ================================================================== */}
-      <div className="lg:bg-[linear-gradient(135deg,#101A36_0%,#1C2C66_100%)] lg:relative">
-        <section className="relative bg-[linear-gradient(135deg,#101A36_0%,#1C2C66_100%)] lg:bg-none text-white max-w-[1180px] mx-auto px-3 sm:px-4 lg:px-6 pt-5 lg:pt-8 pb-[44px] lg:pb-0">
-          <div className="relative z-20 lg:max-w-[660px] space-y-2.5 lg:space-y-3.5">
-            <h1 className="text-[22px] lg:text-[36px] font-extrabold leading-[1.22] lg:leading-[1.16] tracking-tight text-white m-0 [text-wrap:balance]">
-              Every government update,{' '}
-              <span className="text-[#F59E0B]">one trusted place</span>
+      <div className="max-w-[1180px] mx-auto px-3 sm:px-4 lg:px-6 pt-3.5 lg:pt-6">
+        <section
+          aria-labelledby="homepage-hero-heading"
+          className="relative rounded-[20px] overflow-hidden border border-[#D4E2F7] dark:border-[#283757] bg-[linear-gradient(135deg,#F3F8FF_0%,#E0EEFF_58%,#CCE2FF_100%)] dark:bg-[linear-gradient(135deg,#0E1B36_0%,#14284E_55%,#1A3668_100%)] shadow-[0_8px_28px_rgba(29,78,216,0.06)]"
+        >
+          {/* Desktop Scenic Backdrop (spans full hero card) */}
+          <div className="relative z-20 p-5 sm:p-7 lg:px-11 lg:py-10 lg:max-w-[610px] space-y-3.5 lg:space-y-4">
+            <div className="text-[11px] font-extrabold uppercase tracking-[0.07em] text-[#1D4ED8] dark:text-[#60A5FA] inline-flex items-center gap-1.5">
+              <span aria-hidden="true">•</span>
+              <span>JAMMU &amp; KASHMIR + ALL INDIA</span>
+            </div>
+
+            <h1
+              id="homepage-hero-heading"
+              className="text-[28px] sm:text-[32px] lg:text-[40px] font-extrabold leading-[1.12] tracking-tight text-[#0F172A] dark:text-white m-0 [text-wrap:balance]"
+            >
+              Find your{' '}
+              <span className="text-[#1D4ED8] dark:text-[#60A5FA]">next opportunity.</span>
             </h1>
 
-            <p className="text-[13px] lg:text-[15px] text-[#CBD5E1] leading-snug m-0">
-              J&amp;K and all-India job notices, admit cards, results, schemes, and verified CSC citizen services.
+            <p className="text-[13.5px] lg:text-[15px] text-[#475569] dark:text-[#CBD5E1] leading-relaxed m-0 max-w-[460px]">
+              Jobs, admit cards, results and citizen services in one place.
             </p>
 
-            {/* Search Bar + Recent/Instant Dropdown */}
-            <div ref={searchContainerRef} className="relative">
+            {/* Search Bar + Recent/Instant Suggestions Dropdown */}
+            <div ref={searchContainerRef} className="relative pt-1">
               <form
                 role="search"
                 onSubmit={(e) => {
                   e.preventDefault();
                   applySearchAndJump(searchInput);
                 }}
-                className="bg-white rounded-[12px] p-1 ps-3 flex items-center gap-1.5 shadow-sm"
+                className="bg-white dark:bg-[#16213A] rounded-[14px] p-1.5 ps-3.5 flex items-center gap-2 border border-[#DCE5F5] dark:border-[#334873] shadow-[0_6px_20px_rgba(15,23,42,0.06)]"
               >
-                <Search className="w-4 h-4 text-[#5B6478] shrink-0" aria-hidden="true" />
+                <Search className="w-4 h-4 text-[#64748B] dark:text-[#94A3B8] shrink-0" aria-hidden="true" />
                 <label htmlFor="portal-inline-search-input" className="sr-only">
-                  Search JKSSB, SSC, Aadhaar
+                  Search JKSSB, SSC, PAN card
                 </label>
                 <input
                   id="portal-inline-search-input"
@@ -504,8 +669,8 @@ const PortalHomepage = React.memo(function PortalHomepage({
                     setActiveFilterQuery(e.target.value.trim());
                     setSearchDropdownOpen(true);
                   }}
-                  placeholder="Search JKSSB, SSC, Aadhaar, Ration Card…"
-                  className="flex-1 min-w-0 bg-transparent text-[13.5px] lg:text-[14px] text-[#101A36] placeholder:text-[#5B6478] outline-none border-none py-1.5"
+                  placeholder="Search JKSSB, SSC, PAN card..."
+                  className="flex-1 min-w-0 bg-transparent text-[13.5px] lg:text-[14px] text-[#0F172A] dark:text-white placeholder:text-[#64748B] dark:placeholder:text-[#94A3B8] outline-none border-none py-1.5"
                 />
                 {searchInput && (
                   <button
@@ -515,14 +680,14 @@ const PortalHomepage = React.memo(function PortalHomepage({
                       setActiveFilterQuery('');
                     }}
                     aria-label="Clear search"
-                    className="min-w-[36px] min-h-[36px] text-[#5B6478] hover:text-[#101A36] cursor-pointer inline-flex items-center justify-center"
+                    className="min-w-[36px] min-h-[36px] text-[#64748B] hover:text-[#0F172A] dark:hover:text-white cursor-pointer inline-flex items-center justify-center"
                   >
                     <X className="w-4 h-4" aria-hidden="true" />
                   </button>
                 )}
                 <button
                   type="submit"
-                  className="bg-[#2455E6] hover:bg-[#1D4ED8] text-white font-bold text-[13px] rounded-[9px] px-4 lg:px-5 min-h-[40px] shrink-0 cursor-pointer transition-colors whitespace-nowrap"
+                  className="bg-[#1D4ED8] hover:bg-[#1E40AF] text-white font-bold text-[13px] rounded-[10px] px-4 lg:px-6 min-h-[40px] shrink-0 cursor-pointer transition-colors whitespace-nowrap"
                 >
                   Search
                 </button>
@@ -532,19 +697,19 @@ const PortalHomepage = React.memo(function PortalHomepage({
                 <div
                   role="region"
                   aria-label="Search suggestions"
-                  className="absolute left-0 right-0 top-[calc(100%+6px)] z-40 rounded-[12px] bg-white dark:bg-[#16213A] text-[#101A36] dark:text-slate-100 border border-[#E3E8F2] dark:border-[#283757] shadow-lg overflow-hidden divide-y divide-[#E3E8F2] dark:divide-[#283757]"
+                  className="absolute left-0 right-0 top-[calc(100%+6px)] z-40 rounded-[12px] bg-white dark:bg-[#16213A] text-[#0F172A] dark:text-slate-100 border border-[#E3E8F2] dark:border-[#283757] shadow-lg overflow-hidden divide-y divide-[#E3E8F2] dark:divide-[#283757]"
                 >
                   {!searchInput.trim() && recentSearches.length > 0 && (
                     <div className="p-3">
                       <div className="flex items-center justify-between gap-2 mb-2">
-                        <span className="text-[11px] font-bold text-[#5B6478] dark:text-[#94A3B8] inline-flex items-center gap-1.5">
+                        <span className="text-[11px] font-bold text-[#64748B] dark:text-[#94A3B8] inline-flex items-center gap-1.5">
                           <History className="w-3.5 h-3.5" aria-hidden="true" />
                           Recent searches
                         </span>
                         <button
                           type="button"
                           onClick={clearRecentSearches}
-                          className="text-[11px] font-semibold text-[#2455E6] dark:text-[#60A5FA] hover:underline cursor-pointer"
+                          className="text-[11px] font-semibold text-[#1D4ED8] dark:text-[#60A5FA] hover:underline cursor-pointer"
                         >
                           Clear history
                         </button>
@@ -555,7 +720,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                             key={recent}
                             type="button"
                             onClick={() => applySearchAndJump(recent)}
-                            className="min-h-[32px] px-2.5 py-1 rounded-md bg-[#F4F6FB] dark:bg-[#1E2C4A] hover:bg-[#EEF2FF] dark:hover:bg-[#293B61] text-[12px] font-semibold text-[#101A36] dark:text-slate-100 border border-[#E3E8F2] dark:border-[#283757] cursor-pointer"
+                            className="min-h-[32px] px-2.5 py-1 rounded-md bg-[#F4F6FB] dark:bg-[#1E2C4A] hover:bg-[#EEF2FF] dark:hover:bg-[#293B61] text-[12px] font-semibold text-[#0F172A] dark:text-slate-100 border border-[#E3E8F2] dark:border-[#283757] cursor-pointer"
                           >
                             {recent}
                           </button>
@@ -566,7 +731,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
 
                   {instantSuggestions && instantSuggestions.posts.length > 0 && (
                     <div className="p-2">
-                      <div className="px-2 py-1 text-[11px] font-bold text-[#5B6478] dark:text-[#94A3B8]">
+                      <div className="px-2 py-1 text-[11px] font-bold text-[#64748B] dark:text-[#94A3B8]">
                         Matching Notices
                       </div>
                       {instantSuggestions.posts.map((p) => (
@@ -579,10 +744,10 @@ const PortalHomepage = React.memo(function PortalHomepage({
                             setSearchDropdownOpen(false);
                             onOpenJob(p);
                           }}
-                          className="px-2 py-2 rounded-lg hover:bg-[#EEF2FF] dark:hover:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
+                          className="px-2 py-2 rounded-lg hover:bg-[#EEF2FF] dark:hover:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#0F172A] dark:text-white no-underline"
                         >
                           <span className="truncate">{p.title}</span>
-                          <span className="text-[11px] text-[#5B6478] dark:text-[#94A3B8] shrink-0">
+                          <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8] shrink-0">
                             {p.org || resolvePostOrg(p)}
                           </span>
                         </a>
@@ -593,7 +758,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                   {instantSuggestions &&
                     (instantSuggestions.services.length > 0 || instantSuggestions.guides.length > 0) && (
                       <div className="p-2">
-                        <div className="px-2 py-1 text-[11px] font-bold text-[#5B6478] dark:text-[#94A3B8]">
+                        <div className="px-2 py-1 text-[11px] font-bold text-[#64748B] dark:text-[#94A3B8]">
                           Services &amp; Schemes
                         </div>
                         {instantSuggestions.services.map((s) => (
@@ -606,10 +771,10 @@ const PortalHomepage = React.memo(function PortalHomepage({
                               setSearchDropdownOpen(false);
                               onOpenService(s);
                             }}
-                            className="px-2 py-2 rounded-lg hover:bg-[#EEF2FF] dark:hover:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
+                            className="px-2 py-2 rounded-lg hover:bg-[#EEF2FF] dark:hover:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#0F172A] dark:text-white no-underline"
                           >
                             <span className="truncate">{s.name}</span>
-                            <span className="text-[11px] font-bold text-[#2455E6] dark:text-[#60A5FA] shrink-0 tabular-nums">
+                            <span className="text-[11px] font-bold text-[#1D4ED8] dark:text-[#60A5FA] shrink-0 tabular-nums">
                               {typeof s.price === 'number' && s.price > 0 ? `₹${s.price}` : 'Service'}
                             </span>
                           </a>
@@ -625,10 +790,10 @@ const PortalHomepage = React.memo(function PortalHomepage({
                               if (onOpenGuide) onOpenGuide(g.id);
                               else navigate(`/scheme/${g.id}`);
                             }}
-                            className="px-2 py-2 rounded-lg hover:bg-[#EEF2FF] dark:hover:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
+                            className="px-2 py-2 rounded-lg hover:bg-[#EEF2FF] dark:hover:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#0F172A] dark:text-white no-underline"
                           >
                             <span className="truncate">{g.title}</span>
-                            <span className="text-[11px] font-bold text-[#0A6B49] dark:text-[#6EE7B7] shrink-0">
+                            <span className="text-[11px] font-bold text-[#059669] dark:text-[#6EE7B7] shrink-0">
                               Guide
                             </span>
                           </a>
@@ -639,101 +804,53 @@ const PortalHomepage = React.memo(function PortalHomepage({
               )}
             </div>
 
-            {/* Interactive Quick Filter Chips */}
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
-              {HERO_CHIPS.map((chip) => {
-                const active = activeFilterQuery.toLowerCase() === chip.toLowerCase();
+            {/* Popular Quick Filter Pills */}
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pt-0.5">
+              <span className="text-[12px] font-semibold text-[#475569] dark:text-[#94A3B8] shrink-0">
+                Popular
+              </span>
+              {HERO_CHIPS.map(({ label, hideOnXs }) => {
+                const active = activeFilterQuery.toLowerCase() === label.toLowerCase();
                 return (
                   <button
-                    key={chip}
+                    key={label}
                     type="button"
                     onClick={() => {
                       if (active) {
                         setSearchInput('');
                         setActiveFilterQuery('');
                       } else {
-                        applySearchAndJump(chip);
+                        applySearchAndJump(label);
                       }
                     }}
-                    className={`min-h-[36px] px-3 py-1 rounded-lg text-[12px] font-semibold whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
+                    className={`${
+                      hideOnXs ? 'hidden sm:inline-flex' : 'inline-flex'
+                    } items-center min-h-[32px] px-3 py-1 rounded-full text-[12px] font-bold whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
                       active
-                        ? 'bg-[#F59E0B] text-[#101A36] border-[#F59E0B]'
-                        : 'bg-white/12 hover:bg-white/20 text-white border-white/30'
+                        ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                        : 'bg-white/95 dark:bg-[#1E2C4A] hover:bg-white text-[#1E293B] dark:text-slate-100 border-[#DCE5F5] dark:border-[#334873] shadow-[0_1px_3px_rgba(15,23,42,0.04)]'
                     }`}
                   >
-                    {chip}
+                    {label}
                   </button>
                 );
               })}
             </div>
-
-            {/* Application Quick Shortcuts */}
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <a
-                href="/apply"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigate('/apply');
-                }}
-                className="min-h-[40px] px-4 py-2 rounded-[9px] bg-[#F59E0B] hover:bg-[#D97706] text-[#101A36] text-[12.5px] font-bold no-underline inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-              >
-                <span>Apply for Service</span>
-                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-              </a>
-              <a
-                href="/track"
-                onClick={(e) => {
-                  e.preventDefault();
-                  navigate('/track');
-                }}
-                className="min-h-[40px] px-4 py-2 rounded-[9px] bg-white/12 hover:bg-white/20 text-white border border-white/25 text-[12.5px] font-bold no-underline inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
-              >
-                <span>Track Application</span>
-              </a>
-            </div>
           </div>
+
+          {/* Original Dal Lake SVG Scenic Artwork (desktop backdrop + mobile bottom vista) */}
+          <DalLakeHeroArt />
         </section>
-
-        {/* STATS STRIP (Loaded list counts; may differ from full catalog totals) */}
-        <div className="max-w-[1180px] mx-auto px-3 sm:px-4 lg:px-6 -mt-8 lg:mt-7 lg:pb-7 relative z-10">
-          <div
-            className="grid grid-cols-4 gap-2 lg:gap-4"
-            aria-label="Loaded portal counts (reflects currently loaded lists)"
-          >
-            {[
-              { value: String(homepageFeed.verifiedPosts.length), label: 'Loaded Posts' },
-              { value: String(bucketedLists.jobs.length), label: 'Job Updates' },
-              { value: String(bucketedLists.admission.length), label: 'Admissions' },
-              { value: String(services.length), label: 'CSC Services' },
-            ].map((stat) => (
-              <div
-                key={stat.label}
-                className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[12px] py-2.5 lg:py-3 px-1 lg:px-3 text-center"
-              >
-                <div className="text-[15px] lg:text-[18px] font-extrabold text-[#101A36] dark:text-white leading-tight tabular-nums">
-                  {stat.value}
-                </div>
-                <div className="text-[10px] lg:text-[12px] font-semibold text-[#5B6478] dark:text-[#94A3B8] mt-0.5 leading-tight truncate">
-                  {stat.label}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
       </div>
 
       {/* Main Content Container */}
-      <div className="max-w-[1180px] mx-auto p-3 sm:p-4 lg:px-6 lg:py-6 space-y-5 lg:space-y-7">
-        {/* CATEGORIES GRID */}
-        <section aria-labelledby="categories-heading">
-          <h2
-            id="categories-heading"
-            className="text-[15px] lg:text-[17px] font-extrabold text-[#101A36] dark:text-white mb-2.5 m-0"
-          >
-            Browse by Category
-          </h2>
-          <div className="grid grid-cols-4 lg:grid-cols-8 gap-2 lg:gap-3">
-            {CATEGORY_GRID_ITEMS.map(({ id, Icon, accentClass, label, href }) => (
+      <div className="max-w-[1180px] mx-auto px-3 sm:px-4 lg:px-6 pt-4 lg:pt-6 space-y-5 lg:space-y-7">
+        {/* ================================================================== */}
+        {/* 8-CATEGORY PASTEL ICON TILE ROW                                    */}
+        {/* ================================================================== */}
+        <section aria-label="Browse categories">
+          <div className="grid grid-cols-4 lg:grid-cols-8 gap-2.5 lg:gap-3.5">
+            {CATEGORY_GRID_ITEMS.map(({ id, Icon, iconBoxClass, iconColorClass, label, href }) => (
               <a
                 key={id}
                 href={href}
@@ -741,10 +858,14 @@ const PortalHomepage = React.memo(function PortalHomepage({
                   e.preventDefault();
                   navigate(href);
                 }}
-                className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6] rounded-[12px] py-2.5 px-1 min-h-[72px] lg:min-h-[82px] flex flex-col items-center justify-center gap-1.5 no-underline transition-colors"
+                className="group bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#1D4ED8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] rounded-[16px] py-3.5 px-1.5 min-h-[92px] lg:min-h-[104px] flex flex-col items-center justify-center gap-2 no-underline shadow-[0_2px_8px_rgba(15,23,42,0.03)] transition-all"
               >
-                <Icon className={`w-5 h-5 lg:w-[22px] lg:h-[22px] ${accentClass}`} aria-hidden="true" />
-                <span className="text-[11px] lg:text-[12px] font-bold text-[#101A36] dark:text-white leading-tight text-center">
+                <span
+                  className={`w-[42px] h-[42px] lg:w-[44px] lg:h-[44px] rounded-[12px] inline-flex items-center justify-center transition-transform group-hover:scale-105 ${iconBoxClass}`}
+                >
+                  <Icon className={`w-5 h-5 ${iconColorClass}`} aria-hidden="true" />
+                </span>
+                <span className="text-[11.5px] lg:text-[12.5px] font-bold text-[#0F172A] dark:text-white leading-tight text-center">
                   {label}
                 </span>
               </a>
@@ -752,188 +873,208 @@ const PortalHomepage = React.memo(function PortalHomepage({
           </div>
         </section>
 
-        {/* CLOSING SOON STRIP */}
-        {closingSoonChips.length > 0 && (
-          <section
-            aria-label="Closing soon deadlines"
-            className="w-full rounded-[12px] border border-[#E5484D]/35 bg-[#E5484D]/[0.07] dark:bg-[#E5484D]/15 px-3 lg:px-4 py-2 lg:py-2.5 flex items-center gap-2 overflow-x-auto no-scrollbar"
-          >
-            <span className="text-[12px] lg:text-[13px] font-extrabold text-[#C81E24] dark:text-[#FCA5A5] shrink-0 whitespace-nowrap inline-flex items-center gap-1.5">
-              <Clock className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Closing soon:</span>
-            </span>
-            {closingSoonChips.map((d) => (
-              <a
-                key={d.item.id}
-                href={`/post/${d.item.id}`}
-                onClick={(e) => {
-                  e.preventDefault();
-                  onOpenJob(d.item);
-                }}
-                className="min-h-[36px] px-2.5 py-1 bg-white dark:bg-[#16213A] border border-[#E5484D]/30 hover:border-[#E5484D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6] rounded-[8px] inline-flex items-center gap-1.5 text-[11.5px] lg:text-[12px] font-semibold text-[#101A36] dark:text-white whitespace-nowrap shrink-0 no-underline transition-colors"
-              >
-                <span>{formatShortChipTitle(d.item)}</span>
-                <span className="text-[11px] font-bold text-[#C81E24] dark:text-[#FCA5A5] tabular-nums">
-                  · {d.closesToday ? 'Today' : `${Math.max(1, d.daysRemaining)}d`}
-                </span>
-              </a>
-            ))}
-          </section>
-        )}
-
-        {/* MAIN 2-COLUMN DESKTOP AREA (~68% Left / ~32% Sticky Right) */}
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,68fr)_minmax(0,32fr)] gap-5 lg:gap-6 items-start">
+        {/* ================================================================== */}
+        {/* MAIN 2-COLUMN DESKTOP AREA (~66% Left / ~34% Right)                */}
+        {/* ================================================================== */}
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,66fr)_minmax(0,34fr)] gap-5 lg:gap-6 items-start">
           {/* LEFT COLUMN */}
-          <div className="min-w-0 space-y-5 lg:space-y-7">
-            <div className="lg:hidden">
-              <AdSlot />
-            </div>
-
-            {/* LATEST UPDATES */}
-            <section id="latest-updates-section" aria-labelledby="latest-updates-heading" className="scroll-mt-20">
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <h2
-                  id="latest-updates-heading"
-                  className="text-[15px] lg:text-[17px] font-extrabold text-[#101A36] dark:text-white m-0"
-                >
-                  Important Notifications &amp; J&amp;K Updates
-                </h2>
-                <a
-                  href={currentTabConfig.href}
-                  aria-label={`View all ${currentTabConfig.label.toLowerCase()}`}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    navigate(currentTabConfig.href);
-                  }}
-                  className="min-h-[44px] px-2 inline-flex items-center gap-1 text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded whitespace-nowrap"
-                >
-                  <span>View all</span>
-                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </a>
-              </div>
-
-              {activeFilterQuery && (
-                <div className="flex items-center justify-between gap-2 mb-2 px-3 py-1.5 rounded-[10px] bg-[#EEF2FF] dark:bg-[#1E2C4A] border border-[#2455E6]/25 text-[12px]">
-                  <span className="font-semibold text-[#101A36] dark:text-white truncate">
-                    Filtering: <strong>{activeFilterQuery}</strong>
-                  </span>
+          <div className="min-w-0 space-y-5 lg:space-y-6">
+            {/* LATEST UPDATES UNIFIED CARD */}
+            <section
+              id="latest-updates-section"
+              aria-labelledby="latest-updates-heading"
+              className="scroll-mt-20 bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[18px] overflow-hidden shadow-[0_2px_12px_rgba(15,23,42,0.03)]"
+            >
+              <div className="px-4 lg:px-5 pt-4 lg:pt-5 pb-3 border-b border-[#EEF2F7] dark:border-[#283757] space-y-3">
+                {/* Title + Saved Toggle Button */}
+                <div className="flex items-center justify-between gap-2">
+                  <h2
+                    id="latest-updates-heading"
+                    className="text-[18px] lg:text-[20px] font-extrabold text-[#0F172A] dark:text-white tracking-tight m-0"
+                  >
+                    Latest updates
+                  </h2>
                   <button
                     type="button"
-                    onClick={() => {
-                      setSearchInput('');
-                      setActiveFilterQuery('');
-                    }}
-                    className="font-bold text-[#2455E6] dark:text-[#60A5FA] cursor-pointer shrink-0 min-h-[32px] px-1"
+                    aria-pressed={showSavedOnly}
+                    onClick={() => setShowSavedOnly((prev) => !prev)}
+                    className={`min-h-[36px] px-3 rounded-[10px] border text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                      showSavedOnly
+                        ? 'bg-[#1D4ED8] text-white border-[#1D4ED8]'
+                        : 'bg-[#F8FAFC] dark:bg-[#1E2C4A] text-[#334155] dark:text-slate-200 border-[#E3E8F2] dark:border-[#334873] hover:border-[#1D4ED8]/50'
+                    }`}
                   >
-                    Clear
+                    <Bookmark
+                      className={`w-3.5 h-3.5 ${showSavedOnly ? 'fill-current' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      Saved{savedPostIds.length > 0 ? ` (${savedPostIds.length})` : ''}
+                    </span>
                   </button>
                 </div>
-              )}
 
-              {/* Segmented Filter Tabs */}
-              <div
-                role="tablist"
-                aria-label="Latest update categories"
-                className="flex items-center gap-1.5 lg:gap-2 overflow-x-auto no-scrollbar pb-2.5"
-              >
-                {UPDATES_TABS.map((tab, tabIdx) => {
-                  const isActive = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      ref={(el) => {
-                        tabButtonRefs.current[tab.id] = el;
-                      }}
-                      id={`updates-tab-${tab.id}`}
-                      role="tab"
-                      type="button"
-                      tabIndex={isActive ? 0 : -1}
-                      aria-selected={isActive}
-                      aria-controls="latest-updates-tabpanel"
-                      onClick={() => setActiveTab(tab.id)}
-                      onKeyDown={(e) => {
-                        let nextIdx = -1;
-                        if (e.key === 'ArrowRight') nextIdx = (tabIdx + 1) % UPDATES_TABS.length;
-                        else if (e.key === 'ArrowLeft')
-                          nextIdx = (tabIdx - 1 + UPDATES_TABS.length) % UPDATES_TABS.length;
-                        else if (e.key === 'Home') nextIdx = 0;
-                        else if (e.key === 'End') nextIdx = UPDATES_TABS.length - 1;
-                        if (nextIdx >= 0) {
-                          e.preventDefault();
-                          const nextTab = UPDATES_TABS[nextIdx];
-                          setActiveTab(nextTab.id);
-                          tabButtonRefs.current[nextTab.id]?.focus();
-                        }
-                      }}
-                      className={`min-h-[40px] px-3.5 lg:px-4 rounded-lg text-[12px] lg:text-[12.5px] font-bold whitespace-nowrap shrink-0 border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6] ${
-                        isActive
-                          ? 'bg-[#2455E6] text-white border-[#2455E6]'
-                          : 'bg-white dark:bg-[#16213A] text-[#5B6478] dark:text-[#CBD5E1] border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6]/50'
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Single Active List Card */}
-              <div
-                id="latest-updates-tabpanel"
-                role="tabpanel"
-                aria-labelledby={`updates-tab-${activeTab}`}
-                className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] overflow-hidden divide-y divide-[#E3E8F2] dark:divide-[#283757]"
-              >
-                {visibleTabPosts.length > 0 ? (
-                  visibleTabPosts.map((item, idx) => {
-                    const statusLabel = getRowStatusLabel(item);
-                    const org = item.org || resolvePostOrg(item);
-                    return (
-                      <a
-                        key={item.id}
-                        href={`/post/${item.id}`}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          onOpenJob(item);
-                        }}
-                        className={`${
-                          idx >= 5 ? 'hidden lg:flex' : 'flex'
-                        } min-h-[52px] px-3.5 lg:px-4 py-2.5 lg:py-3 items-center justify-between gap-3 hover:bg-[#EEF2FF]/60 dark:hover:bg-[#1E2C4A]/60 transition-colors no-underline`}
-                      >
-                        <div className="flex-1 min-w-0">
-                          <div className="text-[13.5px] font-semibold text-[#101A36] dark:text-[#F1F5F9] leading-snug line-clamp-2">
-                            {item.title}
-                          </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11.5px] text-[#5B6478] dark:text-[#94A3B8] tabular-nums">
-                            <span>{org}</span>
-                            {item.lastDate && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>Last date: {item.lastDate}</span>
-                              </>
-                            )}
-                          </div>
-                        </div>
-                        <span className={`text-[11px] font-bold whitespace-nowrap shrink-0 ${statusLabel.cls}`}>
-                          {statusLabel.label}
-                        </span>
-                      </a>
-                    );
-                  })
-                ) : (
-                  <div className="px-4 py-6 text-center space-y-2">
-                    <p className="text-[13px] font-semibold text-[#101A36] dark:text-white m-0">
-                      No updates found matching &ldquo;{activeFilterQuery}&rdquo; under {currentTabConfig.label}.
-                    </p>
+                {activeFilterQuery && (
+                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-[10px] bg-[#EEF4FF] dark:bg-[#1E2C4A] border border-[#1D4ED8]/25 text-[12px]">
+                    <span className="font-semibold text-[#0F172A] dark:text-white truncate">
+                      Filtering: <strong>{activeFilterQuery}</strong>
+                    </span>
                     <button
                       type="button"
                       onClick={() => {
                         setSearchInput('');
                         setActiveFilterQuery('');
                       }}
-                      className="min-h-[36px] px-3 rounded-lg bg-[#EEF2FF] dark:bg-[#1E2C4A] text-[12px] font-bold text-[#2455E6] dark:text-[#60A5FA] cursor-pointer"
+                      className="font-bold text-[#1D4ED8] dark:text-[#60A5FA] cursor-pointer shrink-0 min-h-[32px] px-1"
                     >
-                      Reset filter
+                      Clear
+                    </button>
+                  </div>
+                )}
+
+                {/* Segmented Pill Filter Tabs */}
+                <div
+                  role="tablist"
+                  aria-label="Latest update categories"
+                  className="flex items-center gap-1.5 lg:gap-2 overflow-x-auto no-scrollbar pb-0.5"
+                >
+                  {UPDATES_TABS.map((tab, tabIdx) => {
+                    const isActive = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        ref={(el) => {
+                          tabButtonRefs.current[tab.id] = el;
+                        }}
+                        id={`updates-tab-${tab.id}`}
+                        role="tab"
+                        type="button"
+                        tabIndex={isActive ? 0 : -1}
+                        aria-selected={isActive}
+                        aria-controls="latest-updates-tabpanel"
+                        onClick={() => setActiveTab(tab.id)}
+                        onKeyDown={(e) => {
+                          let nextIdx = -1;
+                          if (e.key === 'ArrowRight') nextIdx = (tabIdx + 1) % UPDATES_TABS.length;
+                          else if (e.key === 'ArrowLeft')
+                            nextIdx = (tabIdx - 1 + UPDATES_TABS.length) % UPDATES_TABS.length;
+                          else if (e.key === 'Home') nextIdx = 0;
+                          else if (e.key === 'End') nextIdx = UPDATES_TABS.length - 1;
+                          if (nextIdx >= 0) {
+                            e.preventDefault();
+                            const nextTab = UPDATES_TABS[nextIdx];
+                            setActiveTab(nextTab.id);
+                            tabButtonRefs.current[nextTab.id]?.focus();
+                          }
+                        }}
+                        className={`min-h-[34px] px-3.5 rounded-full text-[12px] lg:text-[12.5px] font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1D4ED8] ${
+                          isActive
+                            ? 'bg-[#1D4ED8] text-white'
+                            : 'bg-[#F4F6FB] dark:bg-[#1E2C4A] text-[#475569] dark:text-[#CBD5E1] hover:bg-[#E8EEF9] dark:hover:bg-[#293B61]'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Tab Panel Feed List */}
+              <div
+                id="latest-updates-tabpanel"
+                role="tabpanel"
+                aria-labelledby={`updates-tab-${activeTab}`}
+                className="divide-y divide-[#EEF2F7] dark:divide-[#283757]"
+              >
+                {visibleTabPosts.length > 0 ? (
+                  visibleTabPosts.map((item, idx) => {
+                    const org = item.org || resolvePostOrg(item);
+                    const dateText = item.postDate || item.documentDate || item.lastDate;
+                    const vis = getRowCategoryVisual(item);
+                    const RowIcon = vis.Icon;
+                    const isSaved = savedPostIdSet.has(item.id);
+
+                    return (
+                      <div
+                        key={item.id}
+                        className={`${
+                          idx >= 6 ? 'hidden lg:flex' : 'flex'
+                        } min-h-[60px] px-4 lg:px-5 py-3 items-center justify-between gap-3 hover:bg-[#F8FAFF] dark:hover:bg-[#1E2C4A]/50 transition-colors`}
+                      >
+                        <a
+                          href={`/post/${item.id}`}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            onOpenJob(item);
+                          }}
+                          className="flex-1 min-w-0 flex items-center gap-3 no-underline"
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`w-9 h-9 rounded-[10px] inline-flex items-center justify-center shrink-0 ${vis.iconBoxClass}`}
+                          >
+                            <RowIcon className={`w-4 h-4 ${vis.iconColorClass}`} />
+                          </span>
+                          <div className="flex-1 min-w-0">
+                            <div className="text-[13.5px] lg:text-[14px] font-bold text-[#0F172A] dark:text-[#F1F5F9] leading-snug line-clamp-2">
+                              {item.title}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11.5px] text-[#64748B] dark:text-[#94A3B8] tabular-nums">
+                              <span>{org}</span>
+                              {dateText && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{dateText}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </a>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span
+                            className={`hidden sm:inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold whitespace-nowrap ${vis.badgeClass}`}
+                          >
+                            {vis.label}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={(e) => toggleSavePost(item.id, e)}
+                            aria-label={isSaved ? `Remove ${item.title} from saved` : `Save ${item.title}`}
+                            aria-pressed={isSaved}
+                            className={`min-w-[34px] min-h-[34px] rounded-lg inline-flex items-center justify-center cursor-pointer transition-colors ${
+                              isSaved
+                                ? 'text-[#1D4ED8] dark:text-[#60A5FA] bg-[#EEF4FF] dark:bg-[#1D4ED8]/20'
+                                : 'text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-white hover:bg-[#F1F5F9] dark:hover:bg-[#1E2C4A]'
+                            }`}
+                          >
+                            <Bookmark
+                              className={`w-4 h-4 ${isSaved ? 'fill-current' : ''}`}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                ) : (
+                  <div className="px-4 py-8 text-center space-y-2.5">
+                    <p className="text-[13.5px] font-semibold text-[#0F172A] dark:text-white m-0">
+                      {showSavedOnly
+                        ? 'No saved notifications yet. Click the bookmark icon on any update to save it here.'
+                        : `No updates found matching "${activeFilterQuery}" under ${currentTabConfig.label}.`}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSavedOnly(false);
+                        setSearchInput('');
+                        setActiveFilterQuery('');
+                      }}
+                      className="min-h-[36px] px-3.5 rounded-lg bg-[#EEF4FF] dark:bg-[#1E2C4A] text-[12px] font-bold text-[#1D4ED8] dark:text-[#60A5FA] cursor-pointer"
+                    >
+                      {showSavedOnly ? 'Show all updates' : 'Reset filter'}
                     </button>
                   </div>
                 )}
@@ -944,80 +1085,136 @@ const PortalHomepage = React.memo(function PortalHomepage({
                     e.preventDefault();
                     navigate(currentTabConfig.href);
                   }}
-                  className="min-h-[44px] px-3.5 py-2 flex items-center justify-center gap-1.5 text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] hover:bg-[#EEF2FF]/40 dark:hover:bg-[#1E2C4A]/40 no-underline transition-colors"
+                  className="min-h-[46px] px-4 py-2 flex items-center justify-center gap-1.5 text-[13px] font-bold text-[#1D4ED8] dark:text-[#60A5FA] hover:bg-[#F8FAFF] dark:hover:bg-[#1E2C4A]/40 no-underline transition-colors"
                 >
                   <span>{currentTabConfig.viewAllLabel}</span>
                   <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
               </div>
+            </section>
 
-              {/* Matching Services / Schemes / Tools when Search Query is Active */}
-              {extraSearchMatches && (
-                <div className="mt-3 bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] p-3 space-y-2">
-                  <div className="text-[12px] font-bold text-[#5B6478] dark:text-[#94A3B8]">
-                    Matching Services, Schemes &amp; Tools
-                  </div>
-                  <div className="space-y-1.5">
-                    {extraSearchMatches.schemes.map((scheme) => (
-                      <a
-                        key={scheme.id}
-                        href={`/scheme/${scheme.id}`}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          if (onOpenGuide) onOpenGuide(scheme.id);
-                          else navigate(`/scheme/${scheme.id}`);
-                        }}
-                        className="min-h-[40px] px-3 py-1.5 rounded-[10px] bg-[#F4F6FB] dark:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
-                      >
-                        <span className="truncate">{scheme.title}</span>
-                        <span className="text-[11px] font-bold text-[#0A6B49] dark:text-[#6EE7B7] shrink-0">
-                          Scheme Guide
-                        </span>
-                      </a>
-                    ))}
-                    {extraSearchMatches.services.map((svc) => (
-                      <a
-                        key={svc.id}
-                        href={`/service/${svc.id}`}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          onOpenService(svc);
-                        }}
-                        className="min-h-[40px] px-3 py-1.5 rounded-[10px] bg-[#F4F6FB] dark:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
-                      >
-                        <span className="truncate">{svc.name}</span>
-                        <span className="text-[11px] font-bold text-[#2455E6] dark:text-[#93C5FD] shrink-0">
-                          CSC Service
-                        </span>
-                      </a>
-                    ))}
-                    {extraSearchMatches.tools.map((tool) => (
-                      <a
-                        key={tool.id}
-                        href={`/tools/${tool.id}`}
-                        onClick={(e) => {
-                          e.preventDefault();
-                          navigate(`/tools/${tool.id}`);
-                        }}
-                        className="min-h-[40px] px-3 py-1.5 rounded-[10px] bg-[#F4F6FB] dark:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
-                      >
-                        <span className="truncate">{tool.name}</span>
-                        <span className="text-[11px] font-bold text-[#92400E] dark:text-[#FCD34D] shrink-0">
-                          Tool
-                        </span>
-                      </a>
-                    ))}
-                  </div>
+            {/* Matching Services / Schemes / Tools when Search Query is Active */}
+            {extraSearchMatches && (
+              <div className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[16px] p-3.5 space-y-2">
+                <div className="text-[12px] font-bold text-[#64748B] dark:text-[#94A3B8]">
+                  Matching Services, Schemes &amp; Tools
                 </div>
-              )}
+                <div className="space-y-1.5">
+                  {extraSearchMatches.schemes.map((scheme) => (
+                    <a
+                      key={scheme.id}
+                      href={`/scheme/${scheme.id}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        if (onOpenGuide) onOpenGuide(scheme.id);
+                        else navigate(`/scheme/${scheme.id}`);
+                      }}
+                      className="min-h-[40px] px-3 py-1.5 rounded-[10px] bg-[#F4F6FB] dark:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#0F172A] dark:text-white no-underline"
+                    >
+                      <span className="truncate">{scheme.title}</span>
+                      <span className="text-[11px] font-bold text-[#059669] dark:text-[#6EE7B7] shrink-0">
+                        Scheme Guide
+                      </span>
+                    </a>
+                  ))}
+                  {extraSearchMatches.services.map((svc) => (
+                    <a
+                      key={svc.id}
+                      href={`/service/${svc.id}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onOpenService(svc);
+                      }}
+                      className="min-h-[40px] px-3 py-1.5 rounded-[10px] bg-[#F4F6FB] dark:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#0F172A] dark:text-white no-underline"
+                    >
+                      <span className="truncate">{svc.name}</span>
+                      <span className="text-[11px] font-bold text-[#1D4ED8] dark:text-[#93C5FD] shrink-0">
+                        CSC Service
+                      </span>
+                    </a>
+                  ))}
+                  {extraSearchMatches.tools.map((tool) => (
+                    <a
+                      key={tool.id}
+                      href={`/tools/${tool.id}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        navigate(`/tools/${tool.id}`);
+                      }}
+                      className="min-h-[40px] px-3 py-1.5 rounded-[10px] bg-[#F4F6FB] dark:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#0F172A] dark:text-white no-underline"
+                    >
+                      <span className="truncate">{tool.name}</span>
+                      <span className="text-[11px] font-bold text-[#B45309] dark:text-[#FCD34D] shrink-0">
+                        Tool
+                      </span>
+                    </a>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="lg:hidden">
+              <AdSlot />
+            </div>
+
+            {/* Citizen Quick Shortcuts + Live Feed Summary Bar */}
+            <section
+              aria-label="Citizen application shortcuts and loaded feed summary"
+              className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[16px] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
+            >
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-[#475569] dark:text-[#CBD5E1] tabular-nums">
+                <span>
+                  <strong className="text-[#0F172A] dark:text-white font-extrabold">
+                    {homepageFeed.verifiedPosts.length}
+                  </strong>{' '}
+                  Loaded Posts
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  <strong className="text-[#0F172A] dark:text-white font-extrabold">
+                    {bucketedLists.jobs.length}
+                  </strong>{' '}
+                  Job Updates
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  <strong className="text-[#0F172A] dark:text-white font-extrabold">
+                    {services.length}
+                  </strong>{' '}
+                  CSC Services
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <a
+                  href="/apply"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate('/apply');
+                  }}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-[10px] bg-[#1D4ED8] hover:bg-[#1E40AF] text-white text-[12.5px] font-bold no-underline inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                >
+                  <span>Apply for Service</span>
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </a>
+                <a
+                  href="/track"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate('/track');
+                  }}
+                  className="min-h-[38px] px-3.5 py-1.5 rounded-[10px] bg-[#F4F6FB] dark:bg-[#1E2C4A] hover:bg-[#E8EEF9] text-[#0F172A] dark:text-white border border-[#E3E8F2] dark:border-[#334873] text-[12.5px] font-bold no-underline inline-flex items-center transition-colors whitespace-nowrap"
+                >
+                  <span>Track Application</span>
+                </a>
+              </div>
             </section>
 
             {/* CSC DIGITAL SERVICES */}
             <section aria-labelledby="csc-services-heading">
-              <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center justify-between gap-2 mb-2.5">
                 <h2
                   id="csc-services-heading"
-                  className="text-[15px] lg:text-[17px] font-extrabold text-[#101A36] dark:text-white m-0"
+                  className="text-[16px] lg:text-[18px] font-extrabold text-[#0F172A] dark:text-white m-0"
                 >
                   CSC Digital Services
                 </h2>
@@ -1028,9 +1225,9 @@ const PortalHomepage = React.memo(function PortalHomepage({
                     e.preventDefault();
                     navigate('/services');
                   }}
-                  className="min-h-[44px] px-2 inline-flex items-center gap-1 text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded whitespace-nowrap"
+                  className="min-h-[40px] px-2 inline-flex items-center gap-1 text-[12.5px] lg:text-[13px] font-bold text-[#1D4ED8] dark:text-[#60A5FA] no-underline hover:underline rounded whitespace-nowrap"
                 >
-                  <span>All 76 services</span>
+                  <span>All {services.length || 76} services</span>
                   <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
               </div>
@@ -1052,21 +1249,23 @@ const PortalHomepage = React.memo(function PortalHomepage({
                         e.preventDefault();
                         onOpenService(svc);
                       }}
-                      className="w-[144px] shrink-0 lg:w-auto lg:shrink bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] rounded-[12px] p-3 flex flex-col justify-between gap-2 no-underline transition-colors"
+                      className="w-[144px] shrink-0 lg:w-auto lg:shrink bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#1D4ED8] rounded-[14px] p-3 flex flex-col justify-between gap-2 no-underline shadow-[0_1px_4px_rgba(15,23,42,0.02)] transition-colors"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <Icon className="w-5 h-5 text-[#2455E6] dark:text-[#60A5FA]" aria-hidden="true" />
+                        <span className="w-8 h-8 rounded-[9px] bg-[#EAF1FF] dark:bg-[#1D4ED8]/20 inline-flex items-center justify-center">
+                          <Icon className="w-4 h-4 text-[#1D4ED8] dark:text-[#60A5FA]" aria-hidden="true" />
+                        </span>
                         {priceLabel && (
-                          <span className="text-[11px] font-bold text-[#0A6B49] dark:text-[#6EE7B7] tabular-nums">
+                          <span className="text-[11px] font-bold text-[#059669] dark:text-[#6EE7B7] tabular-nums">
                             {priceLabel}
                           </span>
                         )}
                       </div>
                       <div className="space-y-0.5">
-                        <div className="text-[13px] font-bold text-[#101A36] dark:text-white leading-tight line-clamp-2">
+                        <div className="text-[13px] font-bold text-[#0F172A] dark:text-white leading-tight line-clamp-2">
                           {meta.shortTitle}
                         </div>
-                        <div className="text-[11px] text-[#5B6478] dark:text-[#94A3B8] leading-snug line-clamp-2">
+                        <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8] leading-snug line-clamp-2">
                           {meta.shortDesc}
                           {svc.estimatedTime ? ` · ${svc.estimatedTime}` : ''}
                         </div>
@@ -1079,10 +1278,10 @@ const PortalHomepage = React.memo(function PortalHomepage({
 
             {/* FREE DOCUMENT TOOLS */}
             <section aria-labelledby="free-tools-heading">
-              <div className="flex items-center justify-between gap-2 mb-2">
+              <div className="flex items-center justify-between gap-2 mb-2.5">
                 <h2
                   id="free-tools-heading"
-                  className="text-[15px] lg:text-[17px] font-extrabold text-[#101A36] dark:text-white m-0"
+                  className="text-[16px] lg:text-[18px] font-extrabold text-[#0F172A] dark:text-white m-0"
                 >
                   Free Document Tools
                 </h2>
@@ -1093,7 +1292,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                     e.preventDefault();
                     navigate('/tools');
                   }}
-                  className="min-h-[44px] px-2 inline-flex items-center gap-1 text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded whitespace-nowrap"
+                  className="min-h-[40px] px-2 inline-flex items-center gap-1 text-[12.5px] lg:text-[13px] font-bold text-[#1D4ED8] dark:text-[#60A5FA] no-underline hover:underline rounded whitespace-nowrap"
                 >
                   <span>All tools</span>
                   <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1116,14 +1315,14 @@ const PortalHomepage = React.memo(function PortalHomepage({
                         e.preventDefault();
                         navigate(`/tools/${tool.id}`);
                       }}
-                      className="w-[140px] shrink-0 lg:w-auto lg:shrink bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] rounded-[12px] p-3 flex flex-col justify-between gap-2 no-underline transition-colors"
+                      className="w-[140px] shrink-0 lg:w-auto lg:shrink bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#1D4ED8] rounded-[14px] p-3 flex flex-col justify-between gap-2 no-underline shadow-[0_1px_4px_rgba(15,23,42,0.02)] transition-colors"
                     >
-                      <Icon className="w-5 h-5 text-[#101A36] dark:text-[#CBD5E1]" aria-hidden="true" />
+                      <Icon className="w-5 h-5 text-[#1E293B] dark:text-[#CBD5E1]" aria-hidden="true" />
                       <div className="space-y-0.5">
-                        <div className="text-[13px] font-bold text-[#101A36] dark:text-white leading-tight line-clamp-2">
+                        <div className="text-[13px] font-bold text-[#0F172A] dark:text-white leading-tight line-clamp-2">
                           {meta.shortTitle}
                         </div>
-                        <div className="text-[11px] text-[#5B6478] dark:text-[#94A3B8] leading-snug line-clamp-2">
+                        <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8] leading-snug line-clamp-2">
                           {meta.shortDesc}
                         </div>
                       </div>
@@ -1137,14 +1336,14 @@ const PortalHomepage = React.memo(function PortalHomepage({
                     e.preventDefault();
                     navigate('/calculators');
                   }}
-                  className="w-[140px] shrink-0 lg:w-auto lg:shrink bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] rounded-[12px] p-3 flex flex-col justify-between gap-2 no-underline transition-colors"
+                  className="w-[140px] shrink-0 lg:w-auto lg:shrink bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#1D4ED8] rounded-[14px] p-3 flex flex-col justify-between gap-2 no-underline shadow-[0_1px_4px_rgba(15,23,42,0.02)] transition-colors"
                 >
-                  <Calculator className="w-5 h-5 text-[#2455E6] dark:text-[#60A5FA]" aria-hidden="true" />
+                  <Calculator className="w-5 h-5 text-[#1D4ED8] dark:text-[#60A5FA]" aria-hidden="true" />
                   <div className="space-y-0.5">
-                    <div className="text-[13px] font-bold text-[#101A36] dark:text-white leading-tight line-clamp-2">
+                    <div className="text-[13px] font-bold text-[#0F172A] dark:text-white leading-tight line-clamp-2">
                       Age Calculator
                     </div>
-                    <div className="text-[11px] text-[#5B6478] dark:text-[#94A3B8] leading-snug line-clamp-2">
+                    <div className="text-[11px] text-[#64748B] dark:text-[#94A3B8] leading-snug line-clamp-2">
                       JKSSB &amp; SSC
                     </div>
                   </div>
@@ -1155,10 +1354,10 @@ const PortalHomepage = React.memo(function PortalHomepage({
             {/* GUIDES & SCHEMES */}
             {featuredGuides.length > 0 && (
               <section aria-labelledby="guides-schemes-heading">
-                <div className="flex items-center justify-between gap-2 mb-2">
+                <div className="flex items-center justify-between gap-2 mb-2.5">
                   <h2
                     id="guides-schemes-heading"
-                    className="text-[15px] lg:text-[17px] font-extrabold text-[#101A36] dark:text-white m-0"
+                    className="text-[16px] lg:text-[18px] font-extrabold text-[#0F172A] dark:text-white m-0"
                   >
                     Guides &amp; Schemes
                   </h2>
@@ -1168,7 +1367,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                       e.preventDefault();
                       navigate('/schemes');
                     }}
-                    className="min-h-[44px] px-2 inline-flex items-center gap-1 text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded whitespace-nowrap"
+                    className="min-h-[40px] px-2 inline-flex items-center gap-1 text-[12.5px] lg:text-[13px] font-bold text-[#1D4ED8] dark:text-[#60A5FA] no-underline hover:underline rounded whitespace-nowrap"
                   >
                     <span>All guides</span>
                     <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1184,13 +1383,13 @@ const PortalHomepage = React.memo(function PortalHomepage({
                         if (onOpenGuide) onOpenGuide(guide.id);
                         else navigate(`/scheme/${guide.id}`);
                       }}
-                      className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] rounded-[12px] p-3.5 space-y-1.5 no-underline transition-colors"
+                      className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#1D4ED8] rounded-[14px] p-3.5 space-y-1.5 no-underline shadow-[0_1px_4px_rgba(15,23,42,0.02)] transition-colors"
                     >
-                      <div className="text-[11px] font-semibold text-[#5B6478] dark:text-[#94A3B8]">
+                      <div className="text-[11px] font-semibold text-[#64748B] dark:text-[#94A3B8]">
                         {guide.category}
                         {guide.readTime ? ` · ${guide.readTime}` : ''}
                       </div>
-                      <h3 className="text-[13.5px] font-bold text-[#101A36] dark:text-white leading-snug m-0 line-clamp-2">
+                      <h3 className="text-[13.5px] font-bold text-[#0F172A] dark:text-white leading-snug m-0 line-clamp-2">
                         {guide.title}
                       </h3>
                       <p className="text-[12px] text-[#475569] dark:text-[#CBD5E1] leading-relaxed m-0 line-clamp-2">
@@ -1210,65 +1409,77 @@ const PortalHomepage = React.memo(function PortalHomepage({
           {/* RIGHT SIDEBAR (Sticky on Desktop >=1024px) */}
           <aside
             aria-label="Closing deadlines, alerts and portal trust summary"
-            className="space-y-4 lg:sticky lg:top-[96px]"
+            className="space-y-5 lg:sticky lg:top-[96px]"
           >
-            {/* 1. Desktop Closing Soon List */}
+            {/* 1. Closing Soon Card with Peach Date Badges (Visible on Desktop & Mobile) */}
             {closingSoonSidebarList.length > 0 && (
               <section
                 aria-labelledby="sidebar-closing-heading"
-                className="hidden lg:block bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] overflow-hidden"
+                className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[18px] overflow-hidden shadow-[0_2px_12px_rgba(15,23,42,0.03)]"
               >
-                <div className="px-4 py-3 border-b border-[#E3E8F2] dark:border-[#283757] flex items-center justify-between gap-2">
+                <div className="px-4 lg:px-5 pt-4 pb-3 border-b border-[#EEF2F7] dark:border-[#283757] flex items-center gap-2">
+                  <CalendarClock className="w-4 h-4 text-[#EA580C] dark:text-[#FB923C] shrink-0" aria-hidden="true" />
                   <h2
                     id="sidebar-closing-heading"
-                    className="text-[14.5px] font-extrabold text-[#101A36] dark:text-white m-0 inline-flex items-center gap-1.5"
+                    className="text-[16px] lg:text-[17px] font-extrabold text-[#0F172A] dark:text-white m-0"
                   >
-                    <Clock className="w-4 h-4 text-[#C81E24] dark:text-[#FCA5A5]" aria-hidden="true" />
-                    <span>Closing soon</span>
+                    Closing soon
                   </h2>
-                  <a
-                    href="/deadlines"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      navigate('/deadlines');
-                    }}
-                    className="text-[12px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline whitespace-nowrap"
-                  >
-                    All deadlines →
-                  </a>
                 </div>
-                <div className="divide-y divide-[#E3E8F2] dark:divide-[#283757]">
-                  {closingSoonSidebarList.map((d) => (
-                    <a
-                      key={d.item.id}
-                      href={`/post/${d.item.id}`}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        onOpenJob(d.item);
-                      }}
-                      className="px-4 py-2.5 flex items-start justify-between gap-2.5 hover:bg-[#EEF2FF]/60 dark:hover:bg-[#1E2C4A]/60 transition-colors no-underline"
-                    >
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="text-[12.5px] font-semibold text-[#101A36] dark:text-[#F1F5F9] leading-snug line-clamp-2">
-                          {d.item.title}
+                <div className="divide-y divide-[#EEF2F7] dark:divide-[#283757]">
+                  {closingSoonSidebarList.map((d) => {
+                    const tile = parseDeadlineTile(d.closingDate || d.item.lastDate);
+                    return (
+                      <a
+                        key={d.item.id}
+                        href={`/post/${d.item.id}`}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          onOpenJob(d.item);
+                        }}
+                        className="px-4 lg:px-5 py-3 flex items-center gap-3 hover:bg-[#F8FAFF] dark:hover:bg-[#1E2C4A]/50 transition-colors no-underline"
+                      >
+                        <div
+                          aria-hidden="true"
+                          className="w-[46px] h-[46px] rounded-[11px] bg-[#FFF1EB] dark:bg-[#9A3412]/25 border border-[#FED7C7] dark:border-[#EA580C]/35 flex flex-col items-center justify-center shrink-0 tabular-nums"
+                        >
+                          <span className="text-[15px] font-extrabold text-[#C2410C] dark:text-[#FDBA74] leading-none">
+                            {tile.day}
+                          </span>
+                          <span className="text-[9.5px] font-bold uppercase tracking-wider text-[#EA580C] dark:text-[#FB923C] mt-0.5 leading-none">
+                            {tile.month}
+                          </span>
                         </div>
-                        <div className="text-[11px] text-[#5B6478] dark:text-[#94A3B8] truncate tabular-nums">
-                          {d.institution} · {d.closingDate}
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="text-[13px] font-bold text-[#0F172A] dark:text-[#F1F5F9] leading-snug line-clamp-2">
+                            {d.item.title}
+                          </div>
+                          <div className="text-[11.5px] text-[#64748B] dark:text-[#94A3B8] truncate tabular-nums">
+                            {d.institution} · {d.closesToday ? 'Closes today' : `${Math.max(1, d.daysRemaining)}d left`}
+                          </div>
                         </div>
-                      </div>
-                      <span className="text-[11px] font-bold text-[#C81E24] dark:text-[#FCA5A5] shrink-0 tabular-nums mt-0.5">
-                        {d.closesToday ? 'Today' : `${Math.max(1, d.daysRemaining)}d left`}
-                      </span>
-                    </a>
-                  ))}
+                      </a>
+                    );
+                  })}
                 </div>
+                <a
+                  href="/deadlines"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate('/deadlines');
+                  }}
+                  className="min-h-[44px] px-4 py-2 border-t border-[#EEF2F7] dark:border-[#283757] flex items-center justify-center gap-1.5 text-[12.5px] font-bold text-[#1D4ED8] dark:text-[#60A5FA] hover:bg-[#F8FAFF] dark:hover:bg-[#1E2C4A]/40 no-underline transition-colors"
+                >
+                  <span>View all deadlines</span>
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </a>
               </section>
             )}
 
             {/* 2. Navy WhatsApp + Telegram CTA Card */}
             <section
               aria-label="Free job and result alerts"
-              className="bg-[#101A36] text-white rounded-[14px] p-4 space-y-3"
+              className="bg-[#0F172A] text-white rounded-[18px] p-4 lg:p-5 space-y-3"
             >
               <div className="space-y-1">
                 <h2 className="text-[15px] font-extrabold text-white m-0 leading-snug">
@@ -1284,7 +1495,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                   href={alertsConfig.whatsappUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="min-h-[44px] px-3 py-2 rounded-[10px] bg-[#047857] hover:bg-[#065F46] text-white font-bold text-[12px] inline-flex items-center justify-center gap-1.5 no-underline transition-colors"
+                  className="min-h-[44px] px-3 py-2 rounded-[10px] bg-[#059669] hover:bg-[#047857] text-white font-bold text-[12px] inline-flex items-center justify-center gap-1.5 no-underline transition-colors"
                 >
                   <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>
@@ -1317,10 +1528,10 @@ const PortalHomepage = React.memo(function PortalHomepage({
             {/* 3. Trust & Transparency Verification Card */}
             <section
               aria-labelledby="trust-transparency-heading"
-              className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] p-4 space-y-2"
+              className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[18px] p-4 lg:p-5 space-y-2 shadow-[0_2px_10px_rgba(15,23,42,0.03)]"
             >
-              <div className="flex items-center gap-2 text-[#101A36] dark:text-white">
-                <ShieldCheck className="w-4 h-4 text-[#0F9D6B] shrink-0" aria-hidden="true" />
+              <div className="flex items-center gap-2 text-[#0F172A] dark:text-white">
+                <ShieldCheck className="w-4 h-4 text-[#059669] shrink-0" aria-hidden="true" />
                 <h2 id="trust-transparency-heading" className="text-[14px] font-extrabold m-0">
                   Trust &amp; Transparency
                 </h2>
@@ -1336,7 +1547,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                     e.preventDefault();
                     navigate('/editorial-policy');
                   }}
-                  className="text-[#2455E6] dark:text-[#60A5FA] hover:underline no-underline"
+                  className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline no-underline"
                 >
                   Editorial Policy →
                 </a>
@@ -1346,7 +1557,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                     e.preventDefault();
                     navigate('/about-us');
                   }}
-                  className="text-[#2455E6] dark:text-[#60A5FA] hover:underline no-underline"
+                  className="text-[#1D4ED8] dark:text-[#60A5FA] hover:underline no-underline"
                 >
                   About CSC DOST →
                 </a>
@@ -1362,12 +1573,12 @@ const PortalHomepage = React.memo(function PortalHomepage({
             <section aria-labelledby="homepage-faq-heading">
               <h2
                 id="homepage-faq-heading"
-                className="text-[15px] font-extrabold text-[#101A36] dark:text-white mb-2 m-0"
+                className="text-[15px] font-extrabold text-[#0F172A] dark:text-white mb-2 m-0"
               >
                 Quick FAQ
               </h2>
 
-              <div className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] overflow-hidden divide-y divide-[#E3E8F2] dark:divide-[#283757]">
+              <div className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[18px] overflow-hidden divide-y divide-[#EEF2F7] dark:divide-[#283757] shadow-[0_2px_10px_rgba(15,23,42,0.03)]">
                 {HOMEPAGE_FAQS.map((faq, idx) => {
                   const isOpen = openFaqIdx === idx;
                   return (
@@ -1376,20 +1587,20 @@ const PortalHomepage = React.memo(function PortalHomepage({
                         type="button"
                         aria-expanded={isOpen}
                         onClick={() => setOpenFaqIdx(isOpen ? null : idx)}
-                        className="w-full min-h-[44px] px-3.5 py-3 flex items-center justify-between gap-2 text-start cursor-pointer hover:bg-[#F4F6FB]/70 dark:hover:bg-[#1E2C4A]/50 transition-colors"
+                        className="w-full min-h-[44px] px-4 py-3 flex items-center justify-between gap-2 text-start cursor-pointer hover:bg-[#F8FAFF] dark:hover:bg-[#1E2C4A]/50 transition-colors"
                       >
-                        <span className="text-[13px] font-bold text-[#101A36] dark:text-white leading-snug">
+                        <span className="text-[13px] font-bold text-[#0F172A] dark:text-white leading-snug">
                           {faq.q}
                         </span>
                         <ChevronDown
-                          className={`w-4 h-4 text-[#5B6478] dark:text-[#94A3B8] shrink-0 transition-transform ${
+                          className={`w-4 h-4 text-[#64748B] dark:text-[#94A3B8] shrink-0 transition-transform ${
                             isOpen ? 'rotate-180' : ''
                           }`}
                           aria-hidden="true"
                         />
                       </button>
                       {isOpen && (
-                        <p className="px-3.5 pb-3 pt-0 text-[12.5px] text-[#5B6478] dark:text-[#CBD5E1] leading-relaxed m-0">
+                        <p className="px-4 pb-3 pt-0 text-[12.5px] text-[#475569] dark:text-[#CBD5E1] leading-relaxed m-0">
                           {faq.a}
                         </p>
                       )}
