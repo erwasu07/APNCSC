@@ -101,6 +101,7 @@ import {
   fetchWithTrustedTls,
   attemptVerifiedAiaIntermediateResolution,
 } from './tlsTrust';
+import { enqueuePublishedArticleForSocial } from './social/scheduler';
 import crypto from 'crypto';
 
 // Transparent, honest updater User-Agent without URL pattern (avoids false WAF blocks on NIC S3WaaS / UPSC while respecting robots.txt)
@@ -5128,6 +5129,16 @@ async function finalizeAutoSyncRun(params: {
         }
       }
       committedMutationsThisRun++;
+      if (publicationStatus === 'published') {
+        enqueuePublishedArticleForSocial({
+          article: newPost,
+          triggerSource: 'auto_sync',
+          isFirstPublish: true,
+          actor: 'Auto-Sync Updater',
+        }).catch((err: any) => {
+          console.warn('[SocialQueue] Auto-Sync enqueue warning:', err?.message || err);
+        });
+      }
     }
 
     // Update in-run corpus so later items in the SAME run (even in dry-run!) catch cross-portal duplicates

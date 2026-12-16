@@ -228,6 +228,7 @@ interface DatabaseSchema {
   autoSyncDeferredRetries?: AutoSyncDeferredRetryRecord[];
   draftLifecycleLog?: DraftLifecycleEvent[];
   adsensePageControls?: Record<string, AdsensePageControlRecord>;
+  socialAutomation?: Record<string, any>;
 }
 
 export interface AdsensePageControlRecord {
@@ -449,6 +450,7 @@ function normalizeLoadedDb(parsed: any): DatabaseSchema {
   if (!Array.isArray(parsed.autoSyncDeferredRetries)) parsed.autoSyncDeferredRetries = [];
   if (!Array.isArray(parsed.draftLifecycleLog)) parsed.draftLifecycleLog = [];
   if (!parsed.adsensePageControls || typeof parsed.adsensePageControls !== 'object') parsed.adsensePageControls = {};
+  if (!parsed.socialAutomation || typeof parsed.socialAutomation !== 'object') parsed.socialAutomation = {};
 
   // Normalize legacy placeholder settings email on disk to urnxtfd@gmail.com
   const curEmail = String(parsed.settings?.email || '').trim().toLowerCase();

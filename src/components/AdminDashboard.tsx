@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { Suspense, useState, useEffect, useRef, useMemo } from 'react';
 import { db, auth } from '../lib/firebase';
 import {
   uploadReceiptFileToSupabase,
@@ -77,7 +77,8 @@ import {
   Activity,
   BookOpen,
   Server,
-  ChevronDown
+  ChevronDown,
+  Share2
 } from 'lucide-react';
 import WhatsAppBroadcaster from './WhatsAppBroadcaster';
 import AdminThumbnailGeneratorStudio from './AdminThumbnailGeneratorStudio';
@@ -91,6 +92,8 @@ import AdminFormArticlesTab from './AdminFormArticlesTab';
 import AdminPayuTransactionsTab from './AdminPayuTransactionsTab';
 import AdminAdsenseSeoTab from './AdminAdsenseSeoTab';
 import AdminSystemHealthTab from './AdminSystemHealthTab';
+
+const AdminSocialAutomationTab = React.lazy(() => import('./AdminSocialAutomationTab'));
 
 interface AdminDashboardProps {
   cafeName: string;
@@ -112,6 +115,7 @@ type NavSectionId =
   | 'vle_logs'
   | 'whatsapp_sync'
   | 'push_publisher'
+  | 'social_automation'
   | 'review_queue'
   | 'content_health'
   | 'service_facts'
@@ -2493,6 +2497,11 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
       subtitle: 'Compose, test, and broadcast instant push notifications to registered devices.',
       breadcrumb: 'Operations / Push Publisher'
     },
+    social_automation: {
+      title: 'Social Media Automation & Facebook Page Publisher',
+      subtitle: 'Official Meta OAuth 2.0 Facebook Page connection, Gemini AI multilingual captions, scheduled queue, analytics & safety controls.',
+      breadcrumb: 'Operations / Social Media Automation'
+    },
     review_queue: {
       title: 'Automated Daily Content Updater & Notice Monitor',
       subtitle: 'Automated scans at 8:00 AM, 2:00 PM & 8:00 PM IST across JKSSB, SSC, UPSC, IBPS, all 22 RRB portals, Army, J&K Bank, JKBOSE, Universities & verified portals.',
@@ -2705,6 +2714,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
       items: [
         { id: 'whatsapp_sync', label: 'WhatsApp Publisher', icon: Radio },
         { id: 'push_publisher', label: 'Web Push Publisher', icon: Bell },
+        { id: 'social_automation', label: 'Social Media Automation', icon: Share2 },
         { id: 'alerts', label: 'Owner Alerts', icon: MessageSquare }
       ]
     },
@@ -4759,6 +4769,23 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
           {activeNav === 'push_publisher' && (
             <section aria-label="Web Push Publisher" className="space-y-4">
               <AdminPushPublisher />
+            </section>
+          )}
+
+          {/* ================================================================ */}
+          {/* 8B2. SOCIAL MEDIA AUTOMATION DASHBOARD                           */}
+          {/* ================================================================ */}
+          {activeNav === 'social_automation' && (
+            <section aria-label="Social Media Automation" className="space-y-4">
+              <Suspense
+                fallback={
+                  <div className="bg-white border border-[#E2E8F0] rounded-2xl p-10 text-center text-xs text-[#64748B]">
+                    Loading Social Media Automation Console...
+                  </div>
+                }
+              >
+                <AdminSocialAutomationTab adminToken={getSafeSession('csc_admin_token')} />
+              </Suspense>
             </section>
           )}
 

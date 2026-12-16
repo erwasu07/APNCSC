@@ -314,6 +314,12 @@ import {
 } from './src/server/dailyAutoUpdater';
 import { getAllVerifiedPortalSources } from './src/server/portalSources';
 import { getTrustedTlsDiagnosticsSummary } from './src/server/tlsTrust';
+import { createSocialAutomationRouter, verifySocialCronRequest } from './src/server/social/router';
+import {
+  enqueuePublishedArticleForSocial,
+  runSocialQueueWorkerPass,
+  startSocialQueueScheduler,
+} from './src/server/social/scheduler';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -539,6 +545,8 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     p.startsWith('/api/track') ||
     p.startsWith('/api/push') ||
     p.startsWith('/api/whatsapp') ||
+    p.startsWith('/api/social') ||
+    p.startsWith('/api/cron/social-publish') ||
     p.startsWith('/api/events') ||
     p.startsWith('/api/tracker') ||
     p.startsWith('/api/notifications/center') ||
@@ -5925,9 +5933,42 @@ app.post('/api/staff/auto-sync/publish-draft/:postId', authenticateAdmin, (req: 
       notes: 'Draft published via /api/staff/auto-sync/publish-draft',
     });
     invalidatePublicCaches(`auto-sync-publish-draft:${postId}`);
+    if (prevStatus !== 'published') {
+      enqueuePublishedArticleForSocial({
+        article: updatedPost,
+        triggerSource: 'draft_approved',
+        isFirstPublish: true,
+        actor: adminUser?.email || adminUser?.username || 'Staff Admin',
+      }).catch((err: any) => {
+        console.warn('[SocialQueue] Draft publish enqueue warning:', err?.message || err);
+      });
+    }
     return res.json({ success: true, post: updatedPost });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Failed to publish draft' });
+  }
+});
+
+// Social Media Automation Router (Facebook Page OAuth callback + Admin console APIs)
+app.use('/api/social', createSocialAutomationRouter(authenticateAdmin));
+
+// Dedicated Hostinger Cron Webhook for Social Media Automation queue (every 5 minutes)
+app.post('/api/cron/social-publish', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  const auth = verifySocialCronRequest(req);
+  if (!auth.ok) {
+    return res.status(auth.status).json({ success: false, error: auth.error });
+  }
+  try {
+    const result = await runSocialQueueWorkerPass({
+      workerId: `cron_social_${Date.now()}`,
+      limit: 5,
+    });
+    return res.json({ success: true, ...result });
+  } catch (err: any) {
+    console.error('[SocialCron API] Queue worker error:', err?.message || 'Unknown error');
+    return res.status(500).json({ success: false, error: 'Social queue execution failed' });
   }
 });
 
@@ -10495,6 +10536,17 @@ app.post('/api/posts', authenticateAdmin, async (req: Request, res: Response) =>
       }
     }
 
+    if (isFirstPublish && publicationStatus === 'published') {
+      enqueuePublishedArticleForSocial({
+        article: newPost,
+        triggerSource: existingCustom ? 'draft_approved' : 'manual_publish',
+        isFirstPublish: true,
+        actor: (req as any).adminUser?.email || 'Admin Post Editor',
+      }).catch((err: any) => {
+        console.warn('[SocialQueue] Admin post publish enqueue warning:', err?.message || err);
+      });
+    }
+
     res.json({
       success: true,
       post: newPost,
@@ -11807,6 +11859,7 @@ async function startServer() {
         invalidatePublicCaches(`auto-sync:${run.id}`);
       }
     });
+    startSocialQueueScheduler();
 
     // Opt-in single-writer background PayU payment reconciler (off by default: PAYU_RECONCILE=0)
     if (process.env.PAYU_RECONCILE === '1' && !(globalThis as any).__cscPayuReconcilerStarted) {
