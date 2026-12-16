@@ -1198,7 +1198,7 @@ export default function TrackDedicatedPageView({
                             </a>
                             {liveData.qrToken && (
                               <a
-                                href={`/api/payu/qr/${encodeURIComponent(liveData.qrToken)}`}
+                                href={`/verify-receipt/${encodeURIComponent(liveData.qrToken)}`}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 bg-white hover:bg-[#F8FAFC] text-[#102A43] border border-[#CBD5E1] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0"
@@ -1232,12 +1232,12 @@ export default function TrackDedicatedPageView({
                         </div>
                         {liveData.qrToken && (
                           <a
-                            href={`/api/payu/qr/${encodeURIComponent(liveData.qrToken)}`}
+                            href={`/verify-receipt/${encodeURIComponent(liveData.qrToken)}`}
                             target="_blank"
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-[#F8FAFC] text-[#102A43] border border-[#CBD5E1] text-xs font-semibold rounded-lg shrink-0 whitespace-nowrap"
                           >
-                            <span>Inspect Reference JSON</span>
+                            <span>Inspect Verification Page</span>
                           </a>
                         )}
                       </div>

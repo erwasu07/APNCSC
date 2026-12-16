@@ -299,6 +299,10 @@ function SarkariBulletinPageView({
       existingJobEl.remove();
     }
 
+    if (item.excludeAds && document.querySelector('script[src*="adsbygoogle.js"]')) {
+      window.location.replace(window.location.href);
+    }
+
     const existingFaqEl = document.getElementById(faqScriptId);
     if (faqItems.length > 0) {
       upsertSchema(faqScriptId, {
@@ -379,11 +383,52 @@ function SarkariBulletinPageView({
     (!nonAppTemplate && statusInfo.isClosed && !statusInfo.isCancelled) ||
     statusInfo.isUpcoming;
 
+  const tocItems: { id: string; label: string }[] = [
+    ...(enrichment.quickSummary.length > 0 ? [{ id: 'pb-sec-quick-summary', label: 'Quick summary' }] : []),
+    ...(showDatesSection ? [{ id: 'pb-sec-dates', label: 'Important dates & fee' }] : []),
+    ...(showVacancySection
+      ? [
+          {
+            id: 'pb-sec-vacancy',
+            label: isSscTimetablePost
+              ? 'Examination timetable'
+              : isEducation
+              ? 'Programme & seat details'
+              : 'Vacancy details',
+          },
+        ]
+      : []),
+    ...(showEligibilitySection ? [{ id: 'pb-sec-eligibility', label: 'Eligibility criteria' }] : []),
+    ...(checklistItems.length > 0 ? [{ id: 'pb-sec-docs', label: 'Documents required' }] : []),
+    ...(processConfig && processConfig.steps.length > 0
+      ? [
+          {
+            id: 'pb-sec-process',
+            label:
+              effectiveType === 'application' || effectiveType === 'admission'
+                ? 'How to apply'
+                : processConfig.title,
+          },
+        ]
+      : []),
+    { id: 'pb-sec-applicability', label: 'Applicant suitability' },
+    { id: 'pb-sec-mistakes', label: 'Common mistakes' },
+    { id: 'pb-sec-next', label: 'What to do next' },
+    ...(faqItems.length > 0 ? [{ id: 'pb-sec-faq', label: 'Frequently asked questions' }] : []),
+    { id: 'pb-sec-source', label: 'Source & verification' },
+    ...(relatedNotices.length > 0 ? [{ id: 'pb-sec-related', label: 'Related notices' }] : []),
+  ];
+
+  const reportCorrectionMailto = `mailto:urnxtfd@gmail.com?subject=${encodeURIComponent(
+    `Correction Request: ${item.title} (${item.id})`
+  )}`;
+
   return (
     <article
       aria-labelledby="post-page-h1"
       className="post-bulletin"
     >
+      <div className="pb-layout-grid">
       <div className="pb-sheet">
         {/* 1. LETTERHEAD STRIP */}
         <div className="pb-letterhead">
@@ -744,9 +789,11 @@ function SarkariBulletinPageView({
           )}
 
           {/* Overflow-safe AdSense Slot between Important Dates & Vacancy/Details */}
-          <div className="pb-ad-wrap">
-            <AdSlot />
-          </div>
+          {!item.excludeAds && (
+            <div className="pb-ad-wrap">
+              <AdSlot />
+            </div>
+          )}
 
           {/* NUMBERED SECTION: VACANCY DETAILS / SSC TIMETABLE */}
           {showVacancySection && (
@@ -1027,9 +1074,11 @@ function SarkariBulletinPageView({
           </section>
 
           {/* Overflow-safe AdSense Slot above FAQ */}
-          <div className="pb-ad-wrap">
-            <AdSlot />
-          </div>
+          {!item.excludeAds && (
+            <div className="pb-ad-wrap">
+              <AdSlot />
+            </div>
+          )}
 
           {/* NUMBERED SECTION: FREQUENTLY ASKED QUESTIONS (<details>/<summary>) */}
           {faqItems.length > 0 && (
@@ -1077,13 +1126,16 @@ function SarkariBulletinPageView({
               </div>
               <div className="pb-source-nav pb-print-hide">
                 <a href={enrichment.portalUrl} target="_blank" rel="noopener noreferrer">
-                  Open Official Portal ↗
+                  Official Portal ({enrichment.sourceDomain}) ↗
                 </a>
                 {pdfUrl && pdfUrl !== enrichment.portalUrl && (
                   <a href={pdfUrl} target="_blank" rel="noopener noreferrer">
                     Direct Notification PDF ↗
                   </a>
                 )}
+                <a href={reportCorrectionMailto}>
+                  Report a Correction ✉
+                </a>
                 {breadcrumbSegments[0]?.href && (
                   <a
                     href={breadcrumbSegments[0].href}
@@ -1163,7 +1215,7 @@ function SarkariBulletinPageView({
                 onClick={handleAssistedApply}
                 className="pb-btn pb-btn--outline"
               >
-                {isOfflineMode ? 'CSC Form Assistance' : 'Assisted desk'}
+                {isOfflineMode ? 'CSC Form Assistance (Paid Desk)' : 'CSC DOST Assisted Desk (Optional)'}
               </a>
             </div>
             <div className="pb-verify-extra">
@@ -1198,6 +1250,18 @@ function SarkariBulletinPageView({
               >
                 Print bulletin
               </button>
+              <a
+                href="/contact-us"
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && e.button === 0) {
+                    e.preventDefault();
+                    navigateInternal('/contact-us');
+                  }
+                }}
+                className="pb-verify-link"
+              >
+                Report correction
+              </a>
             </div>
           </section>
 
@@ -1233,6 +1297,114 @@ function SarkariBulletinPageView({
             </p>
           </footer>
         </div>
+      </div>
+
+      {/* DESKTOP STICKY SIDEBAR (30% on >=1024px) */}
+      <aside aria-label="Quick overview and bulletin navigation" className="pb-sidebar pb-print-hide">
+        <section className="pb-side-card" aria-labelledby="pb-side-overview-h">
+          <h2 id="pb-side-overview-h" className="pb-side-title">
+            Quick Overview
+          </h2>
+          <dl className="pb-side-dl">
+            <div className="pb-side-dl-row">
+              <dt>Authority</dt>
+              <dd>{shortOrg}</dd>
+            </div>
+            <div className="pb-side-dl-row">
+              <dt>{seal.kicker || 'Status'}</dt>
+              <dd>{seal.main}{seal.sub ? ` (${seal.sub})` : ''}</dd>
+            </div>
+            {hasRealDataValue(item.totalPosts) && (
+              <div className="pb-side-dl-row">
+                <dt>Total Posts</dt>
+                <dd>{item.totalPosts}</dd>
+              </div>
+            )}
+            <div className="pb-side-dl-row">
+              <dt>Verified</dt>
+              <dd>{enrichment.verifiedDateText}</dd>
+            </div>
+          </dl>
+          <div className="pb-side-actions">
+            <a
+              href={portalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="pb-btn pb-btn--primary"
+            >
+              Official {shortOrg} Portal ↗
+            </a>
+            {!statusInfo.isClosed && !statusInfo.isCancelled && (
+              <a
+                href="https://www.cscdost.com/apply"
+                onClick={handleAssistedApply}
+                className="pb-btn pb-btn--outline"
+              >
+                CSC Assisted Filing
+              </a>
+            )}
+          </div>
+          <p className="pb-side-note">
+            Official links open the external issuing authority portal. CSC Assisted Filing is an optional paid desk service.
+          </p>
+        </section>
+
+        {tocItems.length > 0 && (
+          <nav className="pb-side-card" aria-label="On this page">
+            <h2 className="pb-side-title">Table of Contents</h2>
+            <ul className="pb-side-toc">
+              {tocItems.map((entry) => (
+                <li key={entry.id}>
+                  <a
+                    href={`#${entry.id}`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      const el = document.getElementById(entry.id);
+                      if (el) {
+                        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }
+                    }}
+                  >
+                    {entry.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        )}
+
+        {!item.excludeAds && (
+          <div className="pb-side-ad">
+            <AdSlot />
+          </div>
+        )}
+
+        {relatedNotices.length > 0 && (
+          <section className="pb-side-card" aria-labelledby="pb-side-rel-h">
+            <h2 id="pb-side-rel-h" className="pb-side-title">
+              Related Notices
+            </h2>
+            <div className="pb-side-related">
+              {relatedNotices.slice(0, 3).map((rel) => (
+                <a
+                  key={rel.id}
+                  href={`/post/${rel.id}`}
+                  onClick={(e) => {
+                    if (!e.metaKey && !e.ctrlKey && e.button === 0) {
+                      e.preventDefault();
+                      navigateInternal(`/post/${rel.id}`);
+                    }
+                  }}
+                  className="pb-side-rel-item"
+                >
+                  <span className="pb-side-rel-tag">{rel.relationLabel}</span>
+                  <span className="pb-side-rel-title">{rel.title}</span>
+                </a>
+              ))}
+            </div>
+          </section>
+        )}
+      </aside>
       </div>
 
       {/* 12. FIXED MOBILE BOTTOM BAR (Hidden >= 860px and in print) */}

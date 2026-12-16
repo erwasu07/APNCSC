@@ -204,6 +204,9 @@ import {
   recordDraftLifecycleEvent,
   buildReadOnlyDraftReconciliationReport,
   formatDraftReconciliationCsv,
+  getAdsensePageControls,
+  upsertAdsensePageControl,
+  cleanupSafeMaintenanceState,
 } from './src/dbServer';
 import { BoundedMemoryCache, safeJsonForHtmlScript } from './src/server/responseCache';
 import { buildHomepageFeedData } from './src/utils/homepageFeed';
@@ -542,7 +545,8 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     p === '/staff' ||
     p === '/apply' ||
     p === '/dev/thumbnails' ||
-    p.startsWith('/track');
+    p.startsWith('/track') ||
+    p.startsWith('/verify-receipt');
 
   if (isPrivateOrMutation) {
     res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
@@ -743,10 +747,37 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 
 // Response security headers middleware
 app.use((req: Request, res: Response, next: NextFunction) => {
+  const rawReqHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+  const reqHost = rawReqHost.replace(/:\d+$/, '').toLowerCase();
+  const isProductionDomain = reqHost === 'cscdost.com' || reqHost === 'www.cscdost.com';
+  const isAiStudioPreviewHost =
+    !isProductionDomain &&
+    /^ais-(?:dev|pre)-[a-z0-9-]+(?:\.[a-z0-9-]+)*\.run\.app$/i.test(reqHost);
+
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  if (!isAiStudioPreviewHost) {
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  }
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+  const cspDirectives = [
+    "default-src 'self' https:",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https:",
+    "style-src 'self' 'unsafe-inline' https:",
+    "img-src 'self' data: blob: https:",
+    "font-src 'self' data: https:",
+    "connect-src 'self' https: wss:",
+    "frame-src 'self' https:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    isAiStudioPreviewHost
+      ? "frame-ancestors 'self' https://aistudio.google.com"
+      : "frame-ancestors 'self'",
+    "form-action 'self' https://secure.payu.in https://test.payu.in https://checkout.payu.in",
+  ];
+  res.setHeader('Content-Security-Policy', cspDirectives.join('; '));
   const forwardedProto = (req.get('x-forwarded-proto') || '').split(',')[0].trim();
   if (req.secure || forwardedProto === 'https') {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
@@ -1367,7 +1398,8 @@ async function reconcilePayUTransactionResult(params: {
     if (!amountMatches) {
       const mismatchedTxn = upsertPaymentTransaction({
         txnid,
-        status: 'failed',
+        status: 'amount_mismatch',
+        rawGatewayStatus: verifyResult.rawGatewayStatus || callbackPayload?.status || 'amount_mismatch',
         hashVerified: Boolean(hashVerified ?? existingTxn.hashVerified),
         apiVerified: false,
         liveCaptured: false,
@@ -1435,6 +1467,7 @@ async function reconcilePayUTransactionResult(params: {
       tokenId: expectedAppId,
       appId: expectedAppId,
       status: 'paid',
+      rawGatewayStatus: verifyResult.rawGatewayStatus || callbackPayload?.status || 'captured',
       payuEnv,
       qrToken,
       liveCaptured,
@@ -1464,12 +1497,39 @@ async function reconcilePayUTransactionResult(params: {
     };
   }
 
-  const isPending =
-    verifyResult.status === 'pending' ||
-    callbackStatus === 'pending' ||
-    (callbackStatus === 'success' && !verifyResult.success && verifyResult.status !== 'failure');
+  const rawGwStatus = String(verifyResult.rawGatewayStatus || callbackPayload?.status || '').trim();
+  const rawLower = rawGwStatus.toLowerCase();
+  const isRefundedPartial = rawLower.includes('partial') && rawLower.includes('refund');
+  const isRefundedFull = !isRefundedPartial && rawLower.includes('refund');
+  const isChargeback = rawLower.includes('chargeback') || rawLower.includes('dispute');
+  const isCancelled = rawLower.includes('cancel') || rawLower.includes('usercancelled');
+  const isAuthorized = rawLower === 'auth' || rawLower === 'authorized';
+  const isVerificationRequired =
+    (callbackStatus === 'success' && !verifyResult.success && verifyResult.status !== 'failure') ||
+    verifyResult.status === 'error';
 
-  const resolvedNonPaidStatus = isPending ? 'pending' : 'failed';
+  const isPending =
+    isAuthorized ||
+    isVerificationRequired ||
+    verifyResult.status === 'pending' ||
+    callbackStatus === 'pending';
+
+  const resolvedNonPaidStatus = isRefundedPartial
+    ? 'partially_refunded'
+    : isRefundedFull
+    ? 'refunded'
+    : isChargeback
+    ? 'chargeback'
+    : isCancelled
+    ? 'cancelled'
+    : isAuthorized
+    ? 'authorized'
+    : isVerificationRequired
+    ? 'verification_required'
+    : isPending
+    ? 'pending'
+    : 'failed';
+  const outcomeStatus: 'pending' | 'failed' = isPending ? 'pending' : 'failed';
   const failReason =
     callbackPayload?.error_Message ||
     verifyResult.message ||
@@ -1511,6 +1571,7 @@ async function reconcilePayUTransactionResult(params: {
     tokenId: expectedAppId,
     appId: expectedAppId,
     status: resolvedNonPaidStatus,
+    rawGatewayStatus: rawGwStatus || resolvedNonPaidStatus,
     payuEnv,
     qrToken,
     liveCaptured: false,
@@ -1525,7 +1586,7 @@ async function reconcilePayUTransactionResult(params: {
 
   broadcastRealtimeEvent('PAYU_TRANSACTION_UPDATED', savedTxn);
   return {
-    outcome: resolvedNonPaidStatus,
+    outcome: outcomeStatus,
     reason: failReason,
     transaction: savedTxn,
     finalAmount: 0,
@@ -1728,7 +1789,7 @@ app.get(['/api/payu/receipt/:txnid', '/api/payu/receipt'], async (req: Request, 
       });
     }
 
-    const qrLookupUrl = txn.qrToken ? `${getAppBaseUrl()}/api/payu/qr/${encodeURIComponent(txn.qrToken)}` : '';
+    const qrLookupUrl = txn.qrToken ? `${getAppBaseUrl()}/verify-receipt/${encodeURIComponent(txn.qrToken)}` : '';
     const pdfBuffer = await generatePayUReceiptPdfBuffer(txn, qrLookupUrl);
 
     res.setHeader('Content-Type', 'application/pdf');
@@ -1740,9 +1801,24 @@ app.get(['/api/payu/receipt/:txnid', '/api/payu/receipt'], async (req: Request, 
   }
 });
 
+function maskCustomerNameForQr(rawName?: string): string | undefined {
+  const clean = String(rawName || '').trim();
+  if (!clean) return undefined;
+  return clean
+    .split(/\s+/)
+    .slice(0, 3)
+    .map((part) => (part.length <= 1 ? '*' : `${part[0]}${'*'.repeat(Math.min(4, part.length - 1))}`))
+    .join(' ');
+}
+
 // Opaque QR Reference Lookup (consults local payment records, exposes zero raw PII)
 app.get('/api/payu/qr/:token', (req: Request, res: Response) => {
   const cleanToken = String(req.params.token || '').trim();
+  const acceptHeader = String(req.headers.accept || '').toLowerCase();
+  const wantsHtml = !req.query.format && acceptHeader.includes('text/html') && !acceptHeader.includes('application/json');
+  if (wantsHtml && cleanToken) {
+    return res.redirect(302, `/verify-receipt/${encodeURIComponent(cleanToken)}`);
+  }
   if (!cleanToken || cleanToken.length < 12) {
     return res.status(400).json({ valid: false, error: 'Invalid verification token.' });
   }
@@ -1755,13 +1831,18 @@ app.get('/api/payu/qr/:token', (req: Request, res: Response) => {
     valid: true,
     txnid: txn.txnid,
     appId: txn.appId || txn.tokenId,
+    maskedName: maskCustomerNameForQr(txn.customerName),
     serviceName: txn.serviceName,
     amount: Number(txn.totalAmount || 0),
     status: txn.status,
+    rawGatewayStatus: txn.rawGatewayStatus || txn.status,
+    paymentMode: txn.paymentMode || txn.paymentMethod || undefined,
+    payuMihpayid: txn.payuMihpayid || undefined,
     apiVerified: Boolean(txn.apiVerified),
     liveCaptured: Boolean(txn.liveCaptured),
     payuEnv: txn.payuEnv || 'unknown',
     paidAt: txn.paidAt || null,
+    verifiedAt: new Date().toISOString(),
     settlementNote: 'Gateway capture confirms payment receipt; bank settlement follows merchant schedule.'
   });
 });
@@ -1864,6 +1945,161 @@ app.get('/api/payu/transactions', authenticateAdmin, (_req: Request, res: Respon
   return res.status(200).json({
     success: true,
     transactions
+  });
+});
+
+// Admin / Staff Read-Only Action: Historical PayU Reconciliation & Anomaly Preview
+app.get('/api/payu/reconciliation-preview', authenticateAdmin, (_req: Request, res: Response) => {
+  const transactions = getPaymentTransactions();
+  const db = getDb();
+  const appointments = Array.isArray(db.appointments) ? db.appointments : [];
+  const appById = new Map<string, any>();
+  for (const app of appointments) {
+    const idKey = String(app?.appId || app?.id || '').trim().toLowerCase();
+    if (idKey) appById.set(idKey, app);
+  }
+
+  const txnsByAppId = new Map<string, any[]>();
+  const anomalies: Array<{
+    type:
+      | 'missing_txnid'
+      | 'paid_txn_pending_app'
+      | 'duplicate_attempts'
+      | 'amount_mismatch'
+      | 'unverified_paid'
+      | 'missing_receipt'
+      | 'sync_warning';
+    severity: 'high' | 'medium' | 'low';
+    appId: string;
+    txnid: string;
+    amount: number;
+    status: string;
+    detail: string;
+  }> = [];
+
+  for (const t of transactions) {
+    const appKey = String(t?.appId || t?.tokenId || '').trim().toLowerCase();
+    if (appKey) {
+      const list = txnsByAppId.get(appKey) || [];
+      list.push(t);
+      txnsByAppId.set(appKey, list);
+    }
+
+    const st = String(t?.status || '').toLowerCase();
+    const isCash = String(t?.txnid || '').startsWith('CASH_');
+    const linkedApp = appKey ? appById.get(appKey) : undefined;
+    const appPaySt = String(linkedApp?.paymentStatus || '').toLowerCase();
+
+    if (st === 'amount_mismatch' || String(t?.errorMessage || '').toLowerCase().includes('amount mismatch')) {
+      anomalies.push({
+        type: 'amount_mismatch',
+        severity: 'high',
+        appId: String(t.appId || t.tokenId || 'N/A'),
+        txnid: String(t.txnid || ''),
+        amount: Number(t.totalAmount || 0),
+        status: st || 'amount_mismatch',
+        detail: String(t.errorMessage || 'Reported gateway amount differs from expected fee.'),
+      });
+    }
+
+    if (st === 'paid' && !isCash && (!t.apiVerified || !t.hashVerified)) {
+      anomalies.push({
+        type: 'unverified_paid',
+        severity: 'high',
+        appId: String(t.appId || t.tokenId || 'N/A'),
+        txnid: String(t.txnid || ''),
+        amount: Number(t.totalAmount || 0),
+        status: st,
+        detail: `Marked paid without full gateway verification (apiVerified=${Boolean(t.apiVerified)}, hashVerified=${Boolean(t.hashVerified)}).`,
+      });
+    }
+
+    if (st === 'paid' && linkedApp && appPaySt !== 'paid') {
+      anomalies.push({
+        type: 'paid_txn_pending_app',
+        severity: 'high',
+        appId: String(t.appId || t.tokenId || 'N/A'),
+        txnid: String(t.txnid || ''),
+        amount: Number(t.totalAmount || 0),
+        status: st,
+        detail: `Transaction is paid but application paymentStatus is "${linkedApp.paymentStatus || 'unpaid'}".`,
+      });
+    }
+
+    if (st === 'paid' && !isCash && (!t.qrToken || !t.payuMihpayid)) {
+      anomalies.push({
+        type: 'missing_receipt',
+        severity: 'medium',
+        appId: String(t.appId || t.tokenId || 'N/A'),
+        txnid: String(t.txnid || ''),
+        amount: Number(t.totalAmount || 0),
+        status: st,
+        detail: `Missing ${!t.qrToken ? 'QR token' : ''}${!t.qrToken && !t.payuMihpayid ? ' and ' : ''}${!t.payuMihpayid ? 'PayU mihpayid' : ''} on paid transaction.`,
+      });
+    }
+
+    if (t.remoteSyncWarning) {
+      anomalies.push({
+        type: 'sync_warning',
+        severity: 'medium',
+        appId: String(t.appId || t.tokenId || 'N/A'),
+        txnid: String(t.txnid || ''),
+        amount: Number(t.totalAmount || 0),
+        status: st || 'unknown',
+        detail: String(t.remoteSyncError || 'Remote Supabase sync failed; record saved locally.'),
+      });
+    }
+  }
+
+  for (const app of appointments) {
+    const appId = String(app?.appId || app?.id || '').trim();
+    const pm = String(app?.paymentMode || '').toLowerCase();
+    const ps = String(app?.paymentStatus || '').toLowerCase();
+    if (pm.includes('payu') && (ps === 'paid' || ps === 'pending_verification') && !app?.gatewayTxnId) {
+      anomalies.push({
+        type: 'missing_txnid',
+        severity: 'high',
+        appId: appId || 'N/A',
+        txnid: '(missing)',
+        amount: Number(app?.totalAmount || 0),
+        status: ps || 'unknown',
+        detail: 'PayU application lacks a recorded gatewayTxnId.',
+      });
+    }
+  }
+
+  for (const [appKey, txns] of txnsByAppId.entries()) {
+    const paidAttempts = txns.filter((t) => String(t?.status || '').toLowerCase() === 'paid');
+    if (paidAttempts.length > 1 || txns.length >= 3) {
+      anomalies.push({
+        type: 'duplicate_attempts',
+        severity: paidAttempts.length > 1 ? 'high' : 'low',
+        appId: String(txns[0]?.appId || txns[0]?.tokenId || appKey),
+        txnid: txns.map((x) => x.txnid).join(' | '),
+        amount: Number(txns[0]?.totalAmount || 0),
+        status: paidAttempts.length > 1 ? 'multiple_paid' : `${txns.length}_attempts`,
+        detail:
+          paidAttempts.length > 1
+            ? `${paidAttempts.length} paid captures detected for the same application — review manually before any refund.`
+            : `${txns.length} checkout attempts logged for this application.`,
+      });
+    }
+  }
+
+  const countsByType = anomalies.reduce<Record<string, number>>((acc, item) => {
+    acc[item.type] = (acc[item.type] || 0) + 1;
+    return acc;
+  }, {});
+
+  return res.status(200).json({
+    success: true,
+    readOnly: true,
+    generatedAt: new Date().toISOString(),
+    totalTransactions: transactions.length,
+    totalAppointments: appointments.length,
+    anomalyCount: anomalies.length,
+    countsByType,
+    anomalies,
   });
 });
 
@@ -6131,6 +6367,7 @@ function getAllMergedSarkariPosts(): SarkariItem[] {
   const thumbnailsMap = getPostThumbnailsMap();
   const healthOverrides = getPostHealthOverrides();
   const formOverrides = getFormArticleOverrides();
+  const adsenseControls = getAdsensePageControls();
   const mergedMap = new Map<string, SarkariItem>();
 
   for (const item of SARKARI_DATA) {
@@ -6204,6 +6441,15 @@ function getAllMergedSarkariPosts(): SarkariItem[] {
           formArticle: mergedFormArticle,
         };
       }
+      const adCtrl = adsenseControls[item.id];
+      if (adCtrl) {
+        next = {
+          ...next,
+          ...(adCtrl.seoTitle && adCtrl.seoTitle.trim() ? { seoTitle: adCtrl.seoTitle.trim() } : {}),
+          ...(adCtrl.seoDescription && adCtrl.seoDescription.trim() ? { seoDescription: adCtrl.seoDescription.trim() } : {}),
+          ...(adCtrl.excludeAds !== undefined ? { excludeAds: Boolean(adCtrl.excludeAds) } : {}),
+        };
+      }
       return next;
     })
     .sort(
@@ -6261,6 +6507,7 @@ function toCompactSarkariSummary(item: SarkariItem): SarkariItem {
     thumbnailUrl: item.thumbnailUrl,
     duplicateOfId: item.duplicateOfId,
     robotsNoindex: item.robotsNoindex,
+    excludeAds: item.excludeAds,
   };
 }
 
@@ -6686,12 +6933,13 @@ app.get('/api/sarkari-posts', (req: Request, res: Response, next: NextFunction) 
   return res.send(payload);
 });
 
-// Staff Operations: AdSense & SEO Screening Summary (word counts, originality warnings, source warnings, SEO previews, local JSON size)
+// Staff Operations: AdSense & SEO Screening Summary (0-100 documented readiness score, Technical SEO, page controls)
 app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Response) => {
   try {
     const merged = getAllMergedSarkariPosts();
     const healthMap = getAutoSyncSourceHealth();
     const recentRuns = getAutoSyncRuns(10);
+    const controlsMap = getAdsensePageControls();
     const dbPath = getResolvedDbPath();
     let dbJsonBytes = 0;
     try {
@@ -6726,7 +6974,16 @@ app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Respon
       }
     }
 
+    // Track duplicate SEO titles among published non-duplicate posts
+    const titleCounts = new Map<string, number>();
+    for (const post of merged) {
+      if (!isPublishedSarkariItem(post) || post.duplicateOfId) continue;
+      const tKey = formatPostSeoTitle(post).trim().toLowerCase();
+      titleCounts.set(tKey, (titleCounts.get(tKey) || 0) + 1);
+    }
+
     const items = merged.map((post) => {
+      const ctrl = controlsMap[post.id];
       const seoTitlePreview = formatPostSeoTitle(post);
       const seoDescriptionPreview = formatPostSeoDescription(post);
       const copyCheck = evaluatePostCopyAndWords(
@@ -6734,18 +6991,43 @@ app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Respon
         post.sourceExcerpt
       );
       const copiedWarning = Boolean(copyCheck.copiedCheck?.hasExcessiveCopy);
+      const hasOfficialSource = Boolean(post.officialNotificationUrl || post.officialLink);
+      const isDuplicateTitle =
+        isPublishedSarkariItem(post) &&
+        !post.duplicateOfId &&
+        (titleCounts.get(seoTitlePreview.trim().toLowerCase()) || 0) > 1;
+      const isNoindex = Boolean(
+        post.robotsNoindex || post.duplicateOfId || KNOWN_DUPLICATE_MAP[post.id] || isStaleOver90Days(post)
+      );
+
       const warnings: string[] = [];
       if (copyCheck.wordCount < 250) warnings.push(`Thin copy (${copyCheck.wordCount} words)`);
       if (copiedWarning) warnings.push('Copied source snippet warning');
       if (seoTitlePreview.length > 68) warnings.push(`Title length ${seoTitlePreview.length} chars`);
+      if (isDuplicateTitle) warnings.push('Duplicate SEO title');
       if (seoDescriptionPreview.length < 70 || seoDescriptionPreview.length > 165) {
         warnings.push(`Meta description ${seoDescriptionPreview.length} chars`);
       }
-      if (!post.officialNotificationUrl && !post.officialLink) {
+      if (!hasOfficialSource) {
         warnings.push('Missing official source link');
       }
-      if (post.editorialReviewRequired) {
+      if (post.editorialReviewRequired && !ctrl?.reviewed) {
         warnings.push('Flagged for editorial review');
+      }
+
+      const excludeAds = Boolean(ctrl?.excludeAds ?? post.excludeAds);
+      const reviewed = Boolean(ctrl?.reviewed);
+      const reviewRequired = Boolean((post.editorialReviewRequired && !reviewed) || copiedWarning);
+
+      let readinessBucket: 'ready' | 'needs_improvement' | 'high_risk' | 'excluded' | 'review_required' = 'ready';
+      if (excludeAds) {
+        readinessBucket = 'excluded';
+      } else if (reviewRequired) {
+        readinessBucket = 'review_required';
+      } else if (copyCheck.wordCount < 150 || !hasOfficialSource || copiedWarning) {
+        readinessBucket = 'high_risk';
+      } else if (warnings.length > 0) {
+        readinessBucket = 'needs_improvement';
       }
 
       return {
@@ -6757,10 +7039,127 @@ app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Respon
         copiedWarning,
         seoTitlePreview,
         seoDescriptionPreview,
+        seoTitleOverride: ctrl?.seoTitle || '',
+        seoDescriptionOverride: ctrl?.seoDescription || '',
+        excludeAds,
+        reviewed,
+        reviewedAt: ctrl?.reviewedAt || '',
+        reviewRequired,
+        readinessBucket,
+        hasOfficialSource,
+        isDuplicateTitle,
+        robotsDirective: isNoindex ? 'noindex, follow' : 'index, follow',
+        canonicalUrl: `${SITE_ORIGIN}/post/${post.id}`,
+        hasJsonLd: isPublishedSarkariItem(post),
         updatedAt: post.updatedAt || post.postDate || '',
         warnings,
       };
     });
+
+    const publishedItems = items.filter((i) => i.publicationStatus === 'published');
+    const pubTotal = Math.max(1, publishedItems.length);
+    const thinPublished = publishedItems.filter((i) => i.wordCount < 250 && !i.excludeAds);
+    const unreviewedPublished = publishedItems.filter((i) => i.reviewRequired && !i.excludeAds);
+    const copiedPublished = publishedItems.filter((i) => i.copiedWarning && !i.excludeAds);
+    const missingSourcePublished = publishedItems.filter((i) => !i.hasOfficialSource);
+    const metaIssuePublished = publishedItems.filter(
+      (i) => i.isDuplicateTitle || i.seoDescriptionPreview.length < 70 || i.seoDescriptionPreview.length > 165
+    );
+    const activeSourceErrors = sourceWarnings.filter((s) => (s.consecutiveFailures || 0) >= 2 || s.status === 'failing');
+
+    // Documented transparent 0-100 scoring deductions (never presented as Google guarantee)
+    const thinDeduction = Math.min(25, Math.round((thinPublished.length / pubTotal) * 45));
+    const reviewDeduction = Math.min(20, Math.round((unreviewedPublished.length / pubTotal) * 60));
+    const copiedDeduction = Math.min(15, copiedPublished.length * 3);
+    const sourceDeduction = Math.min(15, missingSourcePublished.length * 3);
+    const metaDeduction = Math.min(15, Math.round((metaIssuePublished.length / pubTotal) * 35));
+    const healthDeduction = Math.min(10, activeSourceErrors.length * 2);
+
+    const score = Math.max(
+      0,
+      Math.min(100, 100 - thinDeduction - reviewDeduction - copiedDeduction - sourceDeduction - metaDeduction - healthDeduction)
+    );
+    const scoreLabel = score >= 85 ? 'Strong Readiness' : score >= 65 ? 'Needs Attention' : 'High Risk';
+
+    const factors = [
+      {
+        id: 'thin_content',
+        label: 'Thin Content (< 250 words)',
+        severity: thinDeduction >= 15 ? 'high' : thinDeduction > 0 ? 'medium' : 'ok',
+        deduction: thinDeduction,
+        maxDeduction: 25,
+        affectedCount: thinPublished.length,
+        sampleIds: thinPublished.slice(0, 5).map((i) => i.id),
+        recommendation: 'Expand short notices with original CSC filing guidance, eligibility context, or exclude thin pages from ads.',
+      },
+      {
+        id: 'editorial_review',
+        label: 'Manual Editorial Review Required',
+        severity: reviewDeduction >= 12 ? 'high' : reviewDeduction > 0 ? 'medium' : 'ok',
+        deduction: reviewDeduction,
+        maxDeduction: 20,
+        affectedCount: unreviewedPublished.length,
+        sampleIds: unreviewedPublished.slice(0, 5).map((i) => i.id),
+        recommendation: 'Review flagged posts manually and mark them reviewed once verified against official documents.',
+      },
+      {
+        id: 'copied_snippets',
+        label: 'Source Snippet Overlap',
+        severity: copiedDeduction >= 9 ? 'high' : copiedDeduction > 0 ? 'medium' : 'ok',
+        deduction: copiedDeduction,
+        maxDeduction: 15,
+        affectedCount: copiedPublished.length,
+        sampleIds: copiedPublished.slice(0, 5).map((i) => i.id),
+        recommendation: 'Rewrite copied bulletin text into original structured summaries before serving ads.',
+      },
+      {
+        id: 'official_links',
+        label: 'Missing Official Source URLs',
+        severity: sourceDeduction >= 9 ? 'high' : sourceDeduction > 0 ? 'medium' : 'ok',
+        deduction: sourceDeduction,
+        maxDeduction: 15,
+        affectedCount: missingSourcePublished.length,
+        sampleIds: missingSourcePublished.slice(0, 5).map((i) => i.id),
+        recommendation: 'Attach direct official portal/PDF links on every published notice.',
+      },
+      {
+        id: 'meta_hygiene',
+        label: 'Title & Meta Description Hygiene',
+        severity: metaDeduction >= 10 ? 'high' : metaDeduction > 0 ? 'medium' : 'ok',
+        deduction: metaDeduction,
+        maxDeduction: 15,
+        affectedCount: metaIssuePublished.length,
+        sampleIds: metaIssuePublished.slice(0, 5).map((i) => i.id),
+        recommendation: 'Keep SEO titles distinct (<= 60 chars) and meta descriptions informative (120–155 chars).',
+      },
+      {
+        id: 'source_health',
+        label: 'Official Portal Sync Failures',
+        severity: healthDeduction >= 6 ? 'high' : healthDeduction > 0 ? 'medium' : 'ok',
+        deduction: healthDeduction,
+        maxDeduction: 10,
+        affectedCount: activeSourceErrors.length,
+        sampleIds: activeSourceErrors.slice(0, 5).map((s) => s.sourceId),
+        recommendation: 'Check failing official source URLs in Daily Auto-Updater so updates remain accurate.',
+      },
+    ];
+
+    const robotsTxtPresent = fs.existsSync(path.join(PUBLIC_DIR, 'robots.txt'));
+    const technicalSeo = {
+      totalPosts: items.length,
+      publishedCount: publishedItems.length,
+      indexableCount: publishedItems.filter((i) => i.robotsDirective === 'index, follow').length,
+      noindexCount: publishedItems.filter((i) => i.robotsDirective !== 'index, follow').length,
+      duplicateTitleCount: publishedItems.filter((i) => i.isDuplicateTitle).length,
+      missingOrShortDescriptionCount: publishedItems.filter((i) => i.seoDescriptionPreview.length < 70).length,
+      overlongTitleCount: publishedItems.filter((i) => i.seoTitlePreview.length > 68).length,
+      missingOfficialLinkCount: missingSourcePublished.length,
+      structuredDataCoverageCount: publishedItems.filter((i) => i.hasJsonLd).length,
+      excludedFromAdsCount: items.filter((i) => i.excludeAds).length,
+      reviewedCount: items.filter((i) => i.reviewed).length,
+      robotsTxtPresent,
+      sitemapConfigured: true,
+    };
 
     return res.json({
       success: true,
@@ -6768,10 +7167,256 @@ app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Respon
       sourceWarnings: sourceWarnings.slice(0, 30),
       totalPosts: items.length,
       flaggedCount: items.filter((i) => i.warnings.length > 0).length,
+      readiness: {
+        score,
+        label: scoreLabel,
+        disclaimer: 'Internal Assessment — Does not guarantee Google AdSense approval',
+        factors,
+      },
+      technicalSeo,
       items,
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Failed to build AdSense & SEO report.' });
+  }
+});
+
+// Staff Operations: Persist AdSense & SEO Page Control (excludeAds, reviewed, custom SEO title/description)
+app.post('/api/staff/adsense-seo/page-control', authenticateAdmin, (req: Request, res: Response) => {
+  try {
+    const id = typeof req.body?.id === 'string' ? req.body.id.trim() : '';
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'Missing article id.' });
+    }
+    const existingPost = getAllMergedSarkariPosts().find((p) => p.id === id);
+    if (!existingPost) {
+      return res.status(404).json({ success: false, error: 'Article not found.' });
+    }
+
+    const patch: Record<string, any> = {};
+    if (typeof req.body?.excludeAds === 'boolean') {
+      patch.excludeAds = req.body.excludeAds;
+    }
+    if (typeof req.body?.reviewed === 'boolean') {
+      patch.reviewed = req.body.reviewed;
+      patch.reviewedAt = req.body.reviewed ? new Date().toISOString() : '';
+      patch.reviewedBy = req.body.reviewed ? ((req as any).adminUser || 'Staff Admin') : '';
+    }
+    if (typeof req.body?.seoTitle === 'string') {
+      patch.seoTitle = req.body.seoTitle.trim().slice(0, 140);
+    }
+    if (typeof req.body?.seoDescription === 'string') {
+      patch.seoDescription = req.body.seoDescription.trim().slice(0, 260);
+    }
+
+    const control = upsertAdsensePageControl(id, patch);
+    invalidatePublicCaches('adsense_seo_page_control');
+    return res.json({ success: true, control });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to update page control.' });
+  }
+});
+
+// Staff Operations: Real DB-Backed Overview Summary Counts
+app.get('/api/staff/overview-summary', authenticateAdmin, (_req: Request, res: Response) => {
+  try {
+    const allPosts = getAllMergedSarkariPosts();
+    const publishedPosts = allPosts.filter((p) => isPublishedSarkariItem(p) && !p.duplicateOfId);
+    const draftPosts = allPosts.filter((p) => p.publicationStatus === 'draft');
+    const reviewQueue = getReviewQueue();
+    const pendingReviewDrafts = draftPosts.length + reviewQueue.filter((r) => r.status === 'pending').length;
+    const services = getAllMergedServices().filter((s) => s.publicationStatus !== 'archived' && !s.duplicateOfId);
+    const txns = getPaymentTransactions();
+    const payuLiveCapturedCount = txns.filter((t: any) => t?.status === 'paid' && Boolean(t?.liveCaptured)).length;
+    const payuPendingCount = txns.filter((t: any) => t?.status === 'pending' || t?.status === 'initiated').length;
+    const payuLiveCapturedRevenue = txns
+      .filter((t: any) => t?.status === 'paid' && Boolean(t?.liveCaptured))
+      .reduce((sum: number, t: any) => sum + (Number(t?.amount) || 0), 0);
+    const runs = getAutoSyncRuns(1);
+    const dbPath = getResolvedDbPath();
+    let dbJsonBytes = 0;
+    try {
+      if (fs.existsSync(dbPath)) dbJsonBytes = fs.statSync(dbPath).size;
+    } catch {}
+
+    return res.json({
+      success: true,
+      publishedArticles: publishedPosts.length,
+      draftArticles: draftPosts.length,
+      pendingReviewDrafts,
+      totalServices: services.length,
+      payuLiveCapturedCount,
+      payuPendingCount,
+      payuLiveCapturedRevenue,
+      totalPayuAttempts: txns.length,
+      dbJsonBytes,
+      lastAutoSyncAt: runs[0]?.completedAt || runs[0]?.startedAt || null,
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to load overview summary.' });
+  }
+});
+
+function measureDirUsageSafe(targetPath: string): { exists: boolean; files: number; bytes: number } {
+  let files = 0;
+  let bytes = 0;
+  if (!targetPath || !fs.existsSync(targetPath)) {
+    return { exists: false, files: 0, bytes: 0 };
+  }
+  const stack: string[] = [targetPath];
+  let visited = 0;
+  while (stack.length > 0 && visited < 15000) {
+    const current = stack.pop()!;
+    visited++;
+    try {
+      const stat = fs.lstatSync(current);
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isFile()) {
+        files++;
+        bytes += stat.size;
+      } else if (stat.isDirectory()) {
+        for (const entry of fs.readdirSync(current)) {
+          if (entry === 'node_modules' || entry === '.git') continue;
+          stack.push(path.join(current, entry));
+        }
+      }
+    } catch {}
+  }
+  return { exists: true, files, bytes };
+}
+
+// Staff Operations: System Health, Storage Disk Usage, Runtime & Safe Cleanup Inventory
+app.get('/api/staff/system-health', authenticateAdmin, (_req: Request, res: Response) => {
+  try {
+    const dataDir = getResolvedDataDir();
+    const dbPath = getResolvedDbPath();
+    const uploadsDir = PERSISTENT_UPLOADS_DIR || path.join(dataDir, 'uploads');
+    const backupsDir = path.join(dataDir, 'auto-backups');
+    const thumbnailsPublicDir = path.join(PUBLIC_DIR, 'thumbnails');
+    const db = getDb();
+
+    let dbJsonBytes = 0;
+    try {
+      if (fs.existsSync(dbPath)) dbJsonBytes = fs.statSync(dbPath).size;
+    } catch {}
+
+    const folders = [
+      { key: 'dist', label: 'Built Client Bundle (dist/)', displayPath: maskServerPathForDisplay(DIST_DIR), ...measureDirUsageSafe(DIST_DIR) },
+      { key: 'public', label: 'Public Static Assets (public/)', displayPath: maskServerPathForDisplay(PUBLIC_DIR), ...measureDirUsageSafe(PUBLIC_DIR) },
+      { key: 'thumbnails', label: 'Post Thumbnails (public/thumbnails/)', displayPath: maskServerPathForDisplay(thumbnailsPublicDir), ...measureDirUsageSafe(thumbnailsPublicDir) },
+      { key: 'data', label: 'Persistent Data Directory (data/)', displayPath: maskServerPathForDisplay(dataDir), ...measureDirUsageSafe(dataDir) },
+      { key: 'uploads', label: 'Citizen Uploads (uploads/)', displayPath: maskServerPathForDisplay(uploadsDir), ...measureDirUsageSafe(uploadsDir) },
+      { key: 'backups', label: 'Automated JSON Backups (auto-backups/)', displayPath: maskServerPathForDisplay(backupsDir), ...measureDirUsageSafe(backupsDir) },
+    ];
+
+    let tmpFileCount = 0;
+    for (const dir of [dataDir, uploadsDir]) {
+      try {
+        if (fs.existsSync(dir)) {
+          for (const f of fs.readdirSync(dir)) {
+            if (f.endsWith('.tmp')) tmpFileCount++;
+          }
+        }
+      } catch {}
+    }
+
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    const expiredHttpCacheEntries = Object.values(db.autoSyncHttpCache || {}).filter((entry: any) => {
+      const ts = new Date(entry?.fetchedAt || entry?.checkedAt || 0).getTime();
+      return ts > 0 && ts < cutoff;
+    }).length;
+
+    const autoSyncSettings = getAutoSyncSettings();
+    const recentRuns = getAutoSyncRuns(1);
+    const activeJob = getActiveOrLatestAutoSyncJobs();
+
+    return res.json({
+      success: true,
+      runtime: {
+        nodeVersion: process.version,
+        platform: process.platform,
+        uptimeSeconds: Math.floor((Date.now() - SERVER_STARTED_AT_MS) / 1000),
+        memoryRssBytes: process.memoryUsage().rss,
+        storage: getStorageDiagnostics(),
+      },
+      cron: {
+        scheduleIst: autoSyncSettings.scheduleHoursIst || [8, 14, 20],
+        publishMode: autoSyncSettings.publishMode || 'draft_only',
+        isRunning: isAutoSyncRunning(),
+        activeJobId: activeJob?.activeJob?.jobId || null,
+        lastRunAt: recentRuns[0]?.completedAt || recentRuns[0]?.startedAt || null,
+        nextRunSlot: getNextScheduledIstSlotInfo(),
+      },
+      envChecklist: {
+        adminUserConfigured: Boolean((process.env.ADMIN_USER || '').trim()),
+        adminPassConfigured: Boolean((process.env.ADMIN_PASS || '').trim()),
+        adminTokenValid: Boolean((process.env.ADMIN_TOKEN || '').trim().length >= 32),
+        payuMerchantKeyConfigured: Boolean((process.env.PAYU_MERCHANT_KEY || process.env.PAYU_KEY || '').trim()),
+        payuMerchantSaltConfigured: Boolean((process.env.PAYU_MERCHANT_SALT || process.env.PAYU_SALT || '').trim()),
+        payuMode: (process.env.PAYU_ENV || '').trim().toLowerCase() === 'live' ? 'live' : 'test',
+        supabaseServerConfigured: Boolean(getServerSupabaseClient()),
+        cscDataDirConfigured: Boolean((process.env.CSC_DATA_DIR || '').trim()),
+      },
+      dbJsonBytes,
+      folders,
+      cleanupPreview: {
+        trimmableSyncRuns: Math.max(0, (db.autoSyncRuns || []).length - 60),
+        trimmableNotifications: Math.max(0, (db.autoSyncNotifications || []).length - 100),
+        expiredHttpCacheEntries,
+        tempFiles: tmpFileCount,
+      },
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to inspect system health.' });
+  }
+});
+
+// Staff Operations: Safe Non-Destructive Cleanup (Requires CONFIRM CLEANUP)
+app.post('/api/staff/system-health/cleanup', authenticateAdmin, (req: Request, res: Response) => {
+  try {
+    const confirmText = typeof req.body?.confirmText === 'string' ? req.body.confirmText.trim() : '';
+    if (confirmText !== 'CONFIRM CLEANUP') {
+      return res.status(400).json({
+        success: false,
+        error: 'Confirmation phrase mismatch. Type CONFIRM CLEANUP exactly to run safe maintenance cleanup.',
+      });
+    }
+
+    const dbPath = getResolvedDbPath();
+    const beforeBytes = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
+    const dbCleanup = cleanupSafeMaintenanceState();
+
+    const dataDir = getResolvedDataDir();
+    const uploadsDir = PERSISTENT_UPLOADS_DIR || path.join(dataDir, 'uploads');
+    let removedTmpFiles = 0;
+    for (const dir of [dataDir, uploadsDir]) {
+      try {
+        if (!fs.existsSync(dir)) continue;
+        for (const f of fs.readdirSync(dir)) {
+          if (f.endsWith('.tmp')) {
+            try {
+              fs.unlinkSync(path.join(dir, f));
+              removedTmpFiles++;
+            } catch {}
+          }
+        }
+      } catch {}
+    }
+
+    publicApiCache.clear();
+    ssrHtmlCache.clear();
+    const afterBytes = fs.existsSync(dbPath) ? fs.statSync(dbPath).size : 0;
+
+    return res.json({
+      success: true,
+      removedCounts: {
+        ...dbCleanup,
+        removedTmpFiles,
+      },
+      freedBytes: Math.max(0, beforeBytes - afterBytes),
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Safe maintenance cleanup failed.' });
   }
 });
 
@@ -8359,8 +9004,9 @@ app.get('/api/staff/service-facts/export.csv', authenticateAdmin, (_req: Request
   });
 
   const csvCell = (value: string | number): string => {
-    const str = String(value ?? '');
-    if (/[",\r\n]/.test(str)) {
+    const raw = String(value ?? '').replace(/\r?\n/g, ' ');
+    const str = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    if (/[",\r\n]/.test(str) || str !== raw) {
       return `"${str.replace(/"/g, '""')}"`;
     }
     return str;
@@ -10194,6 +10840,12 @@ function renderDynamicMetaHtml(
       canonicalUrl = PRIVATE_NOINDEX_META.track.canonicalUrl;
       robotsContent = PRIVATE_NOINDEX_META.track.robots;
       substantiveBodyHtml = renderCategorySubstantiveHtml('track', [], [], publishedGuides);
+    } else if (/^\/verify-receipt(?:\/|$)/i.test(urlPath)) {
+      title = PRIVATE_NOINDEX_META.verifyReceipt.title;
+      description = PRIVATE_NOINDEX_META.verifyReceipt.description;
+      canonicalUrl = PRIVATE_NOINDEX_META.verifyReceipt.canonicalUrl;
+      robotsContent = PRIVATE_NOINDEX_META.verifyReceipt.robots;
+      substantiveBodyHtml = '<section aria-label="Receipt verification"><h1>Verify Payment Receipt</h1><p>Public CSC DOST payment receipt verification desk.</p></section>';
     } else if (urlPath.toLowerCase() === '/archive') {
       const allSarkari = getAllMergedSarkariPosts();
       title = ARCHIVE_SEO.title;
@@ -10329,6 +10981,14 @@ function renderDynamicMetaHtml(
     html = html.replace(/<\/head>/i, () => `    <meta name="robots" content="${robotsContent}" />\n  </head>`);
   }
 
+  // Inject csc-ad-eligible meta before the AdSense bootstrap script when a post is excluded from ads
+  if (matchedJobPost?.excludeAds) {
+    html = html.replace(
+      /(<meta\s+name=["']google-adsense-account["'][^>]*>)/i,
+      '$1\n    <meta name="csc-ad-eligible" content="false" />'
+    );
+  }
+
   // Replace <link rel="canonical">
   html = html.replace(/<link\s+rel=["']canonical["']\s+href=["'][\s\S]*?["']\s*\/?>/i, () => `<link rel="canonical" href="${safeCanonical}" />`);
 
@@ -10434,7 +11094,7 @@ ${JSON.stringify(breadcrumbLd, null, 2)}
   }
 
   // Assign exact Cache-Control policy and route-scoped initial bootstrap payload
-  if (isNotFound || adminMatch || urlPath === '/apply' || urlPath.startsWith('/track') || urlPath === '/dev/thumbnails') {
+  if (isNotFound || adminMatch || urlPath === '/apply' || urlPath.startsWith('/track') || urlPath.startsWith('/verify-receipt') || urlPath === '/dev/thumbnails') {
     cacheControl = 'private, no-store, no-cache, must-revalidate';
   } else if (matchedJobPost) {
     cacheControl = 'public, max-age=0, s-maxage=300, stale-while-revalidate=600';
@@ -10879,6 +11539,7 @@ if (IS_PRODUCTION_RUNTIME) {
         reqPathLower === '/staff' ||
         reqPathLower === '/apply' ||
         reqPathLower.startsWith('/track') ||
+        reqPathLower.startsWith('/verify-receipt') ||
         reqPathLower === '/dev/thumbnails';
       const cacheKey = `ssr:${getDbRevision()}:${req.originalUrl || req.url}`;
 
@@ -10962,7 +11623,7 @@ async function startServer() {
 
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, allowedHosts: ['.run.app'] },
       appType: 'custom',
     });
 
@@ -10985,6 +11646,7 @@ async function startServer() {
           reqPathLower === '/staff' ||
           reqPathLower === '/apply' ||
           reqPathLower.startsWith('/track') ||
+          reqPathLower.startsWith('/verify-receipt') ||
           reqPathLower === '/dev/thumbnails';
         const devCacheKey = `dev-ssr:${getDbRevision()}:${url}`;
         if (!isPrivateRoute) {
@@ -11125,7 +11787,10 @@ async function startServer() {
       const listenTarget = typeof PORT === 'string' ? PORT : `http://0.0.0.0:${PORT}`;
       console.log(`🚀 CSC DOST Server successfully started on ${listenTarget} (mode=${IS_PRODUCTION_RUNTIME ? 'production' : 'development'}, dist=${distStatus}, build=${CSC_BUILD_VERSION})`);
     };
-    const httpServer = app.listen(PORT, onListen);
+    const httpServer =
+      typeof PORT === 'number'
+        ? app.listen(PORT, '0.0.0.0', onListen)
+        : app.listen(PORT, onListen);
     // Align keep-alive timeouts above Hostinger reverse-proxy idle timeout to avoid intermittent 502/503 resets
     httpServer.keepAliveTimeout = 65_000;
     httpServer.headersTimeout = 66_000;

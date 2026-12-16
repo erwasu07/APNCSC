@@ -82,7 +82,12 @@ async function main() {
         { method: 'GET', path: '/api/appointments' },
         { method: 'POST', path: '/api/posts', body: { title: 'Test' } },
         { method: 'GET', path: '/api/payu/transactions' },
+        { method: 'GET', path: '/api/payu/reconciliation-preview' },
         { method: 'GET', path: '/api/staff/adsense-seo' },
+        { method: 'POST', path: '/api/staff/adsense-seo/page-control', body: { id: 'any', excludeAds: true } },
+        { method: 'GET', path: '/api/staff/overview-summary' },
+        { method: 'GET', path: '/api/staff/system-health' },
+        { method: 'POST', path: '/api/staff/system-health/cleanup', body: { confirmText: 'CONFIRM CLEANUP' } },
         { method: 'POST', path: '/api/admin/fetch-official-source', body: { url: 'https://ssc.gov.in' } },
       ];
       for (const reqSpec of protectedRequests) {
@@ -141,14 +146,76 @@ async function main() {
       assert.ok(typeof okJson.expiresAt === 'number' && okJson.expiresAt > Date.now());
       staffToken = okJson.token;
 
-      // AdSense/SEO screening route accessible with token
+      // AdSense/SEO screening route accessible with token and includes score + technicalSeo
       const seoRes = await originalFetch(`${baseUrl}/api/staff/adsense-seo`, {
         headers: { 'x-admin-token': staffToken },
       });
       assert.equal(seoRes.status, 200);
       const seoJson: any = await seoRes.json();
       assert.equal(seoJson.success, true);
-      assert.ok(Array.isArray(seoJson.items));
+      assert.ok(Array.isArray(seoJson.items) && seoJson.items.length > 0);
+      assert.equal(typeof seoJson.readiness?.score, 'number');
+      assert.ok(String(seoJson.readiness?.disclaimer || '').includes('Does not guarantee'));
+      assert.equal(typeof seoJson.technicalSeo?.indexableCount, 'number');
+
+      // Persist AdSense page control (excludeAds & reviewed) on first catalog item
+      const targetPostId = seoJson.items[0].id;
+      const ctrlRes = await originalFetch(`${baseUrl}/api/staff/adsense-seo/page-control`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-token': staffToken,
+        },
+        body: JSON.stringify({ id: targetPostId, excludeAds: true, reviewed: true }),
+      });
+      assert.equal(ctrlRes.status, 200);
+      const ctrlJson: any = await ctrlRes.json();
+      assert.equal(ctrlJson.success, true);
+      assert.equal(ctrlJson.control?.excludeAds, true);
+      assert.equal(ctrlJson.control?.reviewed, true);
+
+      // Overview summary, reconciliation preview, and system health + safe cleanup confirmation guard
+      const ovRes = await originalFetch(`${baseUrl}/api/staff/overview-summary`, {
+        headers: { 'x-admin-token': staffToken },
+      });
+      assert.equal(ovRes.status, 200);
+      const ovJson: any = await ovRes.json();
+      assert.equal(ovJson.success, true);
+      assert.ok(ovJson.publishedArticles >= 1);
+
+      const recRes = await originalFetch(`${baseUrl}/api/payu/reconciliation-preview`, {
+        headers: { 'x-admin-token': staffToken },
+      });
+      assert.equal(recRes.status, 200);
+
+      const sysRes = await originalFetch(`${baseUrl}/api/staff/system-health`, {
+        headers: { 'x-admin-token': staffToken },
+      });
+      assert.equal(sysRes.status, 200);
+      const sysJson: any = await sysRes.json();
+      assert.equal(sysJson.success, true);
+      assert.equal(sysJson.envChecklist?.adminTokenValid, true);
+      assert.ok(Array.isArray(sysJson.folders));
+
+      const badCleanupRes = await originalFetch(`${baseUrl}/api/staff/system-health/cleanup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-token': staffToken,
+        },
+        body: JSON.stringify({ confirmText: 'wrong' }),
+      });
+      assert.equal(badCleanupRes.status, 400);
+
+      const goodCleanupRes = await originalFetch(`${baseUrl}/api/staff/system-health/cleanup`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-token': staffToken,
+        },
+        body: JSON.stringify({ confirmText: 'CONFIRM CLEANUP' }),
+      });
+      assert.equal(goodCleanupRes.status, 200);
 
       // Authenticated SSE stream responds with CONNECTED event
       const controller = new AbortController();
@@ -464,13 +531,20 @@ async function main() {
       assert.equal(recheckJson.status, 'paid');
       assert.equal(recheckJson.liveCaptured, true);
 
-      // Opaque QR lookup reflects live capture
+      // Opaque QR lookup reflects live capture (JSON) and redirects browsers (Accept: text/html)
       const qrRes = await originalFetch(`${baseUrl}/api/payu/qr/${encodeURIComponent(liveQrToken)}`);
       assert.equal(qrRes.status, 200);
       const qrJson: any = await qrRes.json();
       assert.equal(qrJson.valid, true);
       assert.equal(qrJson.liveCaptured, true);
       assert.equal(qrJson.apiVerified, true);
+
+      const qrHtmlRes = await originalFetch(`${baseUrl}/api/payu/qr/${encodeURIComponent(liveQrToken)}`, {
+        headers: { Accept: 'text/html,application/xhtml+xml' },
+        redirect: 'manual',
+      });
+      assert.equal(qrHtmlRes.status, 302);
+      assert.ok((qrHtmlRes.headers.get('location') || '').includes(`/verify-receipt/${liveQrToken}`));
 
       // Live-captured receipt PDF downloads valid %PDF bytes
       const pdfRes = await originalFetch(`${baseUrl}/api/payu/receipt/${encodeURIComponent(liveTxnId)}`);

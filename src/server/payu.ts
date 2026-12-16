@@ -380,6 +380,7 @@ export function verifyPayUResponseHash(responseParams: Record<string, any>, salt
 export async function verifyPaymentWithPayU(txnid: string): Promise<{
   success: boolean;
   status: 'success' | 'failure' | 'pending' | 'not_found' | 'error';
+  rawGatewayStatus?: string;
   mihpayid?: string;
   bankRefNum?: string;
   amount?: number;
@@ -429,11 +430,18 @@ export async function verifyPaymentWithPayU(txnid: string): Promise<{
 
     if (data && data.status === 1 && data.transaction_details && data.transaction_details[txnid]) {
       const details = data.transaction_details[txnid];
-      const txnStatus = String(details.status || '').toLowerCase();
+      const rawStatus = String(details.status || '').trim();
+      const txnStatus = rawStatus.toLowerCase();
 
       return {
-        success: txnStatus === 'success',
-        status: txnStatus === 'success' ? 'success' : txnStatus === 'pending' ? 'pending' : 'failure',
+        success: txnStatus === 'success' || txnStatus === 'captured',
+        status:
+          txnStatus === 'success' || txnStatus === 'captured'
+            ? 'success'
+            : txnStatus === 'pending' || txnStatus === 'auth' || txnStatus === 'in progress'
+            ? 'pending'
+            : 'failure',
+        rawGatewayStatus: rawStatus || undefined,
         mihpayid: details.mihpayid,
         bankRefNum: details.bank_ref_num,
         amount: Number(details.amt || details.transaction_amount || 0),

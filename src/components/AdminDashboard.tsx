@@ -75,7 +75,9 @@ import {
   FileImage,
   File,
   Activity,
-  BookOpen
+  BookOpen,
+  Server,
+  ChevronDown
 } from 'lucide-react';
 import WhatsAppBroadcaster from './WhatsAppBroadcaster';
 import AdminThumbnailGeneratorStudio from './AdminThumbnailGeneratorStudio';
@@ -88,6 +90,7 @@ import AdminServiceFactsTab from './AdminServiceFactsTab';
 import AdminFormArticlesTab from './AdminFormArticlesTab';
 import AdminPayuTransactionsTab from './AdminPayuTransactionsTab';
 import AdminAdsenseSeoTab from './AdminAdsenseSeoTab';
+import AdminSystemHealthTab from './AdminSystemHealthTab';
 
 interface AdminDashboardProps {
   cafeName: string;
@@ -115,7 +118,8 @@ type NavSectionId =
   | 'guide_verification'
   | 'form_articles'
   | 'alerts'
-  | 'reports';
+  | 'reports'
+  | 'system_health';
 
 function getSafeSession(key: string, fallback: string = ''): string {
   try {
@@ -186,6 +190,27 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
   const [activeNav, setActiveNav] = useState<NavSectionId>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
+  const [sidebarGroupsOpen, setSidebarGroupsOpen] = useState<Record<string, boolean>>({
+    customer: true,
+    finance: true,
+    content: true,
+    automation: true,
+    seo: true,
+    operations: true,
+    system: true,
+  });
+  const [overviewSummary, setOverviewSummary] = useState<{
+    publishedArticles: number;
+    draftArticles: number;
+    pendingReviewDrafts: number;
+    totalServices: number;
+    payuLiveCapturedCount: number;
+    payuPendingCount: number;
+    payuLiveCapturedRevenue: number;
+    totalPayuAttempts: number;
+    dbJsonBytes: number;
+    lastAutoSyncAt: string | null;
+  } | null>(null);
   const [mobileFilterDrawerOpen, setMobileFilterDrawerOpen] = useState<boolean>(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState<boolean>(false);
   const [notificationsOpen, setNotificationsOpen] = useState<boolean>(false);
@@ -685,6 +710,19 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
       .then(resData => {
         if (Array.isArray(resData?.deletedIds) && resData.deletedIds.length > 0) {
           removeRecordsFromAllMapsAndStorage(resData.deletedIds);
+        }
+      })
+      .catch(() => {});
+
+    // Fetch real DB-backed Overview summary (published/draft posts, PayU captures, services)
+    fetch('/api/staff/overview-summary', {
+      cache: 'no-store',
+      headers: getAdminAuthHeaders(),
+    })
+      .then(r => r.json())
+      .then(summaryData => {
+        if (summaryData?.success) {
+          setOverviewSummary(summaryData);
         }
       })
       .catch(() => {});
@@ -1742,34 +1780,42 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
     setTimeout(() => setCopiedAppId(null), 2000);
   };
 
+  const sanitizeCsvCell = (value: unknown): string => {
+    const raw = String(value ?? '').replace(/\r?\n/g, ' ').trim();
+    const formulaSafe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+    return `"${formulaSafe.replace(/"/g, '""')}"`;
+  };
+
   // Export Applications to CSV (supports full or filtered list)
   const handleExportCSV = (customList?: any[]) => {
     const targetList = customList || filteredApplications;
     if (targetList.length === 0) return;
     const headers = ['Token ID', 'Applicant Name', 'Mobile', 'Email', 'Requested Service', 'Category', 'Payment Mode', 'UTR Reference', 'Amount (INR)', 'Submitted Date', 'Application Status', 'Staff Remarks'];
     const rows = targetList.map(a => [
-      a.appId || a.id || '',
-      `"${(a.name || a.customerName || '').replace(/"/g, '""')}"`,
-      a.phone || a.phoneNumber || '',
-      a.email || a.emailAddress || '',
-      `"${(a.service || a.selectedService || '').replace(/"/g, '""')}"`,
-      `"${(a.userCategory || '').replace(/"/g, '""')}"`,
-      a.paymentMode || 'cash',
-      a.utrNumber || 'N/A',
-      a.totalAmount || 0,
-      `"${formatDisplayDate(a.createdAt || a.submittedAt || a.date)}"`,
-      `"${a.status || 'Pending'}"`,
-      `"${(a.staffNotes || '').replace(/"/g, '""')}"`
+      sanitizeCsvCell(a.appId || a.id || ''),
+      sanitizeCsvCell(a.name || a.customerName || ''),
+      sanitizeCsvCell(a.phone || a.phoneNumber || ''),
+      sanitizeCsvCell(a.email || a.emailAddress || ''),
+      sanitizeCsvCell(a.service || a.selectedService || ''),
+      sanitizeCsvCell(a.userCategory || ''),
+      sanitizeCsvCell(a.paymentMode || 'cash'),
+      sanitizeCsvCell(a.utrNumber || 'N/A'),
+      sanitizeCsvCell(a.totalAmount ?? 0),
+      sanitizeCsvCell(formatDisplayDate(a.createdAt || a.submittedAt || a.date)),
+      sanitizeCsvCell(a.status || 'Pending'),
+      sanitizeCsvCell(a.staffNotes || '')
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvText = '\ufeff' + [headers.map(sanitizeCsvCell).join(','), ...rows.map(r => r.join(','))].join('\n');
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
+    link.setAttribute('href', url);
     link.setAttribute('download', `CSC_Applications_Report_${new Date().toISOString().split('T')[0]}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
     setActionSuccess(`Exported ${targetList.length} application record(s) to CSV.`);
     setTimeout(() => setActionSuccess(null), 3000);
   };
@@ -1779,24 +1825,26 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
     if (vleInquiries.length === 0) return;
     const headers = ['Inquiry ID', 'Visitor Name', 'Mobile Number', 'Email Address', 'State / UT', 'Address / District', 'Timestamp', 'Status'];
     const rows = vleInquiries.map(inq => [
-      inq.id || inq.inquiryId || '',
-      `"${inq.name || ''}"`,
-      inq.phone || '',
-      inq.email || '',
-      `"${inq.state || ''}"`,
-      `"${inq.address || ''}"`,
-      `"${formatDisplayDate(inq.timestamp || inq.createdAt)}"`,
-      `"${inq.status || 'Verified'}"`
+      sanitizeCsvCell(inq.id || inq.inquiryId || ''),
+      sanitizeCsvCell(inq.name || ''),
+      sanitizeCsvCell(inq.phone || ''),
+      sanitizeCsvCell(inq.email || ''),
+      sanitizeCsvCell(inq.state || ''),
+      sanitizeCsvCell(inq.address || ''),
+      sanitizeCsvCell(formatDisplayDate(inq.timestamp || inq.createdAt)),
+      sanitizeCsvCell(inq.status || 'Verified')
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvText = '\ufeff' + [headers.map(sanitizeCsvCell).join(','), ...rows.map(r => r.join(','))].join('\n');
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
+    link.setAttribute('href', url);
     link.setAttribute('download', `VLE_Visitor_Access_Logs_${new Date().toISOString().split('T')[0]}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
   const handleDeleteVleInquiry = async (inquiryId: string) => {
@@ -2091,6 +2139,62 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
       totalDocs
     };
   }, [applications]);
+
+  // Overview KPI Metrics Filtered by Selected Date Range (Today / 7d / 30d / All)
+  const overviewKpiStats = useMemo(() => {
+    if (dateRangeFilter === 'all') return kpiStats;
+    const nowMs = Date.now();
+    const maxDays = dateRangeFilter === 'today' ? 1 : dateRangeFilter === '7days' ? 7 : 30;
+    let pending = 0;
+    let underProcess = 0;
+    let completed = 0;
+    let rejected = 0;
+    let upiCount = 0;
+    let cashCount = 0;
+    let verifiedRevenue = 0;
+    let totalPipelineAmount = 0;
+    let totalDocs = 0;
+    let total = 0;
+
+    applications.forEach((app) => {
+      const ts = getTimestampMs(app.created_at || app.createdAt || app.submittedAt || app.date);
+      if (ts > 0 && (nowMs - ts) / (1000 * 60 * 60 * 24) > maxDays) {
+        return;
+      }
+      total++;
+      const cat = getAppCategoryStatus(app);
+      if (cat === 'pending') pending++;
+      else if (cat === 'approved') underProcess++;
+      else if (cat === 'completed') completed++;
+      else if (cat === 'rejected') rejected++;
+
+      if (isOnlinePayment(app)) upiCount++;
+      else cashCount++;
+
+      const amt = Number(app.totalAmount) || Number(app.total_amount) || Number(app.payload?.totalAmount) || 0;
+      totalPipelineAmount += amt;
+      if (getPaymentStatusInfo(app).isVerifiedRevenue) {
+        verifiedRevenue += amt;
+      }
+      const docLen = Array.isArray(app.documents) ? app.documents.length : 0;
+      const upDocLen = Array.isArray(app.uploadedDocuments) ? app.uploadedDocuments.length : 0;
+      const urlDocLen = Array.isArray(app.document_urls) ? app.document_urls.length : 0;
+      totalDocs += Math.max(docLen, upDocLen, urlDocLen, app.mandatoryDocName ? 1 : 0);
+    });
+
+    return {
+      total,
+      pending,
+      underProcess,
+      completed,
+      rejected,
+      upiCount,
+      cashCount,
+      verifiedRevenue,
+      totalPipelineAmount,
+      totalDocs,
+    };
+  }, [applications, dateRangeFilter, kpiStats]);
 
   // All Uploaded Documents flattened for the Dedicated Document Management view
   const allDocumentsCatalog = useMemo(() => {
@@ -2432,7 +2536,12 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
     reports: {
       title: 'Reports & Export',
       subtitle: 'Generate filtered CSV reports and inspect live Supabase database & storage health.',
-      breadcrumb: 'Operations / Reports & Export'
+      breadcrumb: 'Finance / Reports & Export'
+    },
+    system_health: {
+      title: 'System Health & Storage Audit',
+      subtitle: 'Inspect disk usage across assets and backups, runtime status, cron schedules, and safe maintenance cleanup.',
+      breadcrumb: 'System / System Health'
     }
   };
 
@@ -2532,32 +2641,79 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
     ? firebaseUser.email
     : `${staffDisplayName} (Staff Admin)`;
 
-  // Sidebar Navigation Groups
-  const mainNavItems: Array<{ id: NavSectionId; label: string; icon: any; count?: number; badgeColor?: string }> = [
-    { id: 'overview', label: 'Dashboard Overview', icon: LayoutDashboard },
-    { id: 'all_apps', label: 'Customer Applications', icon: FileText, count: kpiStats.total },
-    { id: 'pending_apps', label: 'Pending Applications', icon: Clock, count: kpiStats.pending, badgeColor: 'bg-amber-500/20 text-amber-300' },
-    { id: 'process_apps', label: 'Under Process', icon: RefreshCw, count: kpiStats.underProcess, badgeColor: 'bg-blue-500/20 text-blue-300' },
-    { id: 'completed_apps', label: 'Completed Applications', icon: CheckCircle2, count: kpiStats.completed, badgeColor: 'bg-emerald-500/20 text-emerald-300' },
-    { id: 'rejected_apps', label: 'Rejected Applications', icon: XCircle, count: kpiStats.rejected, badgeColor: 'bg-red-500/20 text-red-300' },
-    { id: 'documents', label: 'Uploaded Documents', icon: FolderOpen, count: allDocumentsCatalog.length },
-    { id: 'payments', label: 'Payment Records', icon: CreditCard, count: kpiStats.upiCount + kpiStats.cashCount }
-  ];
-
-  const operationsNavItems: Array<{ id: NavSectionId; label: string; icon: any; count?: number }> = [
-    { id: 'post_thumbnails', label: 'Thumbnail & Social Preview', icon: Sparkles },
-    { id: 'vle_logs', label: 'VLE Visitor Access Logs', icon: ShieldAlert, count: vleInquiries.length },
-    { id: 'whatsapp_sync', label: 'WhatsApp Publisher', icon: Radio },
-    { id: 'push_publisher', label: 'Web Push Publisher', icon: Bell },
-    { id: 'review_queue', label: 'Review Queue', icon: Activity },
-    { id: 'content_health', label: 'Content Health', icon: FileCheck },
-    { id: 'service_facts', label: 'Service Facts', icon: SlidersHorizontal },
-    { id: 'guide_verification', label: 'Guide Verification', icon: BookOpen },
-    { id: 'payu_transactions', label: 'PayU Transactions', icon: IndianRupee },
-    { id: 'adsense_seo', label: 'AdSense & SEO', icon: Globe },
-    { id: 'form_articles', label: 'Form Articles & PDFs', icon: Download },
-    { id: 'alerts', label: 'Alerts', icon: MessageSquare },
-    { id: 'reports', label: 'Reports & Export', icon: FileSpreadsheet }
+  // Collapsible Sidebar Domain Groups
+  type SidebarNavItem = { id: NavSectionId; label: string; icon: any; count?: number; badgeColor?: string };
+  const sidebarGroups: Array<{ key: string; label: string; collapsible: boolean; items: SidebarNavItem[] }> = [
+    {
+      key: 'overview',
+      label: 'Overview',
+      collapsible: false,
+      items: [{ id: 'overview', label: 'Dashboard Overview', icon: LayoutDashboard }]
+    },
+    {
+      key: 'customer',
+      label: 'Customer Management',
+      collapsible: true,
+      items: [
+        { id: 'all_apps', label: 'Customer Applications', icon: FileText, count: kpiStats.total },
+        { id: 'pending_apps', label: 'Pending Review', icon: Clock, count: kpiStats.pending, badgeColor: 'bg-amber-500/20 text-amber-300' },
+        { id: 'process_apps', label: 'Under Process', icon: RefreshCw, count: kpiStats.underProcess, badgeColor: 'bg-blue-500/20 text-blue-300' },
+        { id: 'completed_apps', label: 'Completed', icon: CheckCircle2, count: kpiStats.completed, badgeColor: 'bg-emerald-500/20 text-emerald-300' },
+        { id: 'rejected_apps', label: 'Rejected', icon: XCircle, count: kpiStats.rejected, badgeColor: 'bg-red-500/20 text-red-300' },
+        { id: 'documents', label: 'Uploaded Documents', icon: FolderOpen, count: allDocumentsCatalog.length },
+        { id: 'vle_logs', label: 'VLE Access Logs', icon: ShieldAlert, count: vleInquiries.length }
+      ]
+    },
+    {
+      key: 'finance',
+      label: 'Finance',
+      collapsible: true,
+      items: [
+        { id: 'payu_transactions', label: 'PayU Transactions', icon: IndianRupee },
+        { id: 'payments', label: 'Payment Records', icon: CreditCard, count: kpiStats.upiCount + kpiStats.cashCount },
+        { id: 'reports', label: 'Reports & Export', icon: FileSpreadsheet }
+      ]
+    },
+    {
+      key: 'content',
+      label: 'Content Management',
+      collapsible: true,
+      items: [
+        { id: 'post_thumbnails', label: 'Posts & Thumbnails', icon: Sparkles },
+        { id: 'form_articles', label: 'Form Articles & PDFs', icon: Download },
+        { id: 'guide_verification', label: 'Guide Verification', icon: BookOpen },
+        { id: 'service_facts', label: 'Service Facts', icon: SlidersHorizontal },
+        { id: 'content_health', label: 'Content Health', icon: FileCheck }
+      ]
+    },
+    {
+      key: 'automation',
+      label: 'Automation',
+      collapsible: true,
+      items: [{ id: 'review_queue', label: 'Auto-Sync & Queue', icon: Activity, count: overviewSummary?.pendingReviewDrafts }]
+    },
+    {
+      key: 'seo',
+      label: 'SEO & Monetization',
+      collapsible: true,
+      items: [{ id: 'adsense_seo', label: 'AdSense & SEO Audit', icon: Globe }]
+    },
+    {
+      key: 'operations',
+      label: 'Operations',
+      collapsible: true,
+      items: [
+        { id: 'whatsapp_sync', label: 'WhatsApp Publisher', icon: Radio },
+        { id: 'push_publisher', label: 'Web Push Publisher', icon: Bell },
+        { id: 'alerts', label: 'Owner Alerts', icon: MessageSquare }
+      ]
+    },
+    {
+      key: 'system',
+      label: 'System',
+      collapsible: true,
+      items: [{ id: 'system_health', label: 'System Health & Storage', icon: Server }]
+    }
   ];
 
   const isApplicationsView = ['overview', 'all_apps', 'pending_apps', 'process_apps', 'completed_apps', 'rejected_apps'].includes(activeNav);
@@ -2576,14 +2732,14 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
       )}
 
       {/* ==================================================================== */}
-      {/* 1. COLLAPSIBLE LEFT SIDEBAR (#101B35) */}
+      {/* 1. COLLAPSIBLE LEFT SIDEBAR (#0B1F3A) */}
       {/* ==================================================================== */}
       <aside
         aria-label="Staff Navigation Sidebar"
-        className={`fixed inset-y-0 left-0 z-50 bg-[#101B35] text-white flex flex-col border-r border-white/10 transition-all duration-200 select-none ${
-          sidebarCollapsed ? 'lg:w-[72px]' : 'lg:w-[252px]'
+        className={`fixed inset-y-0 left-0 z-50 bg-[#0B1F3A] text-white flex flex-col border-r border-white/10 transition-all duration-200 select-none ${
+          sidebarCollapsed ? 'lg:w-[72px]' : 'lg:w-[258px]'
         } ${
-          mobileSidebarOpen ? 'translate-x-0 w-[260px]' : '-translate-x-full lg:translate-x-0'
+          mobileSidebarOpen ? 'translate-x-0 w-[264px]' : '-translate-x-full lg:translate-x-0'
         }`}
       >
         {/* Sidebar Branding Header */}
@@ -2616,92 +2772,81 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
         </div>
 
         {/* Navigation Links Scroll Container */}
-        <div className="flex-1 overflow-y-auto py-4 px-2.5 space-y-6 scrollbar-thin">
-          {/* MAIN NAVIGATION */}
-          <div className="space-y-1">
-            {(!sidebarCollapsed || mobileSidebarOpen) && (
-              <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                Main Navigation
-              </div>
-            )}
-            {mainNavItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeNav === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  title={sidebarCollapsed && !mobileSidebarOpen ? `${item.label}${item.count !== undefined ? ` (${item.count})` : ''}` : undefined}
-                  onClick={() => handleSelectNav(item.id)}
-                  className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium transition-all duration-150 cursor-pointer ${
-                    isActive
-                      ? 'bg-[#2563EB] text-white font-semibold shadow-xs'
-                      : 'text-slate-300 hover:bg-white/8 hover:text-white'
-                  } ${sidebarCollapsed && !mobileSidebarOpen ? 'justify-center px-0' : ''}`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
-                    {(!sidebarCollapsed || mobileSidebarOpen) && (
-                      <span className="truncate">{item.label}</span>
-                    )}
-                  </div>
-                  {(!sidebarCollapsed || mobileSidebarOpen) && item.count !== undefined && (
-                    <span
-                      className={`text-[11px] font-mono px-2 py-0.5 rounded-md shrink-0 ${
-                        isActive
-                          ? 'bg-white/20 text-white font-semibold'
-                          : item.badgeColor || 'bg-white/10 text-slate-300'
+        <div className="flex-1 overflow-y-auto py-3.5 px-2.5 space-y-3 scrollbar-thin">
+          {sidebarGroups.map((group) => {
+            const isExpanded = !group.collapsible || sidebarGroupsOpen[group.key] !== false;
+            const showGroupHeaders = !sidebarCollapsed || mobileSidebarOpen;
+            return (
+              <div key={group.key} className="space-y-1">
+                {showGroupHeaders && group.collapsible ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSidebarGroupsOpen((prev) => ({
+                        ...prev,
+                        [group.key]: !(prev[group.key] !== false)
+                      }))
+                    }
+                    className="w-full px-2.5 py-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                  >
+                    <span className="truncate">{group.label}</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                        isExpanded ? 'rotate-0' : '-rotate-90'
                       }`}
-                    >
-                      {item.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+                    />
+                  </button>
+                ) : (
+                  showGroupHeaders && (
+                    <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      {group.label}
+                    </div>
+                  )
+                )}
 
-          {/* OPERATIONS */}
-          <div className="space-y-1">
-            {(!sidebarCollapsed || mobileSidebarOpen) && (
-              <div className="px-2.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                Operations
+                {(isExpanded || !showGroupHeaders) &&
+                  group.items.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = activeNav === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={
+                          sidebarCollapsed && !mobileSidebarOpen
+                            ? `${item.label}${item.count !== undefined ? ` (${item.count})` : ''}`
+                            : undefined
+                        }
+                        onClick={() => handleSelectNav(item.id)}
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-150 cursor-pointer ${
+                          isActive
+                            ? 'bg-[#2563EB] text-white font-semibold shadow-xs'
+                            : 'text-slate-300 hover:bg-white/8 hover:text-white'
+                        } ${sidebarCollapsed && !mobileSidebarOpen ? 'justify-center px-0' : ''}`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
+                          {showGroupHeaders && (
+                            <span className="truncate whitespace-nowrap">{item.label}</span>
+                          )}
+                        </div>
+                        {showGroupHeaders && item.count !== undefined && (
+                          <span
+                            className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-md shrink-0 ${
+                              isActive
+                                ? 'bg-white/20 text-white font-semibold'
+                                : item.badgeColor || 'bg-white/10 text-slate-300'
+                            }`}
+                          >
+                            {item.count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
               </div>
-            )}
-            {operationsNavItems.map((item) => {
-              const Icon = item.icon;
-              const isActive = activeNav === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  title={sidebarCollapsed && !mobileSidebarOpen ? item.label : undefined}
-                  onClick={() => handleSelectNav(item.id)}
-                  className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium transition-all duration-150 cursor-pointer ${
-                    isActive
-                      ? 'bg-[#2563EB] text-white font-semibold shadow-xs'
-                      : 'text-slate-300 hover:bg-white/8 hover:text-white'
-                  } ${sidebarCollapsed && !mobileSidebarOpen ? 'justify-center px-0' : ''}`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
-                    {(!sidebarCollapsed || mobileSidebarOpen) && (
-                      <span className="truncate">{item.label}</span>
-                    )}
-                  </div>
-                  {(!sidebarCollapsed || mobileSidebarOpen) && item.count !== undefined && (
-                    <span
-                      className={`text-[11px] font-mono px-2 py-0.5 rounded-md shrink-0 ${
-                        isActive ? 'bg-white/20 text-white font-semibold' : 'bg-white/10 text-slate-300'
-                      }`}
-                    >
-                      {item.count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+            );
+          })}
         </div>
 
         {/* BOTTOM SECTION: Staff Profile, Settings, Return to Public Website, Logout */}
@@ -2792,7 +2937,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
       {/* ==================================================================== */}
       <div
         className={`flex-1 flex flex-col min-w-0 transition-all duration-200 ${
-          sidebarCollapsed ? 'lg:pl-[72px]' : 'lg:pl-[252px]'
+          sidebarCollapsed ? 'lg:pl-[72px]' : 'lg:pl-[258px]'
         }`}
       >
         {/* ================================================================== */}
@@ -3112,124 +3257,219 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
           )}
 
           {/* ================================================================ */}
-          {/* 3. DASHBOARD OVERVIEW & 8 KPI CARDS */}
+          {/* 3. DASHBOARD OVERVIEW & REAL DB KPI SUMMARY */}
           {/* ================================================================ */}
           {activeNav === 'overview' && (
-            <section
-              aria-label="Key Performance Indicators"
-              className="bg-white md:bg-transparent border-b border-[#E2E8F0] md:border-0 divide-y divide-[#E2E8F0] md:divide-y-0 grid grid-cols-2 lg:grid-cols-4 gap-0 md:gap-4"
-            >
-              {[
-                {
-                  id: 'kpi-total',
-                  title: 'Total Applications',
-                  value: kpiStats.total,
-                  subtitle: 'All synced submissions',
-                  icon: FileText,
-                  iconBg: 'bg-blue-50 text-[#2563EB]',
-                  onClick: () => handleSelectNav('all_apps')
-                },
-                {
-                  id: 'kpi-pending',
-                  title: 'Pending Applications',
-                  value: kpiStats.pending,
-                  subtitle: 'Awaiting staff action',
-                  icon: Clock,
-                  iconBg: 'bg-amber-50 text-[#F59E0B]',
-                  onClick: () => handleSelectNav('pending_apps')
-                },
-                {
-                  id: 'kpi-process',
-                  title: 'Under Process',
-                  value: kpiStats.underProcess,
-                  subtitle: 'Approved & active filing',
-                  icon: RefreshCw,
-                  iconBg: 'bg-blue-50 text-[#2563EB]',
-                  onClick: () => handleSelectNav('process_apps')
-                },
-                {
-                  id: 'kpi-completed',
-                  title: 'Completed Applications',
-                  value: kpiStats.completed,
-                  subtitle: 'Processed & delivered',
-                  icon: CheckCircle2,
-                  iconBg: 'bg-emerald-50 text-[#16A34A]',
-                  onClick: () => handleSelectNav('completed_apps')
-                },
-                {
-                  id: 'kpi-revenue',
-                  title: 'Total Verified Revenue',
-                  value: `₹${kpiStats.verifiedRevenue.toLocaleString('en-IN')}`,
-                  subtitle: `Pipeline total: ₹${kpiStats.totalPipelineAmount.toLocaleString('en-IN')}`,
-                  icon: IndianRupee,
-                  iconBg: 'bg-emerald-50 text-[#16A34A]',
-                  onClick: () => handleSelectNav('payments')
-                },
-                {
-                  id: 'kpi-upi',
-                  title: 'UPI Paid',
-                  value: kpiStats.upiCount,
-                  subtitle: 'Online UTR submissions',
-                  icon: CreditCard,
-                  iconBg: 'bg-purple-50 text-[#8B5CF6]',
-                  onClick: () => {
-                    setActiveNav('all_apps');
-                    setPaymentFilter('online');
+            <div className="space-y-4">
+              {/* Date Range Filter Strip */}
+              <div className="bg-white border-b md:border border-[#E2E8F0] rounded-none md:rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs">
+                  <Calendar className="w-4 h-4 text-[#2563EB]" />
+                  <span className="font-semibold text-[#111827]">Application Window:</span>
+                  <span className="text-[#64748B] hidden sm:inline">
+                    Real-time counts filtered across server, Firestore &amp; Supabase records
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl">
+                  {(
+                    [
+                      { id: 'today', label: 'Today' },
+                      { id: '7days', label: '7d' },
+                      { id: '30days', label: '30d' },
+                      { id: 'all', label: 'All' }
+                    ] as const
+                  ).map((range) => (
+                    <button
+                      key={range.id}
+                      type="button"
+                      onClick={() => setDateRangeFilter(range.id)}
+                      className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        dateRangeFilter === range.id
+                          ? 'bg-white text-[#111827] shadow-2xs'
+                          : 'text-[#64748B] hover:text-[#111827]'
+                      }`}
+                    >
+                      {range.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <section
+                aria-label="Key Performance Indicators"
+                className="bg-white md:bg-transparent border-b border-[#E2E8F0] md:border-0 divide-y divide-[#E2E8F0] md:divide-y-0 grid grid-cols-2 lg:grid-cols-4 gap-0 md:gap-4"
+              >
+                {[
+                  {
+                    id: 'kpi-total',
+                    title: 'Total Applications',
+                    value: overviewKpiStats.total,
+                    subtitle: dateRangeFilter === 'all' ? 'All synced submissions' : `Filtered (${dateRangeFilter})`,
+                    icon: FileText,
+                    iconBg: 'bg-blue-50 text-[#2563EB]',
+                    onClick: () => handleSelectNav('all_apps')
+                  },
+                  {
+                    id: 'kpi-pending',
+                    title: 'Pending Applications',
+                    value: overviewKpiStats.pending,
+                    subtitle: 'Awaiting staff action',
+                    icon: Clock,
+                    iconBg: 'bg-amber-50 text-[#F59E0B]',
+                    onClick: () => handleSelectNav('pending_apps')
+                  },
+                  {
+                    id: 'kpi-process',
+                    title: 'Under Process',
+                    value: overviewKpiStats.underProcess,
+                    subtitle: 'Approved & active filing',
+                    icon: RefreshCw,
+                    iconBg: 'bg-blue-50 text-[#2563EB]',
+                    onClick: () => handleSelectNav('process_apps')
+                  },
+                  {
+                    id: 'kpi-completed',
+                    title: 'Completed Applications',
+                    value: overviewKpiStats.completed,
+                    subtitle: 'Processed & delivered',
+                    icon: CheckCircle2,
+                    iconBg: 'bg-emerald-50 text-[#16A34A]',
+                    onClick: () => handleSelectNav('completed_apps')
+                  },
+                  {
+                    id: 'kpi-revenue',
+                    title: 'Total Verified Revenue',
+                    value: `₹${overviewKpiStats.verifiedRevenue.toLocaleString('en-IN')}`,
+                    subtitle: `Pipeline total: ₹${overviewKpiStats.totalPipelineAmount.toLocaleString('en-IN')}`,
+                    icon: IndianRupee,
+                    iconBg: 'bg-emerald-50 text-[#16A34A]',
+                    onClick: () => handleSelectNav('payments')
+                  },
+                  {
+                    id: 'kpi-upi',
+                    title: 'UPI / Online Paid',
+                    value: overviewKpiStats.upiCount,
+                    subtitle: 'Online gateway & UTR submissions',
+                    icon: CreditCard,
+                    iconBg: 'bg-purple-50 text-[#8B5CF6]',
+                    onClick: () => {
+                      setActiveNav('all_apps');
+                      setPaymentFilter('online');
+                    }
+                  },
+                  {
+                    id: 'kpi-cash',
+                    title: 'Cash Counter Applications',
+                    value: overviewKpiStats.cashCount,
+                    subtitle: 'Pay at CSC desk',
+                    icon: Users,
+                    iconBg: 'bg-slate-100 text-[#111C3D]',
+                    onClick: () => {
+                      setActiveNav('all_apps');
+                      setPaymentFilter('cash');
+                    }
+                  },
+                  {
+                    id: 'kpi-docs',
+                    title: 'Uploaded Documents',
+                    value: overviewKpiStats.totalDocs,
+                    subtitle: 'Customer files & receipts',
+                    icon: FolderOpen,
+                    iconBg: 'bg-blue-50 text-[#2563EB]',
+                    onClick: () => handleSelectNav('documents')
                   }
-                },
-                {
-                  id: 'kpi-cash',
-                  title: 'Cash Counter Applications',
-                  value: kpiStats.cashCount,
-                  subtitle: 'Pay at CSC desk',
-                  icon: Users,
-                  iconBg: 'bg-slate-100 text-[#111C3D]',
-                  onClick: () => {
-                    setActiveNav('all_apps');
-                    setPaymentFilter('cash');
-                  }
-                },
-                {
-                  id: 'kpi-docs',
-                  title: 'Uploaded Documents',
-                  value: kpiStats.totalDocs,
-                  subtitle: 'Customer files & receipts',
-                  icon: FolderOpen,
-                  iconBg: 'bg-blue-50 text-[#2563EB]',
-                  onClick: () => handleSelectNav('documents')
-                }
-              ].map((card) => {
-                const Icon = card.icon;
-                return (
-                  <div
-                    key={card.id}
-                    onClick={card.onClick}
-                    className="bg-white border-0 odd:border-r odd:border-[#E2E8F0] md:odd:border-r md:border md:border-[#E2E8F0] hover:border-[#2563EB]/50 rounded-none md:rounded-2xl p-4 md:p-5 shadow-none md:shadow-2xs hover:shadow-sm transition-all duration-150 cursor-pointer flex flex-col justify-between min-h-[112px] md:min-h-[124px]"
-                  >
-                    <div className="flex items-start justify-between gap-3">
-                      <span className="text-xs font-semibold text-[#64748B]">
-                        {card.title}
-                      </span>
-                      <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${card.iconBg}`}>
-                        <Icon className="w-4 h-4" />
+                ].map((card) => {
+                  const Icon = card.icon;
+                  return (
+                    <div
+                      key={card.id}
+                      onClick={card.onClick}
+                      className="bg-white border-0 odd:border-r odd:border-[#E2E8F0] md:odd:border-r md:border md:border-[#E2E8F0] hover:border-[#2563EB]/50 rounded-none md:rounded-2xl p-4 md:p-5 shadow-none md:shadow-2xs hover:shadow-sm transition-all duration-150 cursor-pointer flex flex-col justify-between min-h-[112px] md:min-h-[124px]"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <span className="text-xs font-semibold text-[#64748B]">
+                          {card.title}
+                        </span>
+                        <div className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${card.iconBg}`}>
+                          <Icon className="w-4 h-4" />
+                        </div>
+                      </div>
+                      <div className="mt-3">
+                        {loading && applications.length === 0 ? (
+                          <div className="h-7 w-20 bg-slate-100 rounded animate-pulse" />
+                        ) : (
+                          <div className="text-2xl font-bold text-[#111827] tracking-tight font-mono tabular-nums">
+                            {card.value}
+                          </div>
+                        )}
+                        <p className="text-[11px] text-[#64748B] mt-0.5 truncate">
+                          {card.subtitle}
+                        </p>
                       </div>
                     </div>
-                    <div className="mt-3">
-                      {loading && applications.length === 0 ? (
-                        <div className="h-7 w-20 bg-slate-100 rounded animate-pulse" />
-                      ) : (
-                        <div className="text-2xl font-bold text-[#111827] tracking-tight font-mono">
-                          {card.value}
-                        </div>
-                      )}
-                      <p className="text-[11px] text-[#64748B] mt-0.5 truncate">
-                        {card.subtitle}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })}
-            </section>
+                  );
+                })}
+              </section>
+
+              {/* Real Database Platform & Gateway Summary */}
+              <section
+                aria-label="Platform Content and PayU Summary"
+                className="grid grid-cols-2 lg:grid-cols-4 gap-0 md:gap-4 bg-white md:bg-transparent border-b border-[#E2E8F0] md:border-0 divide-y divide-[#E2E8F0] md:divide-y-0"
+              >
+                <div
+                  onClick={() => handleSelectNav('adsense_seo')}
+                  className="bg-white border-0 odd:border-r odd:border-[#E2E8F0] md:border md:border-[#E2E8F0] hover:border-[#2563EB]/50 rounded-none md:rounded-2xl p-4 cursor-pointer transition-colors"
+                >
+                  <span className="text-[11px] font-semibold text-[#64748B] block">Published Articles</span>
+                  <span className="text-xl font-bold font-mono tabular-nums text-[#111827] mt-1 block">
+                    {overviewSummary ? overviewSummary.publishedArticles : '—'}
+                  </span>
+                  <span className="text-[11px] text-[#64748B] block mt-0.5">
+                    Static + custom live posts
+                  </span>
+                </div>
+                <div
+                  onClick={() => handleSelectNav('review_queue')}
+                  className="bg-white border-0 odd:border-r odd:border-[#E2E8F0] md:border md:border-[#E2E8F0] hover:border-[#2563EB]/50 rounded-none md:rounded-2xl p-4 cursor-pointer transition-colors"
+                >
+                  <span className="text-[11px] font-semibold text-[#64748B] block">Pending Review Drafts</span>
+                  <span className="text-xl font-bold font-mono tabular-nums text-[#D97706] mt-1 block">
+                    {overviewSummary ? overviewSummary.pendingReviewDrafts : '—'}
+                  </span>
+                  <span className="text-[11px] text-[#64748B] block mt-0.5">
+                    {overviewSummary?.lastAutoSyncAt
+                      ? `Last sync: ${new Date(overviewSummary.lastAutoSyncAt).toLocaleString('en-IN')}`
+                      : 'Draft Only queue active'}
+                  </span>
+                </div>
+                <div
+                  onClick={() => handleSelectNav('payu_transactions')}
+                  className="bg-white border-0 odd:border-r odd:border-[#E2E8F0] md:border md:border-[#E2E8F0] hover:border-[#2563EB]/50 rounded-none md:rounded-2xl p-4 cursor-pointer transition-colors"
+                >
+                  <span className="text-[11px] font-semibold text-[#64748B] block">Live PayU Captures</span>
+                  <span className="text-xl font-bold font-mono tabular-nums text-[#16A34A] mt-1 block">
+                    {overviewSummary ? overviewSummary.payuLiveCapturedCount : '—'}
+                  </span>
+                  <span className="text-[11px] text-[#64748B] block mt-0.5">
+                    {overviewSummary
+                      ? `₹${overviewSummary.payuLiveCapturedRevenue.toLocaleString('en-IN')} captured · ${overviewSummary.payuPendingCount} pending`
+                      : 'Local PayU transaction ledger'}
+                  </span>
+                </div>
+                <div
+                  onClick={() => handleSelectNav('service_facts')}
+                  className="bg-white border-0 odd:border-r odd:border-[#E2E8F0] md:border md:border-[#E2E8F0] hover:border-[#2563EB]/50 rounded-none md:rounded-2xl p-4 cursor-pointer transition-colors"
+                >
+                  <span className="text-[11px] font-semibold text-[#64748B] block">Active CSC Services</span>
+                  <span className="text-xl font-bold font-mono tabular-nums text-[#111827] mt-1 block">
+                    {overviewSummary ? overviewSummary.totalServices : '—'}
+                  </span>
+                  <span className="text-[11px] text-[#64748B] block mt-0.5">
+                    Catalog preserved &amp; verified
+                  </span>
+                </div>
+              </section>
+            </div>
           )}
 
           {/* Quick Launch Banner for Master Reference AI Thumbnail Generator on Overview */}
@@ -4591,6 +4831,15 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
           {activeNav === 'adsense_seo' && (
             <section aria-label="AdSense Content Screening and SEO Audit" className="space-y-4">
               <AdminAdsenseSeoTab adminToken={getSafeSession('csc_admin_token')} />
+            </section>
+          )}
+
+          {/* ================================================================ */}
+          {/* 8G. SYSTEM HEALTH & STORAGE AUDIT                                */}
+          {/* ================================================================ */}
+          {activeNav === 'system_health' && (
+            <section aria-label="System Health and Storage Audit" className="space-y-4">
+              <AdminSystemHealthTab adminToken={getSafeSession('csc_admin_token')} />
             </section>
           )}
 

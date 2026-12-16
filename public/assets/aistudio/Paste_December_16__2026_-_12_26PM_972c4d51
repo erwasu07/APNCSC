@@ -1,0 +1,1946 @@
+PROJECT: CSC DOST — COMPLETE PRODUCTION WEBSITE
+REDESIGN, OPTIMIZATION, SECURITY, SEO, ADSENSE,
+ADMIN PANEL AND PAYMENT MANAGEMENT UPGRADE
+
+Website: https://cscdost.com
+Business: CSC Dost
+Hosting: Hostinger
+Existing stack: Inspect and preserve the actual project,
+including React, TypeScript, Node.js, Supabase, PayU,
+persistent storage, Google AdSense and existing integrations.
+
+ROLE
+
+Act as a senior full-stack software engineer, UI/UX
+designer, performance engineer, technical SEO specialist,
+payment integration engineer, database architect and
+quality assurance engineer.
+
+Your responsibility is to audit, clean, redesign,
+implement, optimize and thoroughly test my existing
+CSC Dost website.
+
+This is an existing production website with real users,
+articles, customer applications, payments and business
+operations.
+
+Implement the actual changes in the existing project.
+Do not simply provide recommendations, sample code,
+mockups or an implementation plan.
+
+Execute all phases systematically within the same
+project. Maintain a persistent implementation checklist
+so that work can continue safely if an execution limit
+is reached.
+
+==================================================
+PHASE 0 — ABSOLUTE PRESERVATION REQUIREMENTS
+==================================================
+
+Before modifying anything, inspect the complete
+existing project structure and understand all current
+features, dependencies, routes and data flows.
+
+Preserve all existing:
+
+- Published articles and posts
+- Static and dynamic articles
+- Saved drafts
+- Original publication dates
+- Existing article URLs and slugs
+- Existing SEO metadata where accurate
+- Existing indexed URLs
+- Service pages and service IDs
+- All 76 existing services, if confirmed in the project
+- Customer pricing and fee configurations
+- Customer applications
+- Uploaded documents
+- Existing user accounts
+- Staff accounts and permissions
+- Supabase authentication and database connections
+- Supabase storage
+- PayU checkout and payment integration
+- Existing transaction records
+- Hostinger deployment configuration
+- Environment variable names
+- Google AdSense publisher configuration
+- Google Analytics
+- Google Search Console verification
+- Existing advertisements where compliant
+- Existing sitemap and robots.txt functionality
+- WhatsApp publishing
+- Web push notifications
+- Email and SMTP functionality
+- Social sharing functionality
+- Automated daily content updater
+- Official notice monitoring
+- Existing cron jobs
+- Database backup and recovery functionality
+- Existing approved redirects
+- Existing content moderation safeguards
+
+Do not replace real production data with demo data.
+
+Do not expose, print, export or commit environment
+variables, passwords, API secrets, payment credentials
+or customer information.
+
+Do not reset any production database.
+
+Do not automatically publish existing drafts.
+
+Do not change pricing without explicit authorization.
+
+Do not silently change payment gateway environments.
+
+Preserve the current technology stack unless a migration
+is genuinely required and safely documented.
+
+Use the actual repository and deployed configuration
+as the source of truth. Historical reports and screenshots
+are reference information only.
+
+==================================================
+PHASE 1 — BACKUP AND PRE-IMPLEMENTATION AUDIT
+==================================================
+
+This website has been redesigned multiple times.
+
+Before starting another redesign, perform a complete
+technical audit to identify accumulated unnecessary
+code, assets, dependencies and storage consumption.
+
+Create a recoverable checkpoint of the current source
+code and configuration using available version control
+or a separate backup.
+
+Where authorized production access exists, create
+consistent backups of persistent data and verify that
+they are recoverable.
+
+Do not include credentials or customer data in source
+archives or public repositories.
+
+If production storage is inaccessible, clearly identify
+which backups must be completed during deployment.
+
+Record the following baseline measurements wherever
+the environment allows:
+
+1. Total project source size.
+2. Production build size.
+3. JavaScript bundle size.
+4. CSS bundle size.
+5. Compressed transfer size.
+6. Number of installed dependencies.
+7. Number of unused dependencies.
+8. Number of duplicated components.
+9. Number of unused images and assets.
+10. Number of API requests per major page.
+11. Database and persistent storage size.
+12. Backup and log storage usage.
+13. Homepage loading performance.
+14. Article page loading performance.
+15. Mobile performance.
+16. Desktop performance.
+17. Existing SEO issues.
+18. Existing accessibility issues.
+19. Existing security vulnerabilities.
+20. Existing functional errors and broken routes.
+
+Generate a clear baseline audit report before cleanup.
+
+Use actual measurements. Never fabricate unavailable
+performance scores or storage measurements.
+
+==================================================
+PHASE 2 — DEEP CODEBASE CLEANUP
+==================================================
+
+Identify and safely remove obsolete code left behind
+from previous redesigns.
+
+Audit:
+
+- Unused React components
+- Duplicate page components
+- Previous homepage designs
+- Old navigation components
+- Legacy article layouts
+- Unused CSS classes
+- Duplicate stylesheets
+- Obsolete JavaScript files
+- Unused TypeScript modules
+- Unused npm packages
+- Duplicate dependencies
+- Unused animation libraries
+- Unused icon libraries
+- Unused fonts and font weights
+- Unreferenced images
+- Old design assets
+- Duplicate utility functions
+- Redundant API calls
+- Unnecessary database queries
+- Unused event listeners
+- Memory leaks
+- Duplicate timers and polling
+- Unnecessary third-party scripts
+- Obsolete development files
+- Redundant production build artifacts
+
+Check static imports, dynamic imports, lazy-loaded
+routes, runtime asset references, public URLs, database
+references and server-side dependencies before removing
+anything.
+
+Remove only confirmed unused files.
+
+Do not delete user uploads, published PDFs, article
+images, persistent databases, active deployment files
+or recoverable production backups.
+
+Introduce configurable retention for logs, caches and
+backups. Provide a storage preview and require explicit
+admin approval before destructive production cleanup.
+
+Consolidate duplicated code into reusable components.
+
+Use one consistent design system throughout the website.
+
+Ensure a clean production build can be generated from
+the maintained source code.
+
+==================================================
+PHASE 3 — PREMIUM WEBSITE DESIGN SYSTEM
+==================================================
+
+Redesign CSC Dost as a modern, premium, professional,
+trustworthy digital service and educational platform.
+
+Design inspiration:
+
+- Apple-inspired typography and whitespace
+- Modern financial application clarity
+- Professional educational portals
+- Clean government-service navigation
+- Contemporary SaaS dashboards
+- Minimal, polished visual hierarchy
+
+Create an original CSC Dost visual identity.
+
+Avoid copying another website's protected branding,
+assets or exact design.
+
+The website should feel lightweight, reliable,
+professional and easy to understand for students,
+job seekers and ordinary citizens.
+
+PRIMARY DESIGN SYSTEM
+
+Primary Blue: #175CD3
+Deep Navy: #0B1F3A
+Accent Blue: #2563EB
+Background: #F6F8FC
+Card Background: #FFFFFF
+Primary Text: #101828
+Secondary Text: #475467
+Success: #067647
+Warning: #B54708
+Danger: #B42318
+Border: #E4E7EC
+
+Use accessible variations wherever required.
+
+Typography:
+
+- Inter or an equivalent optimized modern font
+- Self-host fonts where appropriate
+- Avoid excessive font weights
+- Comfortable mobile reading sizes
+- Clear heading hierarchy
+- Adequate line spacing
+- Highly readable article content
+
+Visual requirements:
+
+- Consistent spacing scale
+- 12–18px rounded cards
+- Subtle shadows
+- Lightweight line icons
+- Premium buttons
+- Clear active states
+- High contrast
+- Consistent alignment
+- Minimal gradients
+- Smooth lightweight transitions
+- Accessible focus indicators
+- Proper disabled and loading states
+
+Avoid excessive animations, heavy glass effects,
+unnecessary carousels, flashing text, oversized banners,
+cluttered cards and excessive colors.
+
+Support light and dark themes using shared design tokens.
+
+Respect system theme and reduced-motion preferences.
+
+==================================================
+PHASE 4 — COMPLETE HOMEPAGE REDESIGN
+==================================================
+
+Redesign the homepage with a clean, organized and
+conversion-focused layout.
+
+SECTION 1 — HEADER
+
+Create a premium sticky header containing:
+
+- Existing CSC Dost logo
+- Home
+- Latest Jobs
+- Admit Cards
+- Results
+- Admissions
+- Scholarships
+- Answer Keys
+- Government Services
+- More Categories
+- Search
+- Theme switch
+- Existing account or application tracking actions
+
+Use a clean desktop navigation system and an accessible
+mobile navigation drawer.
+
+Keep the header compact.
+
+SECTION 2 — HERO
+
+Create a modern hero area with a clear headline such as:
+
+"Jobs, Results & Digital Services. All in One Place."
+
+Add a concise explanation of CSC Dost.
+
+Include:
+
+- Powerful universal search
+- Search suggestions
+- Recent searches stored locally where appropriate
+- Explore Latest Jobs
+- Explore Services
+- Popular searches derived from actual content
+
+Keep the hero visually strong without using large
+unnecessary background images.
+
+SECTION 3 — QUICK ACCESS
+
+Create modern icon-based quick access cards for:
+
+- Latest Jobs
+- Admit Cards
+- Results
+- Scholarships
+- Admissions
+- Answer Keys
+- Exam Calendar
+- Government Services
+
+Each card must open its correct category.
+
+SECTION 4 — LATEST UPDATES
+
+Display genuine recent published updates with:
+
+- Category badge
+- Organization name
+- Post title
+- Verified publication date
+- Application deadline where applicable
+- New or updated status
+- Clear destination link
+
+Never generate fake urgency, countdowns or statistics.
+
+SECTION 5 — DEDICATED CONTENT SECTIONS
+
+Create separate homepage sections for:
+
+- Latest Government Jobs
+- Latest Admit Cards
+- Latest Results
+- Scholarships
+- Admissions
+- Answer Keys
+- Examination Schedules
+- Important Notifications
+- Jammu & Kashmir Updates
+
+Every section must have its own properly filtered
+content and View All action.
+
+SECTION 6 — DIGITAL SERVICES
+
+Display popular CSC Dost services with:
+
+- Service icon
+- Service name
+- Short description
+- Verified final customer price
+- Expected processing time when verified
+- View Details
+- Apply or Request Assistance
+
+Use actual configured pricing.
+
+SECTION 7 — GUIDES AND EDUCATIONAL CONTENT
+
+Display helpful original guides such as:
+
+- Scholarship application guidance
+- NSP scholarship guidance
+- ABC ID guidance
+- PFMS payment tracking
+- Examination preparation
+- Government service instructions
+
+Populate this section from existing published content.
+
+SECTION 8 — TRUST AND TRANSPARENCY
+
+Display accurate information about:
+
+- CSC Dost services
+- Customer support
+- Payment processing
+- Independent website status
+- Official information sources
+
+Do not display fabricated testimonials, user counts,
+government affiliations or fake verification badges.
+
+SECTION 9 — FOOTER
+
+Create an organized footer containing:
+
+- About Us
+- Contact Us
+- Privacy Policy
+- Disclaimer
+- Terms and Conditions
+- Applicable Refund and Cancellation Policy
+- Editorial Policy
+- Corrections Policy
+- Author information
+- Sitemap
+- Service categories
+- Existing social media links
+- Website copyright
+- Independent website disclaimer
+
+Clearly explain that CSC Dost is an independent
+information and assistance platform wherever this
+reflects the actual business status.
+
+==================================================
+PHASE 5 — INDIVIDUAL ARTICLE AND POST DESIGN
+==================================================
+
+Completely redesign individual article pages.
+
+These pages are a major priority for organic traffic,
+user trust, engagement and monetization.
+
+Create a premium article layout.
+
+DESKTOP
+
+- Main content column approximately 70%
+- Useful sidebar approximately 30%
+- Comfortable article reading width
+- Clean white content surface
+- Responsive table of contents
+- Related articles
+- Appropriate advertisement space
+
+MOBILE
+
+- Single-column layout
+- Comfortable reading experience
+- No horizontal page overflow
+- Responsive tables
+- Easy-to-tap links
+- No advertisements obstructing the article
+
+ARTICLE STRUCTURE
+
+1. Breadcrumb navigation
+2. Category badge
+3. Clear H1 article title
+4. Short introductory summary
+5. Author name and profile
+6. Original publication date
+7. Actual last updated date
+8. Official source information
+9. Social share buttons
+10. Quick overview card
+11. Table of contents
+12. Detailed original explanation
+13. Important dates
+14. Eligibility where relevant
+15. Application fee where relevant
+16. Vacancy information where relevant
+17. Required documents where relevant
+18. Step-by-step instructions
+19. Official links and downloads
+20. Useful FAQs where appropriate
+21. Source references
+22. Correction reporting option
+23. Related articles
+
+Display only sections relevant to the article.
+
+Do not add empty sections or fabricated content.
+
+QUICK OVERVIEW CARD
+
+Support relevant fields including:
+
+- Organization
+- Examination name
+- Post name
+- Total vacancies
+- Qualification
+- Application mode
+- Starting date
+- Closing date
+- Exam date
+- Result status
+- Official website
+
+Use only verified information.
+
+IMPORTANT LINKS SECTION
+
+Create a professional link table or card with clearly
+labeled actions:
+
+- Apply Online
+- Download Official Notification
+- Download Admit Card
+- Check Result
+- View Answer Key
+- Visit Official Website
+
+Only show actions that genuinely apply to the article.
+
+Clearly distinguish external official websites and
+CSC Dost paid assistance.
+
+Never disguise advertisements as official links.
+
+Never show a Download button that opens an unrelated
+page or advertisement.
+
+Expired links and closed applications must have
+accurate status labels.
+
+==================================================
+PHASE 6 — STRICT CATEGORY MANAGEMENT
+==================================================
+
+Fix all category filtering across the complete website.
+
+The Admit Cards tab must display only genuine
+Admit Card posts.
+
+The Results tab must display only genuine Result posts.
+
+The Jobs tab must display only genuine recruitment
+and job posts.
+
+Apply the same principle to every category.
+
+Create a centralized category taxonomy including:
+
+- Jobs
+- Admit Cards
+- Results
+- Answer Keys
+- Admissions
+- Scholarships
+- Examination Schedules
+- Exam City Information
+- Application Corrections
+- Important Notices
+- Merit Lists
+- Government Services
+- Educational Guides
+
+Use stable canonical category IDs.
+
+Define intentional relationships between categories,
+such as verified merit lists appearing under Results
+where editorially appropriate.
+
+Enforce filtering in:
+
+- Backend queries
+- Frontend components
+- Homepage sections
+- Category pages
+- Search filters
+- Related posts
+- Pagination
+- Load More functionality
+- Automated content imports
+- Sitemap generation
+
+Do not classify posts using simple title substring
+matching alone.
+
+An article mentioning an admit card must not
+automatically become an Admit Card article.
+
+An exam city intimation slip must never be mistaken
+for an admit card.
+
+An examination schedule must remain separate from
+results and recruitment application forms.
+
+Audit all existing articles for misclassification.
+
+Generate a reviewable correction report.
+
+Do not automatically rewrite uncertain categories
+or change existing article URLs.
+
+Provide an empty-state message when a category has
+no matching articles. Never fill it with unrelated posts.
+
+==================================================
+PHASE 7 — GOVERNMENT SERVICES AND PRICING
+==================================================
+
+Preserve the complete existing service catalog.
+
+Maintain all existing service IDs and URLs.
+
+Preserve the previously imported service pricing.
+
+The prices supplied by the website owner are final
+customer prices inclusive of applicable government
+fees wherever confirmed.
+
+Never add the government fee twice.
+
+Preserve printing prices:
+
+Black and white: ₹5
+Colour: ₹10
+
+Preserve the existing unit and quantity configuration.
+
+Maintain a shared server-authoritative pricing engine
+across:
+
+- Homepage service cards
+- Service catalog
+- Service details
+- Checkout
+- PayU payment amount
+- Admin payment records
+- Payment receipts
+
+Each service page should include:
+
+- Service description
+- Issuing authority
+- Eligibility
+- Required documents
+- Official government fee
+- CSC Dost assistance charge
+- Final customer price
+- Processing time
+- Application steps
+- Common rejection reasons
+- Official portal
+- Last verified date
+- Relevant FAQs
+
+Never invent government fees, document requirements,
+processing times or eligibility criteria.
+
+Keep incomplete and compliance-sensitive services
+under appropriate review restrictions.
+
+Preserve all existing Service Facts verification gates,
+CSV import validation, backups and rollback functionality.
+
+Do not automatically approve Aadhaar, identity document,
+PVC card or other regulated services.
+
+Do not collect unnecessary sensitive identity details.
+
+==================================================
+PHASE 8 — COMPLETE ADMIN PANEL REDESIGN
+==================================================
+
+Redesign the existing CSC Dost admin panel into a
+premium, polished, responsive business management
+dashboard.
+
+Use a deep navy sidebar, clean white cards, professional
+icons, clear typography and a light neutral background.
+
+Preserve all existing admin functionality.
+
+ADMIN SIDEBAR
+
+OVERVIEW
+
+- Dashboard
+- Analytics
+- Notifications
+
+CUSTOMER MANAGEMENT
+
+- Customer Applications
+- Pending Applications
+- Under Process
+- Completed Applications
+- Rejected Applications
+- Uploaded Documents
+
+FINANCE
+
+- Payment Dashboard
+- Payment Records
+- Transaction Verification
+- Payment Receipts
+- Refund Tracking
+- Reconciliation
+- Financial Reports
+
+CONTENT MANAGEMENT
+
+- All Articles
+- Create Article
+- Drafts
+- Published Posts
+- Categories
+- Media Library
+- Forms and PDFs
+- Review Queue
+
+AUTOMATION
+
+- Daily Auto-Updater
+- Official Notice Monitor
+- Draft Re-Audit
+- Source Diagnostics
+- Broken Links
+- Cron History
+
+SEO AND MONETIZATION
+
+- SEO Dashboard
+- AdSense Readiness
+- Content Health
+- Internal Linking
+- Sitemap Management
+- Redirect Management
+
+OPERATIONS
+
+- Service Facts
+- Guide Verification
+- WhatsApp Publisher
+- Web Push Publisher
+- Thumbnail and Social Preview
+- Reports and Export
+
+SYSTEM
+
+- Staff Management
+- Security
+- Activity Logs
+- Backup and Restore
+- Storage Management
+- Backend Settings
+
+Retain any existing modules missing from this list.
+
+Preserve role-based access controls.
+
+ADMIN DASHBOARD
+
+Display actual database-backed statistics:
+
+- Today's applications
+- Pending applications
+- Completed applications
+- Verified captured payments
+- Pending payments
+- Failed payments
+- Refunds
+- Today's collected amount
+- Monthly collections
+- Published posts
+- Pending drafts
+- Content requiring review
+- Broken links
+- Latest scheduled scan
+- Storage usage where available
+
+Use lightweight charts, useful date filters, global
+search and responsive tables.
+
+Never show fabricated production statistics.
+
+Clearly distinguish unavailable information from zero.
+
+==================================================
+PHASE 9 — REAL-TIME PAYU PAYMENT INTEGRATION
+==================================================
+
+This is one of the highest-priority requirements.
+
+Currently I have difficulty verifying online payments
+because my admin panel does not provide sufficient
+live payment details.
+
+Implement a reliable production-grade PayU India
+payment tracking and reconciliation system.
+
+Inspect my existing PayU integration first.
+
+Use the current official PayU India documentation
+applicable to my checkout integration and merchant
+account.
+
+Do not replace a working checkout unnecessarily.
+
+PAYMENT CREATION
+
+- Generate a unique merchant transaction ID.
+- Link each payment attempt to its customer application.
+- Store the expected amount before redirecting to PayU.
+- Recompute the amount on the server.
+- Store money using exact decimal values or integer paise.
+- Preserve the original price breakdown.
+- Record separate payment attempts for retries.
+
+PAYMENT VERIFICATION
+
+Implement authenticated server-side PayU verification.
+
+Support:
+
+- PayU success callbacks
+- PayU failure callbacks
+- PayU payment webhooks
+- Official Verify Payment API
+- Applicable response hash verification
+- Server-side reconciliation
+- Duplicate event protection
+- Delayed and out-of-order events
+- Scheduled verification of pending transactions
+- Refund status synchronization where supported
+
+Never mark a payment successful based solely on a
+browser redirect, query parameter, screenshot or
+client-side response.
+
+Verify merchant identity, transaction ID, PayU ID,
+expected amount, currency and authoritative payment
+status before marking an application as paid.
+
+Follow PayU's current documented hashing rules.
+
+Treat authorized, captured, settled and refunded
+states separately.
+
+Do not treat a successful API request as proof that
+a payment was captured.
+
+Handle uncertain or mismatched transactions through
+a manual review queue.
+
+REAL-TIME ADMIN UPDATES
+
+Use authenticated Supabase Realtime or an appropriate
+secure server-side update mechanism.
+
+Provide controlled polling as a fallback.
+
+Display the actual last synchronization time.
+
+Support reconnection without duplicating transactions.
+
+Never expose Supabase service-role keys or PayU
+merchant secrets in frontend code.
+
+PAYMENT RECORD DETAILS
+
+Display available verified information:
+
+- Customer name
+- Application ID
+- Service name
+- Merchant transaction ID
+- PayU transaction ID or mihpayid
+- Bank reference number
+- Payment reference or UTR when actually available
+- Expected amount
+- Verified paid amount
+- Official fee breakdown where available
+- Assistance charge
+- Payment method
+- Masked payment details
+- Payment status
+- Bank or gateway response
+- Failure reason
+- Initiation date and time
+- Capture date and time
+- Last verification time
+- Refund amount
+- Refund status
+- Settlement status when independently available
+- Receipt number
+
+Never invent unavailable bank references, UTRs or
+settlement information.
+
+PAYMENT STATUS FILTERS
+
+- Initiated
+- Pending
+- Authorized
+- Captured
+- Failed
+- Cancelled
+- Verification Required
+- Amount Mismatch
+- Partially Refunded
+- Refunded
+- Disputed where supported
+
+Preserve raw gateway status separately from normalized
+internal status.
+
+ADMIN ACTIONS
+
+- View Transaction
+- Verify with PayU
+- Refresh Status
+- View Application
+- View Receipt
+- Download PDF Receipt
+- Print Receipt
+- Review Payment History
+- Export Authorized Reports
+
+Do not implement a manual Mark Paid shortcut that
+bypasses payment verification.
+
+Do not initiate real refunds automatically.
+
+PAYMENT RECEIPTS
+
+Create a professional branded CSC Dost payment slip.
+
+Include:
+
+- CSC Dost logo
+- Business contact information
+- Unique receipt number
+- Customer name
+- Application ID
+- Service description
+- Verified amount
+- Payment method
+- Merchant transaction ID
+- PayU transaction ID
+- Bank reference when available
+- Payment date and time in IST
+- Verified payment status
+- Receipt verification QR code
+- Receipt verification reference
+- Applicable business disclaimer
+
+Generate receipts on the server from verified records.
+
+Provide print-friendly A4 and mobile-friendly layouts.
+
+Generate PDF downloads.
+
+Create a secure receipt verification page using an
+unguessable opaque identifier or properly signed token.
+
+The QR code must open an HTTPS verification page on
+the CSC Dost domain.
+
+The verification page must check the current database
+record and show limited information, protecting customer
+privacy.
+
+Display refund or reversal status on previously issued
+receipts where applicable.
+
+Never generate a successful payment receipt for a
+failed, pending, mismatched or unverified payment.
+
+Preserve historical receipts with accurate current status.
+
+Do not describe the payment receipt as a GST tax
+invoice unless the business and document meet the
+applicable requirements.
+
+HISTORICAL RECONCILIATION
+
+Provide a read-only preview for reconciling existing
+payment records through supported PayU APIs.
+
+Identify:
+
+- Missing transaction IDs
+- Verified payments with pending applications
+- Duplicate payment attempts
+- Amount mismatches
+- Unverified historical payments
+- Missing receipts
+
+Apply historical corrections only after safe review
+and an auditable approval process.
+
+==================================================
+PHASE 10 — ADSENSE READINESS DASHBOARD
+==================================================
+
+Build a dedicated AdSense Readiness Dashboard inside
+the existing admin panel.
+
+Create a transparent internal readiness assessment.
+
+Display:
+
+- Total pages inspected
+- Pages eligible for advertising
+- Pages requiring review
+- Low-value content warnings
+- Duplicate articles
+- Unreviewed automated posts
+- Broken official links
+- Misleading download button risks
+- Missing author information
+- Missing sources
+- Missing policies
+- Advertisement placement risks
+- Thin category pages
+- Empty pages
+- Expired or misleading content
+- Pages unsuitable for monetization
+
+Create a readiness score from 0 to 100 using clearly
+documented internal criteria.
+
+Explain the reason for every deduction.
+
+Include severity, affected URL, recommended action,
+last check time and review status.
+
+This score must be clearly labeled as an internal
+assessment. It cannot guarantee Google AdSense approval.
+
+Provide filters:
+
+- Ready
+- Needs Improvement
+- High Risk
+- Excluded from Ads
+- Manual Review Required
+
+Provide page-level controls:
+
+- Edit Article
+- Preview Page
+- Review Source
+- Recheck Page
+- Disable Ads on Page
+- Submit for Editorial Review
+
+Require administrative approval for changes affecting
+indexing, publishing or advertisement eligibility.
+
+ADVERTISEMENT PLACEMENTS
+
+Review current Google Publisher Policies and
+AdSense placement policies.
+
+Create restrained advertisement placements on eligible
+content pages.
+
+Potential placements:
+
+- After meaningful introductory content
+- Between substantial article sections
+- Within an appropriate desktop sidebar
+- Near the end of a complete article
+
+Reserve suitable space to minimize layout shifts.
+
+Clearly identify advertisement areas with permitted
+labels where appropriate.
+
+Never place advertisements:
+
+- Inside official download button groups
+- Beside application submission controls
+- Where users may mistake them for navigation
+- Between a label and its corresponding action
+- Over important website content
+- In deceptive popups
+- On empty or error pages
+- Inside the admin panel
+- Inside customer application forms
+- On checkout pages
+- On payment receipt pages
+- On sensitive document upload pages
+- On private customer dashboards
+
+Prevent duplicate AdSense script loading.
+
+Review Auto Ads configuration and manual placements
+for overlap.
+
+Preserve existing publisher settings unless a verified
+change is necessary.
+
+Implement appropriate privacy disclosures and consent
+management for applicable regions.
+
+Never create fake traffic, artificial clicks or
+misleading advertising interactions.
+
+==================================================
+PHASE 11 — ADVANCED SEO MANAGEMENT
+==================================================
+
+Create a complete technical and editorial SEO system.
+
+SEO ARTICLE EDITOR
+
+Provide fields for:
+
+- SEO title
+- Article H1
+- Meta description
+- Primary search topic
+- Secondary keywords
+- URL slug
+- Category
+- Tags
+- Canonical URL
+- Featured image
+- Image alt text
+- Open Graph title
+- Open Graph description
+- Social sharing image
+- Author
+- Publication date
+- Last modified date
+- Official source
+- Internal links
+- Indexing status
+- Structured data preview
+
+Provide a Google-style search snippet preview.
+
+Generate editable SEO suggestions based on actual
+article content.
+
+Optimize for genuine user search intent.
+
+Avoid misleading headlines, keyword stuffing,
+artificial keyword density and repetitive tags.
+
+Do not rely on the obsolete meta keywords tag.
+
+SEO TITLE EXAMPLES
+
+Use natural titles when supported by verified facts:
+
+- JKSSB Admit Card 2026 – Download Hall Ticket
+- JKBOSE Class 10 Result 2026 – Check Official Result
+- NSP Scholarship 2026 – Eligibility and Application Guide
+- Jammu and Kashmir Government Jobs – Latest Notifications
+
+Do not insert an unverified year, date or availability
+claim to improve rankings.
+
+STRUCTURED DATA
+
+Implement valid JSON-LD where appropriate:
+
+- Organization
+- WebSite
+- BreadcrumbList
+- Article
+- NewsArticle where genuinely applicable
+- JobPosting for eligible individual job postings
+- Service where appropriate
+- Person for genuine author profiles
+
+Ensure structured data matches visible content.
+
+Do not add JobPosting markup to general job listing
+pages or expired recruitment opportunities.
+
+Handle expired JobPosting data correctly.
+
+Do not create fake ratings, reviews, salaries,
+employer details or fabricated FAQ content.
+
+TECHNICAL SEO
+
+Implement and validate:
+
+- Server-rendered or reliably crawlable important content
+- Unique titles and descriptions
+- Correct canonical URLs
+- Clean heading hierarchy
+- XML sitemap
+- Category sitemaps when beneficial
+- Correct robots.txt
+- Proper 404 and 410 responses
+- Accurate permanent redirects
+- Pagination
+- Internal linking
+- Image optimization
+- Social sharing metadata
+- Mobile-first layouts
+- Existing Search Console verification
+- Correct indexing directives
+
+Keep drafts, admin routes, private records, payment
+pages and inappropriate low-value pages out of the
+public sitemap.
+
+Do not block crawlers from reading noindex directives
+where those directives are required.
+
+Avoid mass-generating empty keyword and tag pages.
+
+INTERNAL LINKING ENGINE
+
+Identify relevant related articles using:
+
+- Organization
+- Examination
+- Service
+- Subject
+- Category
+- Year
+- Application stage
+
+Suggest useful contextual links.
+
+Detect orphan pages and broken internal links.
+
+Avoid excessive automated cross-linking.
+
+SEO DASHBOARD
+
+Display:
+
+- Indexable pages
+- Noindex pages
+- Missing titles
+- Duplicate titles
+- Missing descriptions
+- Broken links
+- Orphan pages
+- Missing canonical URLs
+- Structured data errors
+- Expired content
+- Missing image alt text
+- Content requiring improvement
+
+Where authenticated Google Search Console access
+is available, display genuine:
+
+- Search impressions
+- Search clicks
+- CTR
+- Average position
+- Top keywords
+- Top pages
+- Performance changes
+
+Otherwise show a clear integration setup state.
+
+Never fabricate rankings or guarantee first-page
+Google results.
+
+==================================================
+PHASE 12 — AUTOMATED CONTENT UPDATER
+==================================================
+
+Preserve and improve my existing Automated Daily
+Content Updater and Official Notice Monitor.
+
+Preserve the existing Hostinger cron schedule:
+
+08:00 AM IST
+02:00 PM IST
+08:00 PM IST
+
+Inspect actual server timezone and cron configuration
+before changing anything.
+
+Preserve existing persistent storage paths and
+deployment-independent data.
+
+Preserve the currently configured official portals,
+source adapters and existing date-window settings.
+
+Do not hardcode outdated calendar dates.
+
+Maintain three publishing modes:
+
+1. Draft Only
+2. Smart Auto-Publish
+3. Pause Automation
+
+Preserve the owner's current saved publishing mode.
+
+Default new or missing configurations to Draft Only.
+
+Never silently enable automatic publishing.
+
+AUTOMATION REQUIREMENTS
+
+- Official source verification
+- Genuine publication date extraction
+- PDF text extraction
+- Optional OCR for scanned PDFs
+- Accurate category classification
+- Duplicate detection
+- Broken link detection
+- Source-specific diagnostics
+- Controlled retries
+- Per-domain concurrency limits
+- Persistent caching
+- Conditional requests where supported
+- Resumable scans
+- Cron authentication
+- Overlapping execution prevention
+- Reconciled dashboard statistics
+- JSON and CSV diagnostics
+- Read-only draft re-audit
+
+Never use crawl dates, system dates or HTTP headers
+as authoritative publication dates.
+
+Never bypass TLS certificate validation, website
+access restrictions or robots rules.
+
+Keep direct portal results, central fallback results,
+login-only portals, empty sources and failed sources
+clearly separated.
+
+Do not describe a fallback as a successful direct scan.
+
+FALSE POSITIVE PREVENTION
+
+Reject generic links such as:
+
+- Candidate Login
+- Download Admit Card without notice context
+- Admission Policy
+- View Result without examination information
+- Homepage navigation
+- Generic portal links
+- Unrelated PDF files
+
+PDF REVISION MANAGEMENT
+
+Use reliable document hashing and version history.
+
+If an identical PDF is encountered again, prevent
+duplicate processing for the same notice.
+
+If a PDF changes at an existing URL, create a reviewable
+revision linked to the original article.
+
+Do not overwrite a published article without meeting
+the configured editorial approval requirements.
+
+For legacy pending revisions without hashes, use
+read-only matching against the original post, official
+URL and previous scan records.
+
+Do not silently modify historical pending drafts.
+
+If a newer revision appears while an earlier revision
+is awaiting review, preserve both versions and present
+them together for editorial comparison.
+
+If an administrator dismisses a revision, skip the
+same dismissed hash until a genuinely new revision
+appears.
+
+Maintain a complete audit history.
+
+AUTO-PUBLISH QUALITY GATES
+
+Smart Auto-Publish must require:
+
+1. Verified official source.
+2. Verified publication date.
+3. Valid and accessible official link.
+4. Accurate category.
+5. No unresolved duplicate or revision conflict.
+6. Original and useful editorial content.
+7. Verified important facts and dates.
+8. No unresolved compliance or review flags.
+9. Passing all existing quality and confidence checks.
+
+A confidence score alone must never authorize publishing.
+
+Uncertain content must remain in Draft Only review.
+
+Do not publish scraped text, generic filler or mass
+generated low-value articles.
+
+==================================================
+PHASE 13 — CONTENT HEALTH AND DUPLICATE MANAGEMENT
+==================================================
+
+Improve my existing Content Health and Thin-Page
+Hygiene dashboard.
+
+Retain the existing Class A, B, C and D framework
+where present.
+
+Evaluate:
+
+- Original usefulness
+- Factual accuracy
+- Source quality
+- Duplicate content
+- Search intent
+- Missing information
+- Accessibility
+- Broken references
+- Service compliance
+- Editorial review
+
+Preserve existing administrative content requirements
+including service verification and minimum content
+thresholds where already configured.
+
+Do not imply that a fixed word count guarantees
+Google ranking or AdSense approval.
+
+Never add meaningless text to reach a target.
+
+Provide side-by-side duplicate comparison.
+
+Do not automatically merge pages simply because
+their titles are similar.
+
+Verify organization, year, examination, stage,
+notification number and search intent.
+
+Preserve existing approved redirects.
+
+Avoid redirect chains and loops.
+
+Require approval for additional permanent redirects,
+bulk noindex actions and destructive merges.
+
+Provide reversible change history.
+
+==================================================
+PHASE 14 — SECURITY AND DEPENDENCY PATCHING
+==================================================
+
+Perform a defensive security review of my own project.
+
+A previous hosting report recorded 99 dependency
+vulnerabilities, including 53 high, 34 moderate and
+12 low severity findings.
+
+Treat these as historical figures.
+
+Run a fresh dependency audit against the actual
+current repository and lockfile.
+
+Review:
+
+- Direct dependencies
+- Transitive dependencies
+- Runtime dependencies
+- Development dependencies
+- Deprecated packages
+- Node.js runtime compatibility
+- Existing security advisories
+
+Pay particular attention to previously reported
+packages such as tar and js-yaml.
+
+Verify available patched versions from trusted
+official sources.
+
+Upgrade safely using compatible releases.
+
+Do not blindly apply force upgrades.
+
+Run regression tests after dependency updates.
+
+Document remaining unresolved vulnerabilities,
+whether they are reachable in production, available
+fixes and responsible mitigation plans.
+
+APPLICATION SECURITY
+
+Review and strengthen:
+
+- Admin authentication
+- Role-based authorization
+- Supabase Row Level Security
+- Server-side input validation
+- Session protection
+- Secure cookies
+- CSRF protection where applicable
+- XSS prevention
+- Database query safety
+- File upload restrictions
+- Private document access
+- Rate limiting
+- Payment webhook validation
+- Cron authentication
+- Secure receipt verification
+- API response sanitization
+- Path traversal prevention
+- CSV formula injection prevention
+- Secure HTTP headers
+- Appropriate content security policy
+- Dependency integrity
+- Sensitive data redaction in logs
+
+Never expose privileged Supabase keys, PayU secrets,
+SMTP passwords or cron secrets in frontend bundles.
+
+Keep private documents protected with authorized
+access and time-limited URLs where appropriate.
+
+Do not disable working security controls to make
+the integration appear successful.
+
+==================================================
+PHASE 15 — PERFORMANCE AND CORE WEB VITALS
+==================================================
+
+Optimize the complete website for fast loading,
+particularly on affordable Android phones and
+slower mobile internet connections.
+
+Target good Core Web Vitals at the 75th percentile:
+
+LCP: 2.5 seconds or less
+INP: 200 milliseconds or less
+CLS: 0.1 or less
+
+Aim for Lighthouse scores where realistically achievable:
+
+Performance: 90+
+Accessibility: 95+
+Best Practices: 95+
+SEO: 95+
+
+These are engineering targets, not guaranteed scores.
+
+PERFORMANCE IMPLEMENTATION
+
+- Route-based code splitting
+- Lazy-load noncritical components
+- Separate admin bundles from public pages
+- Remove unnecessary JavaScript
+- Tree-shake unused modules
+- Optimize CSS delivery
+- Reduce render-blocking resources
+- Optimize critical images
+- Use AVIF and WebP where appropriate
+- Use responsive image sizes
+- Define image dimensions
+- Lazy-load below-the-fold images
+- Prioritize the actual LCP image
+- Optimize fonts
+- Reduce unnecessary React re-renders
+- Prevent duplicate data fetching
+- Optimize API payloads
+- Implement safe caching
+- Optimize database queries
+- Add appropriate indexes
+- Paginate large data sets
+- Defer nonessential third-party scripts
+- Reserve advertisement space
+- Reduce long main-thread tasks
+- Minimize excessive DOM elements
+- Enable supported compression
+- Use appropriate static asset caching
+
+Never cache private customer information or payment
+responses in shared public caches.
+
+Ensure public article URLs work during:
+
+- Direct navigation
+- Browser refresh
+- Incognito browsing
+- YouTube description links
+- WhatsApp link opening
+- Social media in-app browsers
+- Mobile Safari
+- Android Chrome
+
+Investigate and fix any existing deep-link routing,
+HTTP 503, hydration or deployment path issues.
+
+Do not remove essential SEO, analytics or payment
+functionality just to achieve higher Lighthouse scores.
+
+==================================================
+PHASE 16 — MOBILE EXPERIENCE AND ACCESSIBILITY
+==================================================
+
+Design mobile-first.
+
+Test at minimum:
+
+320px
+360px
+390px
+412px
+768px
+1024px
+1366px
+1440px
+1920px
+
+Ensure:
+
+- No horizontal page overflow
+- No overlapping elements
+- Comfortable tap targets
+- Accessible navigation drawer
+- Readable article typography
+- Responsive tables
+- Responsive forms
+- Accessible modal dialogs
+- Clear validation messages
+- Keyboard navigation
+- Visible focus states
+- Screen reader labels
+- Sufficient contrast
+- Reduced motion support
+- Proper image alternative text
+- Clear loading and error states
+
+Aim for WCAG 2.2 AA accessibility.
+
+Ensure the complete admin panel can be operated
+comfortably from a mobile phone.
+
+==================================================
+PHASE 17 — STORAGE AND SYSTEM HEALTH DASHBOARD
+==================================================
+
+Create an admin System Health and Storage section.
+
+Where supported, display actual measured:
+
+- Project build size
+- Public asset storage
+- Article database size
+- Uploaded document storage
+- Image storage
+- PDF storage
+- Cache storage
+- Log storage
+- Backup size
+- Backup count
+- Last backup time
+- Available storage
+- Dependency vulnerability summary
+- Last successful deployment
+- Current application version
+- Cron health
+- API health
+
+Clearly distinguish between hosting storage,
+database storage and frontend download size.
+
+If hosting information is unavailable through the
+current environment, display unavailable and provide
+the required configuration instructions.
+
+Provide a non-destructive cleanup analysis showing:
+
+- Potential unused files
+- Duplicate assets
+- Expired cache entries
+- Old logs
+- Obsolete build artifacts
+- Estimated recoverable storage
+
+Require explicit administrative confirmation before
+deleting production files.
+
+Protect live assets, backups, databases, uploads
+and current deployments.
+
+==================================================
+PHASE 18 — TESTING AND REGRESSION VERIFICATION
+==================================================
+
+After implementation, run appropriate automated and
+manual tests using isolated test data.
+
+Test:
+
+- Production build
+- TypeScript checks
+- Lint checks
+- Dependency security audit
+- Homepage
+- All category routes
+- Article pages
+- Service pages
+- Search
+- Pagination
+- Existing redirects
+- Direct article navigation
+- Admin login
+- Staff permissions
+- Customer applications
+- File uploads
+- Customer document access
+- PayU checkout
+- Payment verification
+- Payment callbacks
+- Duplicate webhooks
+- Payment amount mismatches
+- Pending payment recovery
+- Failed payments
+- Refund handling
+- PDF receipt generation
+- Receipt verification
+- Supabase synchronization
+- Automated updater
+- Draft Only mode
+- Smart publishing eligibility
+- Pause Automation mode
+- Cron scheduling
+- Draft re-audit
+- Content Health
+- Service Facts
+- SEO metadata
+- Structured data
+- Sitemap
+- Robots.txt
+- AdSense placement behavior
+- Responsive design
+- Accessibility
+- Storage monitoring
+- Backup and restoration procedures
+
+Use PayU sandbox or isolated fixtures for automated
+payment tests.
+
+Do not initiate real payments or refunds.
+
+Do not send real customer emails, notifications or
+WhatsApp messages during testing.
+
+Verify that existing published content remains intact
+and that any count differences are documented.
+
+Compare:
+
+BEFORE VS AFTER
+
+- Source size
+- Build size
+- JavaScript size
+- CSS size
+- Image size
+- Number of dependencies
+- Vulnerability counts
+- Homepage network requests
+- Article network requests
+- Lighthouse results
+- Core Web Vitals lab measurements
+- Database performance where measurable
+- Storage usage
+- Broken links
+- SEO errors
+- Accessibility errors
+
+Use comparable test environments and multiple runs
+where possible.
+
+Distinguish local lab results from real-user field data.
+
+Do not claim live production verification unless it
+was actually performed.
+
+==================================================
+PHASE 19 — HOSTINGER DEPLOYMENT COMPATIBILITY
+==================================================
+
+Ensure the final application remains compatible with
+my existing Hostinger deployment and GitHub workflow.
+
+Preserve:
+
+- Existing build commands
+- Start commands
+- Supported Node.js configuration
+- Persistent storage paths
+- Database connections
+- Existing environment variable names
+- Existing cron commands
+- PayU merchant configuration
+- Domain and HTTPS configuration
+
+Verify that deployment cannot overwrite persistent
+articles, drafts, payments, applications or uploads.
+
+Provide safe, additive and reversible database
+migrations where required.
+
+Document any new environment variables using
+placeholder names only.
+
+Provide exact configuration instructions for:
+
+- Hostinger
+- Supabase
+- PayU webhook registration
+- Payment reconciliation
+- Receipt verification
+- Google Search Console
+- Google Analytics
+- AdSense
+- Cron jobs
+
+Do not invent credentials or configuration values.
+
+Prepare the final project for deployment.
+
+Do not perform destructive production migrations,
+publish to production or modify external merchant
+settings without explicit authorization.
+
+==================================================
+PHASE 20 — FINAL IMPLEMENTATION REPORT
+==================================================
+
+After completing the actual implementation,
+provide a detailed report containing:
+
+1. Executive summary
+2. Original problems discovered
+3. Improvements implemented
+4. Files created
+5. Files modified
+6. Files safely removed
+7. Dependencies removed
+8. Dependencies upgraded
+9. Storage recovered
+10. Performance before and after
+11. Security findings before and after
+12. SEO improvements
+13. AdSense readiness findings
+14. Homepage redesign summary
+15. Article redesign summary
+16. Admin panel improvements
+17. PayU integration status
+18. Receipt generation status
+19. Automation improvements
+20. Database migration details
+21. Existing content preservation report
+22. Test results
+23. Remaining issues
+24. Required external configuration
+25. Hostinger deployment instructions
+26. Rollback instructions
+
+Provide desktop and mobile previews where the
+environment supports them.
+
+Clearly mark each feature as:
+
+- Implemented and tested locally
+- Verified in production
+- Requires external configuration
+- Requires production validation
+- Blocked or incomplete
+
+Never mark incomplete work as completed.
+
+==================================================
+FINAL EXECUTION INSTRUCTIONS
+==================================================
+
+Start by auditing the current project.
+
+Then implement the changes phase by phase.
+
+Work directly on the existing application.
+
+Do not create a separate temporary demonstration
+website in place of the actual implementation.
+
+Do not replace existing working integrations with
+mock functionality.
+
+Do not create duplicate dashboards or duplicate
+versions of existing pages.
+
+Reuse and improve existing functional components.
+
+Maintain a single, consistent production codebase.
+
+Keep the public website lightweight and separate
+heavy administrator functionality into lazy-loaded
+admin routes.
+
+If a requested integration requires credentials or
+permissions unavailable in the current environment,
+implement the safe integration code, provide precise
+configuration instructions and continue all other
+independent work.
+
+Never fabricate successful test results, live
+transactions, security fixes or performance gains.
+
+Do not sacrifice existing functionality for appearance.
+
+Do not sacrifice security for convenience.
+
+Do not sacrifice factual accuracy for SEO.
+
+The final objective is a beautiful, fast, trustworthy,
+secure, scalable, mobile-friendly and maintainable
+CSC Dost website with a professional admin panel,
+accurate payment verification, strong technical SEO,
+responsible content automation and policy-conscious
+monetization.
+
+Proceed with the complete implementation now.

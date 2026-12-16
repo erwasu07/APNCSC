@@ -274,6 +274,7 @@ export interface SarkariItem {
   seoTitle?: string;
   seoDescription?: string;
   seoKeywords?: string[];
+  excludeAds?: boolean;
   formArticle?: FormArticleConfig;
 }
 

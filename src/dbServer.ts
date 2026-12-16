@@ -227,6 +227,18 @@ interface DatabaseSchema {
   autoSyncHttpCache?: Record<string, AutoSyncHttpCacheEntry>;
   autoSyncDeferredRetries?: AutoSyncDeferredRetryRecord[];
   draftLifecycleLog?: DraftLifecycleEvent[];
+  adsensePageControls?: Record<string, AdsensePageControlRecord>;
+}
+
+export interface AdsensePageControlRecord {
+  id: string;
+  excludeAds?: boolean;
+  reviewed?: boolean;
+  reviewedAt?: string;
+  reviewedBy?: string;
+  seoTitle?: string;
+  seoDescription?: string;
+  updatedAt?: string;
 }
 
 export interface DraftLifecycleEvent {
@@ -325,6 +337,7 @@ const DEFAULT_DB: DatabaseSchema = {
   contentHealthLogs: [],
   formArticleOverrides: {},
   formDownloadStats: {},
+  adsensePageControls: {},
   autoSyncSettings: {
     autoPublishEnabled: false,
     publishMode: 'draft_only',
@@ -435,6 +448,7 @@ function normalizeLoadedDb(parsed: any): DatabaseSchema {
   if (!parsed.autoSyncHttpCache || typeof parsed.autoSyncHttpCache !== 'object') parsed.autoSyncHttpCache = {};
   if (!Array.isArray(parsed.autoSyncDeferredRetries)) parsed.autoSyncDeferredRetries = [];
   if (!Array.isArray(parsed.draftLifecycleLog)) parsed.draftLifecycleLog = [];
+  if (!parsed.adsensePageControls || typeof parsed.adsensePageControls !== 'object') parsed.adsensePageControls = {};
 
   // Normalize legacy placeholder settings email on disk to urnxtfd@gmail.com
   const curEmail = String(parsed.settings?.email || '').trim().toLowerCase();
@@ -2374,6 +2388,79 @@ export function upsertPostHealthOverride(override: PostHealthOverride): PostHeal
   db.postHealthOverrides[override.id] = merged;
   saveDb(db);
   return merged;
+}
+
+export function getAdsensePageControls(): Record<string, AdsensePageControlRecord> {
+  const db = getDb();
+  return db.adsensePageControls && typeof db.adsensePageControls === 'object' ? db.adsensePageControls : {};
+}
+
+export function upsertAdsensePageControl(
+  id: string,
+  patch: Partial<AdsensePageControlRecord>
+): AdsensePageControlRecord {
+  const cleanId = String(id || '').trim();
+  const db = getDb();
+  if (!db.adsensePageControls || typeof db.adsensePageControls !== 'object') {
+    db.adsensePageControls = {};
+  }
+  const prev: AdsensePageControlRecord = db.adsensePageControls[cleanId] || { id: cleanId };
+  const next: AdsensePageControlRecord = {
+    ...prev,
+    ...patch,
+    id: cleanId,
+    updatedAt: new Date().toISOString(),
+  };
+  if (patch.seoTitle !== undefined) {
+    next.seoTitle = String(patch.seoTitle || '').trim();
+  }
+  if (patch.seoDescription !== undefined) {
+    next.seoDescription = String(patch.seoDescription || '').trim();
+  }
+  db.adsensePageControls[cleanId] = next;
+  saveDb(db);
+  return next;
+}
+
+export function cleanupSafeMaintenanceState(): {
+  trimmedRuns: number;
+  trimmedNotifications: number;
+  expiredHttpCacheEntries: number;
+} {
+  const db = getDb();
+  let changed = false;
+  let trimmedRuns = 0;
+  let trimmedNotifications = 0;
+  let expiredHttpCacheEntries = 0;
+
+  if (Array.isArray(db.autoSyncRuns) && db.autoSyncRuns.length > 60) {
+    trimmedRuns = db.autoSyncRuns.length - 60;
+    db.autoSyncRuns = db.autoSyncRuns.slice(0, 60);
+    changed = true;
+  }
+
+  if (Array.isArray(db.autoSyncNotifications) && db.autoSyncNotifications.length > 100) {
+    trimmedNotifications = db.autoSyncNotifications.length - 100;
+    db.autoSyncNotifications = db.autoSyncNotifications.slice(0, 100);
+    changed = true;
+  }
+
+  if (db.autoSyncHttpCache && typeof db.autoSyncHttpCache === 'object') {
+    const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+    for (const [k, entry] of Object.entries(db.autoSyncHttpCache)) {
+      const ts = new Date((entry as any)?.fetchedAt || (entry as any)?.checkedAt || 0).getTime();
+      if (ts > 0 && ts < cutoff) {
+        delete db.autoSyncHttpCache[k];
+        expiredHttpCacheEntries++;
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) {
+    saveDb(db);
+  }
+  return { trimmedRuns, trimmedNotifications, expiredHttpCacheEntries };
 }
 
 export function bulkNoindexPostIds(postIds: string[], actor = 'Staff Admin'): { updatedCount: number; updatedIds: string[] } {

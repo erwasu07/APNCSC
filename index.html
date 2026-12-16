@@ -6,7 +6,14 @@
     <script>
       (function () {
         try {
-          if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          var saved = localStorage.getItem('csc_theme');
+          if (saved === 'dark') {
+            document.documentElement.classList.add('dark');
+            document.documentElement.classList.remove('light');
+          } else if (saved === 'light') {
+            document.documentElement.classList.add('light');
+            document.documentElement.classList.remove('dark');
+          } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
             document.documentElement.classList.add('dark');
           }
         } catch (e) {}
@@ -475,8 +482,10 @@
       // No ad script on direct visits to private pages. Use full page transitions on the ad boundary.
       (function(){
         function eligible(){
+          var adMeta=document.querySelector('meta[name="csc-ad-eligible"]');
+          if(adMeta && adMeta.getAttribute('content')==='false') return false;
           return /^\/(?:post\/[^/]+\/?)?$/i.test(location.pathname) &&
-           !location.search && !/(admin|staff|track|payment|apply|checkout|receipt)/i.test(location.hash);
+           !location.search && !/(admin|staff|track|payment|apply|checkout|receipt|verify-receipt)/i.test(location.hash);
         }
         const initial=eligible();
         for(const key of ['pushState','replaceState']){

@@ -1,5 +1,38 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { ChevronDown } from 'lucide-react';
+import {
+  ArrowRight,
+  BarChart3,
+  Briefcase,
+  Calculator,
+  Camera,
+  Car,
+  ChevronDown,
+  Clock,
+  FileCheck2,
+  FileDown,
+  FileStack,
+  FileText,
+  Globe,
+  GraduationCap,
+  HeartPulse,
+  History,
+  IdCard,
+  Image as ImageIcon,
+  KeyRound,
+  Landmark,
+  MessageCircle,
+  PenTool,
+  Scissors,
+  Search,
+  Send,
+  ShieldCheck,
+  ShoppingBag,
+  Smartphone,
+  Sprout,
+  Wrench,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
 import type { SarkariItem } from '../data/sarkariMeta';
 import { resolvePostOrg } from '../data/sarkariMigration';
 import { computeSarkariStatus, getActiveClosingDeadlines } from '../utils/sarkariStatus';
@@ -25,6 +58,8 @@ export interface PortalHomepageProps {
 
 type UpdatesTabId = HomepageUpdatesTabId;
 
+const RECENT_SEARCHES_KEY = 'csc_recent_searches';
+
 const UPDATES_TABS: { id: UpdatesTabId; label: string; viewAllLabel: string; href: string }[] = [
   { id: 'jobs', label: 'Jobs', viewAllLabel: 'View all jobs', href: '/jobs' },
   { id: 'admit_card', label: 'Admit Card', viewAllLabel: 'View all admit cards', href: '/jobs?tab=admit_cards' },
@@ -35,36 +70,42 @@ const UPDATES_TABS: { id: UpdatesTabId; label: string; viewAllLabel: string; hre
 
 const HERO_CHIPS = ['JKSSB', 'SSC', 'Railway', 'Army', 'PM-KISAN', 'Aadhaar'] as const;
 
-const CATEGORY_GRID_ITEMS = [
-  { id: 'jobs', emoji: '💼', label: 'Jobs', href: '/jobs' },
-  { id: 'admit', emoji: '🪪', label: 'Admit Card', href: '/jobs?tab=admit_cards' },
-  { id: 'results', emoji: '📊', label: 'Results', href: '/jobs?tab=results' },
-  { id: 'keys', emoji: '🔑', label: 'Answer Key', href: '/jobs?tab=answer_keys' },
-  { id: 'admission', emoji: '🎓', label: 'Admission', href: '/education' },
-  { id: 'schemes', emoji: '🏛️', label: 'Schemes', href: '/schemes' },
-  { id: 'tools', emoji: '🧮', label: 'Tools', href: '/tools' },
-  { id: 'deadlines', emoji: '⏰', label: 'Deadlines', href: '/deadlines' },
-] as const;
+const CATEGORY_GRID_ITEMS: {
+  id: string;
+  Icon: LucideIcon;
+  accentClass: string;
+  label: string;
+  href: string;
+}[] = [
+  { id: 'jobs', Icon: Briefcase, accentClass: 'text-[#2455E6] dark:text-[#60A5FA]', label: 'Jobs', href: '/jobs' },
+  { id: 'admit', Icon: IdCard, accentClass: 'text-[#0F9D6B] dark:text-[#6EE7B7]', label: 'Admit Card', href: '/jobs?tab=admit_cards' },
+  { id: 'results', Icon: BarChart3, accentClass: 'text-[#7C3AED] dark:text-[#C4B5FD]', label: 'Results', href: '/jobs?tab=results' },
+  { id: 'keys', Icon: KeyRound, accentClass: 'text-[#D97706] dark:text-[#FCD34D]', label: 'Answer Key', href: '/jobs?tab=answer_keys' },
+  { id: 'admission', Icon: GraduationCap, accentClass: 'text-[#0284C7] dark:text-[#7DD3FC]', label: 'Admission', href: '/education' },
+  { id: 'schemes', Icon: Landmark, accentClass: 'text-[#047857] dark:text-[#6EE7B7]', label: 'Schemes', href: '/schemes' },
+  { id: 'tools', Icon: Wrench, accentClass: 'text-[#475569] dark:text-[#CBD5E1]', label: 'Tools', href: '/tools' },
+  { id: 'deadlines', Icon: Clock, accentClass: 'text-[#C81E24] dark:text-[#FCA5A5]', label: 'Deadlines', href: '/deadlines' },
+];
 
-const SERVICE_CARD_META: Record<string, { emoji: string; shortTitle: string; shortDesc: string }> = {
-  'csc-pan': { emoji: '🪪', shortTitle: 'PAN Card', shortDesc: 'New & e-KYC' },
-  'csc-aadhaar': { emoji: '📱', shortTitle: 'Aadhaar', shortDesc: 'Address & ASK' },
-  'csc-ayushman': { emoji: '🏥', shortTitle: 'Ayushman', shortDesc: '₹5L Health Card' },
-  'csc-certificates': { emoji: '📜', shortTitle: 'Certificates', shortDesc: 'Domicile & Caste' },
-  'csc-pmkisan': { emoji: '🌾', shortTitle: 'PM-KISAN', shortDesc: 'e-KYC & Status' },
-  'csc-passport': { emoji: '🛂', shortTitle: 'Passport', shortDesc: 'Fresh & Renewal' },
-  'csc-ration': { emoji: '🍚', shortTitle: 'Ration Card', shortDesc: 'Add & Updates' },
-  'csc-dl': { emoji: '🚗', shortTitle: 'Driving Licence', shortDesc: 'LL & Renewal' },
+const SERVICE_CARD_META: Record<string, { Icon: LucideIcon; shortTitle: string; shortDesc: string }> = {
+  'csc-pan': { Icon: IdCard, shortTitle: 'PAN Card', shortDesc: 'New & e-KYC' },
+  'csc-aadhaar': { Icon: Smartphone, shortTitle: 'Aadhaar', shortDesc: 'Address & ASK' },
+  'csc-ayushman': { Icon: HeartPulse, shortTitle: 'Ayushman', shortDesc: '₹5L Health Card' },
+  'csc-certificates': { Icon: FileCheck2, shortTitle: 'Certificates', shortDesc: 'Domicile & Caste' },
+  'csc-pmkisan': { Icon: Sprout, shortTitle: 'PM-KISAN', shortDesc: 'e-KYC & Status' },
+  'csc-passport': { Icon: Globe, shortTitle: 'Passport', shortDesc: 'Fresh & Renewal' },
+  'csc-ration': { Icon: ShoppingBag, shortTitle: 'Ration Card', shortDesc: 'Add & Updates' },
+  'csc-dl': { Icon: Car, shortTitle: 'Driving Licence', shortDesc: 'LL & Renewal' },
 };
 
-const TOOL_CARD_META: Record<string, { emoji: string; shortTitle: string; shortDesc: string }> = {
-  'image-compressor': { emoji: '🖼️', shortTitle: 'Photo Resize', shortDesc: '20KB / 50KB KB' },
-  'passport-photo-maker': { emoji: '📸', shortTitle: 'Passport Photo', shortDesc: 'A4 Print Sheet' },
-  'signature-resizer': { emoji: '✍️', shortTitle: 'Sign Resizer', shortDesc: '10–20 KB Crop' },
-  'pdf-merge': { emoji: '📑', shortTitle: 'Merge PDF', shortDesc: 'Combine files' },
-  'image-to-pdf': { emoji: '📄', shortTitle: 'JPG to PDF', shortDesc: 'A4 Document' },
-  'pdf-compressor': { emoji: '📦', shortTitle: 'Compress PDF', shortDesc: 'Reduce MB size' },
-  'background-remover': { emoji: '✂️', shortTitle: 'Remove BG', shortDesc: 'White backdrop' },
+const TOOL_CARD_META: Record<string, { Icon: LucideIcon; shortTitle: string; shortDesc: string }> = {
+  'image-compressor': { Icon: ImageIcon, shortTitle: 'Photo Resize', shortDesc: '20KB / 50KB target' },
+  'passport-photo-maker': { Icon: Camera, shortTitle: 'Passport Photo', shortDesc: 'A4 Print Sheet' },
+  'signature-resizer': { Icon: PenTool, shortTitle: 'Sign Resizer', shortDesc: '10–20 KB Crop' },
+  'pdf-merge': { Icon: FileStack, shortTitle: 'Merge PDF', shortDesc: 'Combine files' },
+  'image-to-pdf': { Icon: FileText, shortTitle: 'JPG to PDF', shortDesc: 'A4 Document' },
+  'pdf-compressor': { Icon: FileDown, shortTitle: 'Compress PDF', shortDesc: 'Reduce MB size' },
+  'background-remover': { Icon: Scissors, shortTitle: 'Remove BG', shortDesc: 'White backdrop' },
 };
 
 const HOMEPAGE_FAQS = [
@@ -105,6 +146,18 @@ function postMatchesQuery(item: SarkariItem, query: string): boolean {
   return matchesSearchTerm(hay, query);
 }
 
+function loadRecentSearches(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_SEARCHES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 5);
+  } catch {
+    return [];
+  }
+}
+
 const PortalHomepage = React.memo(function PortalHomepage({
   onOpenJob,
   onOpenService,
@@ -118,6 +171,8 @@ const PortalHomepage = React.memo(function PortalHomepage({
 
   const [searchInput, setSearchInput] = useState('');
   const [activeFilterQuery, setActiveFilterQuery] = useState('');
+  const [searchDropdownOpen, setSearchDropdownOpen] = useState(false);
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => loadRecentSearches());
   const [remoteSearchResults, setRemoteSearchResults] = useState<{
     query: string;
     posts: SarkariItem[];
@@ -127,6 +182,44 @@ const PortalHomepage = React.memo(function PortalHomepage({
   const [activeTab, setActiveTab] = useState<UpdatesTabId>('jobs');
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
+
+  const persistRecentSearch = (query: string) => {
+    const cleaned = query.trim();
+    if (cleaned.length < 2) return;
+    setRecentSearches((prev) => {
+      const next = [cleaned, ...prev.filter((item) => item.toLowerCase() !== cleaned.toLowerCase())].slice(0, 5);
+      try {
+        localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  const clearRecentSearches = () => {
+    setRecentSearches([]);
+    try {
+      localStorage.removeItem(RECENT_SEARCHES_KEY);
+    } catch {}
+  };
+
+  // Close instant search suggestions on outside click or Escape
+  useEffect(() => {
+    const handlePointerDown = (e: MouseEvent) => {
+      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
+        setSearchDropdownOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSearchDropdownOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, []);
 
   // Query server /api/search when filtering so users find matches across the entire catalog
   useEffect(() => {
@@ -184,8 +277,9 @@ const PortalHomepage = React.memo(function PortalHomepage({
     const trimmed = rawQuery.trim();
     setSearchInput(trimmed);
     setActiveFilterQuery(trimmed);
-
+    setSearchDropdownOpen(false);
     if (trimmed) {
+      persistRecentSearch(trimmed);
       const tabOrder: UpdatesTabId[] = [
         activeTab,
         ...(['jobs', 'admit_card', 'results', 'answer_key', 'admission'] as UpdatesTabId[]).filter(
@@ -223,6 +317,34 @@ const PortalHomepage = React.memo(function PortalHomepage({
     window.addEventListener('csc-header-search', handleHeaderSearch);
     return () => window.removeEventListener('csc-header-search', handleHeaderSearch);
   }, []);
+
+  // Instant suggestions shown in dropdown when user types >= 2 chars
+  const instantSuggestions = useMemo(() => {
+    const q = searchInput.trim();
+    if (q.length < 2) return null;
+    const postsSource =
+      remoteSearchResults && remoteSearchResults.query === q && remoteSearchResults.posts.length > 0
+        ? remoteSearchResults.posts
+        : effectivePostsForFeed;
+    const svcSource =
+      remoteSearchResults && remoteSearchResults.query === q && remoteSearchResults.services.length > 0
+        ? remoteSearchResults.services
+        : services;
+    const guideSource =
+      remoteSearchResults && remoteSearchResults.query === q && remoteSearchResults.guides.length > 0
+        ? remoteSearchResults.guides
+        : publishedGuides;
+
+    const matchedPosts = postsSource.filter((p) => postMatchesQuery(p, q)).slice(0, 4);
+    const matchedServices = svcSource
+      .filter((s) => matchesSearchTerm(`${s.name} ${s.description}`, q))
+      .slice(0, 3);
+    const matchedGuides = guideSource
+      .filter((g) => matchesSearchTerm(`${g.title} ${g.summary}`, q))
+      .slice(0, 2);
+
+    return { posts: matchedPosts, services: matchedServices, guides: matchedGuides };
+  }, [searchInput, remoteSearchResults, effectivePostsForFeed, services, publishedGuides]);
 
   // Closing soon notices (within 7 days, shared with SSR)
   const closingSoonChips = homepageFeed.closingSoonDeadlines;
@@ -282,14 +404,17 @@ const PortalHomepage = React.memo(function PortalHomepage({
       .filter((t): t is NonNullable<typeof t> => Boolean(t));
   }, []);
 
+  // Featured Guides & Schemes
+  const featuredGuides = useMemo(() => publishedGuides.slice(0, 4), [publishedGuides]);
+
   const currentTabConfig = UPDATES_TABS.find((t) => t.id === activeTab) || UPDATES_TABS[0];
 
-  const getRowBadge = (item: SarkariItem) => {
+  const getRowStatusLabel = (item: SarkariItem) => {
     const st = computeSarkariStatus(item);
     if (st.closesToday && (st.isOpen || st.isClosingSoon)) {
       return {
-        label: 'TODAY',
-        cls: 'bg-[#E5484D]/12 text-[#C81E24] dark:bg-[#E5484D]/25 dark:text-[#FCA5A5]',
+        label: 'Closes Today',
+        cls: 'text-[#C81E24] dark:text-[#FCA5A5]',
       };
     }
     if (
@@ -300,25 +425,25 @@ const PortalHomepage = React.memo(function PortalHomepage({
       st.stage === 'objection_window'
     ) {
       return {
-        label: 'OUT',
-        cls: 'bg-[#0F9D6B]/12 text-[#0A6B49] dark:bg-[#0F9D6B]/25 dark:text-[#6EE7B7]',
+        label: 'Released',
+        cls: 'text-[#0A6B49] dark:text-[#6EE7B7]',
       };
     }
     if (item.isNew) {
       return {
-        label: 'NEW',
-        cls: 'bg-[#0F9D6B]/12 text-[#0A6B49] dark:bg-[#0F9D6B]/25 dark:text-[#6EE7B7]',
+        label: 'New',
+        cls: 'text-[#0A6B49] dark:text-[#6EE7B7]',
       };
     }
     if (st.canApplyOnline) {
       return {
-        label: 'FORM',
-        cls: 'bg-[#EEF2FF] text-[#2455E6] dark:bg-[#2455E6]/25 dark:text-[#93C5FD]',
+        label: 'Active Form',
+        cls: 'text-[#2455E6] dark:text-[#93C5FD]',
       };
     }
     return {
-      label: st.isClosed ? 'CLOSED' : 'INFO',
-      cls: 'bg-[#F1F5F9] text-[#5B6478] dark:bg-slate-800 dark:text-slate-300',
+      label: st.isClosed ? 'Closed' : 'Notice',
+      cls: 'text-[#5B6478] dark:text-slate-400',
     };
   };
 
@@ -330,78 +455,191 @@ const PortalHomepage = React.memo(function PortalHomepage({
       : shortTitle;
   };
 
+  const showSuggestionsDropdown =
+    searchDropdownOpen &&
+    ((instantSuggestions &&
+      (instantSuggestions.posts.length > 0 ||
+        instantSuggestions.services.length > 0 ||
+        instantSuggestions.guides.length > 0)) ||
+      (!searchInput.trim() && recentSearches.length > 0));
+
   return (
     <div className="w-full pb-4 text-start">
       {/* ================================================================== */}
-      {/* 3. HERO & 4. STATS STRIP (Full-width navy block on Desktop >=1024) */}
+      {/* HERO & STATS STRIP (Full-width navy block on Desktop >=1024)       */}
       {/* ================================================================== */}
-      <div className="lg:bg-[linear-gradient(135deg,#101A36_0%,#1C2C66_100%)] lg:relative lg:overflow-hidden">
-        <div
-          aria-hidden="true"
-          className="hidden lg:block pointer-events-none absolute -top-20 end-10 w-80 h-80 rounded-full bg-[#2455E6]/25 blur-3xl"
-        />
-
-        <section className="relative overflow-hidden bg-[linear-gradient(135deg,#101A36_0%,#1C2C66_100%)] lg:bg-none text-white max-w-[1180px] mx-auto px-3 sm:px-4 lg:px-6 pt-4 lg:pt-8 pb-[44px] lg:pb-0">
-          <div
-            aria-hidden="true"
-            className="lg:hidden pointer-events-none absolute -top-12 -end-10 w-44 h-44 rounded-full bg-[#2455E6]/30 blur-2xl"
-          />
-
-          <div className="relative z-10 lg:max-w-[640px] space-y-2.5 lg:space-y-3.5">
-            <h1 className="text-[21px] lg:text-[34px] font-extrabold leading-[1.25] lg:leading-[1.18] tracking-tight text-white m-0">
+      <div className="lg:bg-[linear-gradient(135deg,#101A36_0%,#1C2C66_100%)] lg:relative">
+        <section className="relative bg-[linear-gradient(135deg,#101A36_0%,#1C2C66_100%)] lg:bg-none text-white max-w-[1180px] mx-auto px-3 sm:px-4 lg:px-6 pt-5 lg:pt-8 pb-[44px] lg:pb-0">
+          <div className="relative z-20 lg:max-w-[660px] space-y-2.5 lg:space-y-3.5">
+            <h1 className="text-[22px] lg:text-[36px] font-extrabold leading-[1.22] lg:leading-[1.16] tracking-tight text-white m-0 [text-wrap:balance]">
               Every government update,{' '}
               <span className="text-[#F59E0B]">one trusted place</span>
             </h1>
 
             <p className="text-[13px] lg:text-[15px] text-[#CBD5E1] leading-snug m-0">
-              J&amp;K and all-India jobs, results and CSC services.
+              J&amp;K and all-India job notices, admit cards, results, schemes, and verified CSC citizen services.
             </p>
 
-            {/* Search Bar */}
-            <form
-              role="search"
-              onSubmit={(e) => {
-                e.preventDefault();
-                applySearchAndJump(searchInput);
-              }}
-              className="bg-white rounded-[12px] p-1 ps-3 flex items-center gap-1.5 shadow-sm"
-            >
-              <label htmlFor="portal-inline-search-input" className="sr-only">
-                Search JKSSB, SSC, Aadhaar
-              </label>
-              <input
-                id="portal-inline-search-input"
-                type="search"
-                value={searchInput}
-                onChange={(e) => {
-                  setSearchInput(e.target.value);
-                  setActiveFilterQuery(e.target.value.trim());
+            {/* Search Bar + Recent/Instant Dropdown */}
+            <div ref={searchContainerRef} className="relative">
+              <form
+                role="search"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  applySearchAndJump(searchInput);
                 }}
-                placeholder="Search JKSSB, SSC, Aadhaar…"
-                className="flex-1 min-w-0 bg-transparent text-[13.5px] lg:text-[14px] text-[#101A36] placeholder:text-[#5B6478] outline-none border-none py-1.5"
-              />
-              {searchInput && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSearchInput('');
-                    setActiveFilterQuery('');
-                  }}
-                  aria-label="Clear search"
-                  className="min-w-[32px] min-h-[36px] text-xs font-bold text-[#5B6478] hover:text-[#101A36] cursor-pointer px-1"
-                >
-                  ✕
-                </button>
-              )}
-              <button
-                type="submit"
-                className="bg-[#2455E6] hover:bg-[#1D4ED8] text-white font-bold text-[13px] rounded-[9px] px-4 lg:px-5 min-h-[40px] shrink-0 cursor-pointer transition-colors"
+                className="bg-white rounded-[12px] p-1 ps-3 flex items-center gap-1.5 shadow-sm"
               >
-                Go
-              </button>
-            </form>
+                <Search className="w-4 h-4 text-[#5B6478] shrink-0" aria-hidden="true" />
+                <label htmlFor="portal-inline-search-input" className="sr-only">
+                  Search JKSSB, SSC, Aadhaar
+                </label>
+                <input
+                  id="portal-inline-search-input"
+                  type="search"
+                  value={searchInput}
+                  onFocus={() => setSearchDropdownOpen(true)}
+                  onChange={(e) => {
+                    setSearchInput(e.target.value);
+                    setActiveFilterQuery(e.target.value.trim());
+                    setSearchDropdownOpen(true);
+                  }}
+                  placeholder="Search JKSSB, SSC, Aadhaar, Ration Card…"
+                  className="flex-1 min-w-0 bg-transparent text-[13.5px] lg:text-[14px] text-[#101A36] placeholder:text-[#5B6478] outline-none border-none py-1.5"
+                />
+                {searchInput && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchInput('');
+                      setActiveFilterQuery('');
+                    }}
+                    aria-label="Clear search"
+                    className="min-w-[36px] min-h-[36px] text-[#5B6478] hover:text-[#101A36] cursor-pointer inline-flex items-center justify-center"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  className="bg-[#2455E6] hover:bg-[#1D4ED8] text-white font-bold text-[13px] rounded-[9px] px-4 lg:px-5 min-h-[40px] shrink-0 cursor-pointer transition-colors whitespace-nowrap"
+                >
+                  Search
+                </button>
+              </form>
 
-            {/* Horizontal Scrollable Translucent Filter Chips */}
+              {showSuggestionsDropdown && (
+                <div
+                  role="region"
+                  aria-label="Search suggestions"
+                  className="absolute left-0 right-0 top-[calc(100%+6px)] z-40 rounded-[12px] bg-white dark:bg-[#16213A] text-[#101A36] dark:text-slate-100 border border-[#E3E8F2] dark:border-[#283757] shadow-lg overflow-hidden divide-y divide-[#E3E8F2] dark:divide-[#283757]"
+                >
+                  {!searchInput.trim() && recentSearches.length > 0 && (
+                    <div className="p-3">
+                      <div className="flex items-center justify-between gap-2 mb-2">
+                        <span className="text-[11px] font-bold text-[#5B6478] dark:text-[#94A3B8] inline-flex items-center gap-1.5">
+                          <History className="w-3.5 h-3.5" aria-hidden="true" />
+                          Recent searches
+                        </span>
+                        <button
+                          type="button"
+                          onClick={clearRecentSearches}
+                          className="text-[11px] font-semibold text-[#2455E6] dark:text-[#60A5FA] hover:underline cursor-pointer"
+                        >
+                          Clear history
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {recentSearches.map((recent) => (
+                          <button
+                            key={recent}
+                            type="button"
+                            onClick={() => applySearchAndJump(recent)}
+                            className="min-h-[32px] px-2.5 py-1 rounded-md bg-[#F4F6FB] dark:bg-[#1E2C4A] hover:bg-[#EEF2FF] dark:hover:bg-[#293B61] text-[12px] font-semibold text-[#101A36] dark:text-slate-100 border border-[#E3E8F2] dark:border-[#283757] cursor-pointer"
+                          >
+                            {recent}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {instantSuggestions && instantSuggestions.posts.length > 0 && (
+                    <div className="p-2">
+                      <div className="px-2 py-1 text-[11px] font-bold text-[#5B6478] dark:text-[#94A3B8]">
+                        Matching Notices
+                      </div>
+                      {instantSuggestions.posts.map((p) => (
+                        <a
+                          key={p.id}
+                          href={`/post/${p.id}`}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            persistRecentSearch(searchInput);
+                            setSearchDropdownOpen(false);
+                            onOpenJob(p);
+                          }}
+                          className="px-2 py-2 rounded-lg hover:bg-[#EEF2FF] dark:hover:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
+                        >
+                          <span className="truncate">{p.title}</span>
+                          <span className="text-[11px] text-[#5B6478] dark:text-[#94A3B8] shrink-0">
+                            {p.org || resolvePostOrg(p)}
+                          </span>
+                        </a>
+                      ))}
+                    </div>
+                  )}
+
+                  {instantSuggestions &&
+                    (instantSuggestions.services.length > 0 || instantSuggestions.guides.length > 0) && (
+                      <div className="p-2">
+                        <div className="px-2 py-1 text-[11px] font-bold text-[#5B6478] dark:text-[#94A3B8]">
+                          Services &amp; Schemes
+                        </div>
+                        {instantSuggestions.services.map((s) => (
+                          <a
+                            key={s.id}
+                            href={`/service/${s.id}`}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              persistRecentSearch(searchInput);
+                              setSearchDropdownOpen(false);
+                              onOpenService(s);
+                            }}
+                            className="px-2 py-2 rounded-lg hover:bg-[#EEF2FF] dark:hover:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
+                          >
+                            <span className="truncate">{s.name}</span>
+                            <span className="text-[11px] font-bold text-[#2455E6] dark:text-[#60A5FA] shrink-0 tabular-nums">
+                              {typeof s.price === 'number' && s.price > 0 ? `₹${s.price}` : 'Service'}
+                            </span>
+                          </a>
+                        ))}
+                        {instantSuggestions.guides.map((g) => (
+                          <a
+                            key={g.id}
+                            href={`/scheme/${g.id}`}
+                            onClick={(e) => {
+                              e.preventDefault();
+                              persistRecentSearch(searchInput);
+                              setSearchDropdownOpen(false);
+                              if (onOpenGuide) onOpenGuide(g.id);
+                              else navigate(`/scheme/${g.id}`);
+                            }}
+                            className="px-2 py-2 rounded-lg hover:bg-[#EEF2FF] dark:hover:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
+                          >
+                            <span className="truncate">{g.title}</span>
+                            <span className="text-[11px] font-bold text-[#0A6B49] dark:text-[#6EE7B7] shrink-0">
+                              Guide
+                            </span>
+                          </a>
+                        ))}
+                      </div>
+                    )}
+                </div>
+              )}
+            </div>
+
+            {/* Interactive Quick Filter Chips */}
             <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
               {HERO_CHIPS.map((chip) => {
                 const active = activeFilterQuery.toLowerCase() === chip.toLowerCase();
@@ -417,7 +655,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                         applySearchAndJump(chip);
                       }
                     }}
-                    className={`min-h-[36px] px-3 py-1 rounded-full text-[12px] font-semibold whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
+                    className={`min-h-[36px] px-3 py-1 rounded-lg text-[12px] font-semibold whitespace-nowrap shrink-0 border transition-colors cursor-pointer ${
                       active
                         ? 'bg-[#F59E0B] text-[#101A36] border-[#F59E0B]'
                         : 'bg-white/12 hover:bg-white/20 text-white border-white/30'
@@ -428,6 +666,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                 );
               })}
             </div>
+
             {/* Application Quick Shortcuts */}
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <a
@@ -436,10 +675,10 @@ const PortalHomepage = React.memo(function PortalHomepage({
                   e.preventDefault();
                   navigate('/apply');
                 }}
-                className="min-h-[38px] px-3.5 py-1.5 rounded-[9px] bg-[#F59E0B] hover:bg-[#D97706] text-[#101A36] text-[12px] font-bold no-underline inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[40px] px-4 py-2 rounded-[9px] bg-[#F59E0B] hover:bg-[#D97706] text-[#101A36] text-[12.5px] font-bold no-underline inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
               >
                 <span>Apply for Service</span>
-                <span aria-hidden="true">→</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
               </a>
               <a
                 href="/track"
@@ -447,7 +686,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                   e.preventDefault();
                   navigate('/track');
                 }}
-                className="min-h-[38px] px-3.5 py-1.5 rounded-[9px] bg-white/12 hover:bg-white/20 text-white border border-white/25 text-[12px] font-bold no-underline inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[40px] px-4 py-2 rounded-[9px] bg-white/12 hover:bg-white/20 text-white border border-white/25 text-[12.5px] font-bold no-underline inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
               >
                 <span>Track Application</span>
               </a>
@@ -455,8 +694,8 @@ const PortalHomepage = React.memo(function PortalHomepage({
           </div>
         </section>
 
-        {/* 4. STATS STRIP (Loaded list counts; may differ from full catalog totals) */}
-        <div className="max-w-[1180px] mx-auto px-3 sm:px-4 lg:px-6 -mt-8 lg:mt-7 lg:pb-7 relative z-20">
+        {/* STATS STRIP (Loaded list counts; may differ from full catalog totals) */}
+        <div className="max-w-[1180px] mx-auto px-3 sm:px-4 lg:px-6 -mt-8 lg:mt-7 lg:pb-7 relative z-10">
           <div
             className="grid grid-cols-4 gap-2 lg:gap-4"
             aria-label="Loaded portal counts (reflects currently loaded lists)"
@@ -469,7 +708,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
             ].map((stat) => (
               <div
                 key={stat.label}
-                className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[12px] py-2.5 lg:py-3 px-1 lg:px-3 text-center shadow-[0_4px_14px_rgba(16,26,54,0.08)]"
+                className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[12px] py-2.5 lg:py-3 px-1 lg:px-3 text-center"
               >
                 <div className="text-[15px] lg:text-[18px] font-extrabold text-[#101A36] dark:text-white leading-tight tabular-nums">
                   {stat.value}
@@ -483,50 +722,45 @@ const PortalHomepage = React.memo(function PortalHomepage({
         </div>
       </div>
 
-      {/* Main Content Container (12px mobile padding, 24px desktop side padding, max-w 1180px) */}
-      <div className="max-w-[1180px] mx-auto p-3 sm:p-4 lg:px-6 lg:py-6 space-y-4 lg:space-y-6">
-        {/* ================================================================ */}
-        {/* 5. CATEGORIES GRID (4x2 on <1024px, single row of 8 on >=1024px) */}
-        {/* ================================================================ */}
+      {/* Main Content Container */}
+      <div className="max-w-[1180px] mx-auto p-3 sm:p-4 lg:px-6 lg:py-6 space-y-5 lg:space-y-7">
+        {/* CATEGORIES GRID */}
         <section aria-labelledby="categories-heading">
           <h2
             id="categories-heading"
-            className="text-[15px] lg:text-[17px] font-extrabold text-[#101A36] dark:text-white mb-2 lg:mb-3 m-0"
+            className="text-[15px] lg:text-[17px] font-extrabold text-[#101A36] dark:text-white mb-2.5 m-0"
           >
-            Categories
+            Browse by Category
           </h2>
           <div className="grid grid-cols-4 lg:grid-cols-8 gap-2 lg:gap-3">
-            {CATEGORY_GRID_ITEMS.map((cat) => (
+            {CATEGORY_GRID_ITEMS.map(({ id, Icon, accentClass, label, href }) => (
               <a
-                key={cat.id}
-                href={cat.href}
+                key={id}
+                href={href}
                 onClick={(e) => {
                   e.preventDefault();
-                  navigate(cat.href);
+                  navigate(href);
                 }}
-                className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6] rounded-[12px] py-2.5 px-1 min-h-[68px] lg:min-h-[78px] flex flex-col items-center justify-center gap-1 shadow-[0_2px_8px_rgba(16,26,54,0.04)] no-underline transition-colors"
+                className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6] rounded-[12px] py-2.5 px-1 min-h-[72px] lg:min-h-[82px] flex flex-col items-center justify-center gap-1.5 no-underline transition-colors"
               >
-                <span className="text-[20px] lg:text-[22px] leading-none" aria-hidden="true">
-                  {cat.emoji}
-                </span>
+                <Icon className={`w-5 h-5 lg:w-[22px] lg:h-[22px] ${accentClass}`} aria-hidden="true" />
                 <span className="text-[11px] lg:text-[12px] font-bold text-[#101A36] dark:text-white leading-tight text-center">
-                  {cat.label}
+                  {label}
                 </span>
               </a>
             ))}
           </div>
         </section>
 
-        {/* ================================================================ */}
-        {/* 6. CLOSING SOON STRIP (Full width under Categories)              */}
-        {/* ================================================================ */}
+        {/* CLOSING SOON STRIP */}
         {closingSoonChips.length > 0 && (
           <section
             aria-label="Closing soon deadlines"
-            className="w-full rounded-[12px] border border-[#E5484D]/35 bg-[#E5484D]/[0.08] dark:bg-[#E5484D]/15 px-3 lg:px-4 py-2 lg:py-2.5 flex items-center gap-2 overflow-x-auto no-scrollbar"
+            className="w-full rounded-[12px] border border-[#E5484D]/35 bg-[#E5484D]/[0.07] dark:bg-[#E5484D]/15 px-3 lg:px-4 py-2 lg:py-2.5 flex items-center gap-2 overflow-x-auto no-scrollbar"
           >
-            <span className="text-[12px] lg:text-[13px] font-extrabold text-[#C81E24] dark:text-[#FCA5A5] shrink-0 whitespace-nowrap">
-              ⏰ Closing soon:
+            <span className="text-[12px] lg:text-[13px] font-extrabold text-[#C81E24] dark:text-[#FCA5A5] shrink-0 whitespace-nowrap inline-flex items-center gap-1.5">
+              <Clock className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Closing soon:</span>
             </span>
             {closingSoonChips.map((d) => (
               <a
@@ -539,33 +773,30 @@ const PortalHomepage = React.memo(function PortalHomepage({
                 className="min-h-[36px] px-2.5 py-1 bg-white dark:bg-[#16213A] border border-[#E5484D]/30 hover:border-[#E5484D] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6] rounded-[8px] inline-flex items-center gap-1.5 text-[11.5px] lg:text-[12px] font-semibold text-[#101A36] dark:text-white whitespace-nowrap shrink-0 no-underline transition-colors"
               >
                 <span>{formatShortChipTitle(d.item)}</span>
-                <span className="text-[10px] font-extrabold text-[#C81E24] dark:text-[#FCA5A5] tabular-nums">
-                  {d.closesToday ? 'Today' : `${Math.max(1, d.daysRemaining)}d`}
+                <span className="text-[11px] font-bold text-[#C81E24] dark:text-[#FCA5A5] tabular-nums">
+                  · {d.closesToday ? 'Today' : `${Math.max(1, d.daysRemaining)}d`}
                 </span>
               </a>
             ))}
           </section>
         )}
 
-        {/* ================================================================ */}
-        {/* 7 & 8. MAIN 2-COLUMN DESKTOP AREA (~68% Left / ~32% Sticky Right) */}
-        {/* ================================================================ */}
-        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,68fr)_minmax(0,32fr)] gap-4 lg:gap-6 items-start">
-          {/* LEFT COLUMN (68% on Desktop): Latest updates, CSC services grid, Free tools grid */}
-          <div className="min-w-0 space-y-4 lg:space-y-6">
-            {/* Mobile & Tablet AdSlot 1 */}
+        {/* MAIN 2-COLUMN DESKTOP AREA (~68% Left / ~32% Sticky Right) */}
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,68fr)_minmax(0,32fr)] gap-5 lg:gap-6 items-start">
+          {/* LEFT COLUMN */}
+          <div className="min-w-0 space-y-5 lg:space-y-7">
             <div className="lg:hidden">
               <AdSlot />
             </div>
 
-            {/* 7. LATEST UPDATES CARD (Pill tabs + single active list) */}
+            {/* LATEST UPDATES */}
             <section id="latest-updates-section" aria-labelledby="latest-updates-heading" className="scroll-mt-20">
-              <div className="flex items-center justify-between gap-2 mb-2 lg:mb-2.5">
+              <div className="flex items-center justify-between gap-2 mb-2">
                 <h2
                   id="latest-updates-heading"
                   className="text-[15px] lg:text-[17px] font-extrabold text-[#101A36] dark:text-white m-0"
                 >
-                  Latest updates
+                  Important Notifications &amp; J&amp;K Updates
                 </h2>
                 <a
                   href={currentTabConfig.href}
@@ -574,9 +805,10 @@ const PortalHomepage = React.memo(function PortalHomepage({
                     e.preventDefault();
                     navigate(currentTabConfig.href);
                   }}
-                  className="min-h-[44px] px-2 inline-flex items-center text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
+                  className="min-h-[44px] px-2 inline-flex items-center gap-1 text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded whitespace-nowrap"
                 >
-                  All →
+                  <span>View all</span>
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
               </div>
 
@@ -598,7 +830,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                 </div>
               )}
 
-              {/* Horizontal Pill Tabs */}
+              {/* Segmented Filter Tabs */}
               <div
                 role="tablist"
                 aria-label="Latest update categories"
@@ -633,7 +865,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                           tabButtonRefs.current[nextTab.id]?.focus();
                         }
                       }}
-                      className={`min-h-[40px] px-3.5 lg:px-4 rounded-full text-[12px] lg:text-[12.5px] font-bold whitespace-nowrap shrink-0 border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6] focus-visible:ring-offset-1 ${
+                      className={`min-h-[40px] px-3.5 lg:px-4 rounded-lg text-[12px] lg:text-[12.5px] font-bold whitespace-nowrap shrink-0 border transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6] ${
                         isActive
                           ? 'bg-[#2455E6] text-white border-[#2455E6]'
                           : 'bg-white dark:bg-[#16213A] text-[#5B6478] dark:text-[#CBD5E1] border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6]/50'
@@ -650,11 +882,12 @@ const PortalHomepage = React.memo(function PortalHomepage({
                 id="latest-updates-tabpanel"
                 role="tabpanel"
                 aria-labelledby={`updates-tab-${activeTab}`}
-                className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] shadow-[0_2px_10px_rgba(16,26,54,0.05)] overflow-hidden divide-y divide-[#E3E8F2] dark:divide-[#283757]"
+                className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] overflow-hidden divide-y divide-[#E3E8F2] dark:divide-[#283757]"
               >
                 {visibleTabPosts.length > 0 ? (
                   visibleTabPosts.map((item, idx) => {
-                    const badge = getRowBadge(item);
+                    const statusLabel = getRowStatusLabel(item);
+                    const org = item.org || resolvePostOrg(item);
                     return (
                       <a
                         key={item.id}
@@ -665,22 +898,43 @@ const PortalHomepage = React.memo(function PortalHomepage({
                         }}
                         className={`${
                           idx >= 5 ? 'hidden lg:flex' : 'flex'
-                        } min-h-[48px] px-3.5 lg:px-4 py-2.5 lg:py-3 items-center justify-between gap-2.5 hover:bg-[#EEF2FF]/60 dark:hover:bg-[#1E2C4A]/60 transition-colors no-underline`}
+                        } min-h-[52px] px-3.5 lg:px-4 py-2.5 lg:py-3 items-center justify-between gap-3 hover:bg-[#EEF2FF]/60 dark:hover:bg-[#1E2C4A]/60 transition-colors no-underline`}
                       >
-                        <span className="text-[13px] lg:text-[13.5px] font-semibold text-[#101A36] dark:text-[#F1F5F9] leading-snug line-clamp-2 flex-1 min-w-0">
-                          {item.title}
-                        </span>
-                        <span
-                          className={`text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-[6px] shrink-0 leading-tight ${badge.cls}`}
-                        >
-                          {badge.label}
+                        <div className="flex-1 min-w-0">
+                          <div className="text-[13.5px] font-semibold text-[#101A36] dark:text-[#F1F5F9] leading-snug line-clamp-2">
+                            {item.title}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11.5px] text-[#5B6478] dark:text-[#94A3B8] tabular-nums">
+                            <span>{org}</span>
+                            {item.lastDate && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span>Last date: {item.lastDate}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                        <span className={`text-[11px] font-bold whitespace-nowrap shrink-0 ${statusLabel.cls}`}>
+                          {statusLabel.label}
                         </span>
                       </a>
                     );
                   })
                 ) : (
-                  <div className="px-4 py-5 text-center text-[13px] text-[#5B6478] dark:text-[#94A3B8]">
-                    No updates match &ldquo;{activeFilterQuery}&rdquo; under {currentTabConfig.label}.
+                  <div className="px-4 py-6 text-center space-y-2">
+                    <p className="text-[13px] font-semibold text-[#101A36] dark:text-white m-0">
+                      No updates found matching &ldquo;{activeFilterQuery}&rdquo; under {currentTabConfig.label}.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchInput('');
+                        setActiveFilterQuery('');
+                      }}
+                      className="min-h-[36px] px-3 rounded-lg bg-[#EEF2FF] dark:bg-[#1E2C4A] text-[12px] font-bold text-[#2455E6] dark:text-[#60A5FA] cursor-pointer"
+                    >
+                      Reset filter
+                    </button>
                   </div>
                 )}
 
@@ -690,16 +944,17 @@ const PortalHomepage = React.memo(function PortalHomepage({
                     e.preventDefault();
                     navigate(currentTabConfig.href);
                   }}
-                  className="min-h-[44px] px-3.5 py-2 flex items-center justify-center text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] hover:bg-[#EEF2FF]/40 dark:hover:bg-[#1E2C4A]/40 no-underline transition-colors"
+                  className="min-h-[44px] px-3.5 py-2 flex items-center justify-center gap-1.5 text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] hover:bg-[#EEF2FF]/40 dark:hover:bg-[#1E2C4A]/40 no-underline transition-colors"
                 >
-                  {currentTabConfig.viewAllLabel} →
+                  <span>{currentTabConfig.viewAllLabel}</span>
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
               </div>
 
               {/* Matching Services / Schemes / Tools when Search Query is Active */}
               {extraSearchMatches && (
-                <div className="mt-2.5 bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] p-3 space-y-2">
-                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#5B6478] dark:text-[#94A3B8]">
+                <div className="mt-3 bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] p-3 space-y-2">
+                  <div className="text-[12px] font-bold text-[#5B6478] dark:text-[#94A3B8]">
                     Matching Services, Schemes &amp; Tools
                   </div>
                   <div className="space-y-1.5">
@@ -712,11 +967,11 @@ const PortalHomepage = React.memo(function PortalHomepage({
                           if (onOpenGuide) onOpenGuide(scheme.id);
                           else navigate(`/scheme/${scheme.id}`);
                         }}
-                        className="min-h-[40px] px-2.5 py-1.5 rounded-[10px] bg-[#F4F6FB] dark:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
+                        className="min-h-[40px] px-3 py-1.5 rounded-[10px] bg-[#F4F6FB] dark:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
                       >
                         <span className="truncate">{scheme.title}</span>
-                        <span className="text-[10px] font-extrabold text-[#0A6B49] dark:text-[#6EE7B7] uppercase shrink-0">
-                          SCHEME
+                        <span className="text-[11px] font-bold text-[#0A6B49] dark:text-[#6EE7B7] shrink-0">
+                          Scheme Guide
                         </span>
                       </a>
                     ))}
@@ -728,11 +983,11 @@ const PortalHomepage = React.memo(function PortalHomepage({
                           e.preventDefault();
                           onOpenService(svc);
                         }}
-                        className="min-h-[40px] px-2.5 py-1.5 rounded-[10px] bg-[#F4F6FB] dark:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
+                        className="min-h-[40px] px-3 py-1.5 rounded-[10px] bg-[#F4F6FB] dark:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
                       >
                         <span className="truncate">{svc.name}</span>
-                        <span className="text-[10px] font-extrabold text-[#2455E6] dark:text-[#93C5FD] uppercase shrink-0">
-                          CSC
+                        <span className="text-[11px] font-bold text-[#2455E6] dark:text-[#93C5FD] shrink-0">
+                          CSC Service
                         </span>
                       </a>
                     ))}
@@ -744,11 +999,11 @@ const PortalHomepage = React.memo(function PortalHomepage({
                           e.preventDefault();
                           navigate(`/tools/${tool.id}`);
                         }}
-                        className="min-h-[40px] px-2.5 py-1.5 rounded-[10px] bg-[#F4F6FB] dark:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
+                        className="min-h-[40px] px-3 py-1.5 rounded-[10px] bg-[#F4F6FB] dark:bg-[#1E2C4A] flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#101A36] dark:text-white no-underline"
                       >
                         <span className="truncate">{tool.name}</span>
-                        <span className="text-[10px] font-extrabold text-[#92400E] dark:text-[#FCD34D] uppercase shrink-0">
-                          TOOL
+                        <span className="text-[11px] font-bold text-[#92400E] dark:text-[#FCD34D] shrink-0">
+                          Tool
                         </span>
                       </a>
                     ))}
@@ -757,14 +1012,14 @@ const PortalHomepage = React.memo(function PortalHomepage({
               )}
             </section>
 
-            {/* 8a. CSC SERVICES (Swipe row below 1024px, Grid on >=1024px) */}
+            {/* CSC DIGITAL SERVICES */}
             <section aria-labelledby="csc-services-heading">
-              <div className="flex items-center justify-between gap-2 mb-2 lg:mb-2.5">
+              <div className="flex items-center justify-between gap-2 mb-2">
                 <h2
                   id="csc-services-heading"
                   className="text-[15px] lg:text-[17px] font-extrabold text-[#101A36] dark:text-white m-0"
                 >
-                  CSC services
+                  CSC Digital Services
                 </h2>
                 <a
                   href="/services"
@@ -773,19 +1028,22 @@ const PortalHomepage = React.memo(function PortalHomepage({
                     e.preventDefault();
                     navigate('/services');
                   }}
-                  className="min-h-[44px] px-2 inline-flex items-center text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
+                  className="min-h-[44px] px-2 inline-flex items-center gap-1 text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded whitespace-nowrap"
                 >
-                  All →
+                  <span>All 76 services</span>
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
               </div>
 
               <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1 lg:grid lg:grid-cols-4 lg:gap-3 lg:overflow-visible lg:pb-0">
                 {swipeServices.map((svc) => {
                   const meta = SERVICE_CARD_META[svc.id] || {
-                    emoji: '🏛️',
+                    Icon: Landmark,
                     shortTitle: svc.name,
                     shortDesc: svc.estimatedTime || 'CSC Help',
                   };
+                  const Icon = meta.Icon;
+                  const priceLabel = typeof svc.price === 'number' && svc.price > 0 ? `₹${svc.price}` : null;
                   return (
                     <a
                       key={svc.id}
@@ -794,17 +1052,23 @@ const PortalHomepage = React.memo(function PortalHomepage({
                         e.preventDefault();
                         onOpenService(svc);
                       }}
-                      className="w-[118px] shrink-0 lg:w-auto lg:shrink bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] rounded-[12px] p-2.5 lg:p-3.5 flex flex-col justify-between gap-1.5 shadow-[0_2px_8px_rgba(16,26,54,0.04)] no-underline transition-colors"
+                      className="w-[144px] shrink-0 lg:w-auto lg:shrink bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] rounded-[12px] p-3 flex flex-col justify-between gap-2 no-underline transition-colors"
                     >
-                      <span className="text-[20px] lg:text-[22px] leading-none" aria-hidden="true">
-                        {meta.emoji}
-                      </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <Icon className="w-5 h-5 text-[#2455E6] dark:text-[#60A5FA]" aria-hidden="true" />
+                        {priceLabel && (
+                          <span className="text-[11px] font-bold text-[#0A6B49] dark:text-[#6EE7B7] tabular-nums">
+                            {priceLabel}
+                          </span>
+                        )}
+                      </div>
                       <div className="space-y-0.5">
-                        <div className="text-[12px] lg:text-[13px] font-bold text-[#101A36] dark:text-white leading-tight line-clamp-2">
+                        <div className="text-[13px] font-bold text-[#101A36] dark:text-white leading-tight line-clamp-2">
                           {meta.shortTitle}
                         </div>
-                        <div className="text-[10.5px] lg:text-[11.5px] text-[#5B6478] dark:text-[#94A3B8] leading-snug line-clamp-2">
+                        <div className="text-[11px] text-[#5B6478] dark:text-[#94A3B8] leading-snug line-clamp-2">
                           {meta.shortDesc}
+                          {svc.estimatedTime ? ` · ${svc.estimatedTime}` : ''}
                         </div>
                       </div>
                     </a>
@@ -813,14 +1077,14 @@ const PortalHomepage = React.memo(function PortalHomepage({
               </div>
             </section>
 
-            {/* 8b. FREE TOOLS (Swipe row below 1024px, Grid on >=1024px) */}
+            {/* FREE DOCUMENT TOOLS */}
             <section aria-labelledby="free-tools-heading">
-              <div className="flex items-center justify-between gap-2 mb-2 lg:mb-2.5">
+              <div className="flex items-center justify-between gap-2 mb-2">
                 <h2
                   id="free-tools-heading"
                   className="text-[15px] lg:text-[17px] font-extrabold text-[#101A36] dark:text-white m-0"
                 >
-                  Free tools
+                  Free Document Tools
                 </h2>
                 <a
                   href="/tools"
@@ -829,19 +1093,21 @@ const PortalHomepage = React.memo(function PortalHomepage({
                     e.preventDefault();
                     navigate('/tools');
                   }}
-                  className="min-h-[44px] px-2 inline-flex items-center text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
+                  className="min-h-[44px] px-2 inline-flex items-center gap-1 text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded whitespace-nowrap"
                 >
-                  All →
+                  <span>All tools</span>
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                 </a>
               </div>
 
               <div className="flex gap-2.5 overflow-x-auto no-scrollbar pb-1 lg:grid lg:grid-cols-4 lg:gap-3 lg:overflow-visible lg:pb-0">
                 {swipeTools.map((tool) => {
                   const meta = TOOL_CARD_META[tool.id] || {
-                    emoji: '🛠️',
+                    Icon: Wrench,
                     shortTitle: tool.name,
                     shortDesc: 'Browser tool',
                   };
+                  const Icon = meta.Icon;
                   return (
                     <a
                       key={tool.id}
@@ -850,16 +1116,14 @@ const PortalHomepage = React.memo(function PortalHomepage({
                         e.preventDefault();
                         navigate(`/tools/${tool.id}`);
                       }}
-                      className="w-[118px] shrink-0 lg:w-auto lg:shrink bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] rounded-[12px] p-2.5 lg:p-3.5 flex flex-col justify-between gap-1.5 shadow-[0_2px_8px_rgba(16,26,54,0.04)] no-underline transition-colors"
+                      className="w-[140px] shrink-0 lg:w-auto lg:shrink bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] rounded-[12px] p-3 flex flex-col justify-between gap-2 no-underline transition-colors"
                     >
-                      <span className="text-[20px] lg:text-[22px] leading-none" aria-hidden="true">
-                        {meta.emoji}
-                      </span>
+                      <Icon className="w-5 h-5 text-[#101A36] dark:text-[#CBD5E1]" aria-hidden="true" />
                       <div className="space-y-0.5">
-                        <div className="text-[12px] lg:text-[13px] font-bold text-[#101A36] dark:text-white leading-tight line-clamp-2">
+                        <div className="text-[13px] font-bold text-[#101A36] dark:text-white leading-tight line-clamp-2">
                           {meta.shortTitle}
                         </div>
-                        <div className="text-[10.5px] lg:text-[11.5px] text-[#5B6478] dark:text-[#94A3B8] leading-snug line-clamp-2">
+                        <div className="text-[11px] text-[#5B6478] dark:text-[#94A3B8] leading-snug line-clamp-2">
                           {meta.shortDesc}
                         </div>
                       </div>
@@ -873,16 +1137,14 @@ const PortalHomepage = React.memo(function PortalHomepage({
                     e.preventDefault();
                     navigate('/calculators');
                   }}
-                  className="w-[118px] shrink-0 lg:w-auto lg:shrink bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] rounded-[12px] p-2.5 lg:p-3.5 flex flex-col justify-between gap-1.5 shadow-[0_2px_8px_rgba(16,26,54,0.04)] no-underline transition-colors"
+                  className="w-[140px] shrink-0 lg:w-auto lg:shrink bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] rounded-[12px] p-3 flex flex-col justify-between gap-2 no-underline transition-colors"
                 >
-                  <span className="text-[20px] lg:text-[22px] leading-none" aria-hidden="true">
-                    🧮
-                  </span>
+                  <Calculator className="w-5 h-5 text-[#2455E6] dark:text-[#60A5FA]" aria-hidden="true" />
                   <div className="space-y-0.5">
-                    <div className="text-[12px] lg:text-[13px] font-bold text-[#101A36] dark:text-white leading-tight line-clamp-2">
+                    <div className="text-[13px] font-bold text-[#101A36] dark:text-white leading-tight line-clamp-2">
                       Age Calculator
                     </div>
-                    <div className="text-[10.5px] lg:text-[11.5px] text-[#5B6478] dark:text-[#94A3B8] leading-snug line-clamp-2">
+                    <div className="text-[11px] text-[#5B6478] dark:text-[#94A3B8] leading-snug line-clamp-2">
                       JKSSB &amp; SSC
                     </div>
                   </div>
@@ -890,29 +1152,79 @@ const PortalHomepage = React.memo(function PortalHomepage({
               </div>
             </section>
 
-            {/* Mobile & Tablet AdSlot 2 */}
+            {/* GUIDES & SCHEMES */}
+            {featuredGuides.length > 0 && (
+              <section aria-labelledby="guides-schemes-heading">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <h2
+                    id="guides-schemes-heading"
+                    className="text-[15px] lg:text-[17px] font-extrabold text-[#101A36] dark:text-white m-0"
+                  >
+                    Guides &amp; Schemes
+                  </h2>
+                  <a
+                    href="/schemes"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      navigate('/schemes');
+                    }}
+                    className="min-h-[44px] px-2 inline-flex items-center gap-1 text-[12.5px] lg:text-[13px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline rounded whitespace-nowrap"
+                  >
+                    <span>All guides</span>
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </a>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {featuredGuides.map((guide) => (
+                    <a
+                      key={guide.id}
+                      href={`/scheme/${guide.id}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        if (onOpenGuide) onOpenGuide(guide.id);
+                        else navigate(`/scheme/${guide.id}`);
+                      }}
+                      className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] hover:border-[#2455E6] rounded-[12px] p-3.5 space-y-1.5 no-underline transition-colors"
+                    >
+                      <div className="text-[11px] font-semibold text-[#5B6478] dark:text-[#94A3B8]">
+                        {guide.category}
+                        {guide.readTime ? ` · ${guide.readTime}` : ''}
+                      </div>
+                      <h3 className="text-[13.5px] font-bold text-[#101A36] dark:text-white leading-snug m-0 line-clamp-2">
+                        {guide.title}
+                      </h3>
+                      <p className="text-[12px] text-[#475569] dark:text-[#CBD5E1] leading-relaxed m-0 line-clamp-2">
+                        {guide.summary}
+                      </p>
+                    </a>
+                  ))}
+                </div>
+              </section>
+            )}
+
             <div className="lg:hidden">
               <AdSlot />
             </div>
           </div>
 
-          {/* RIGHT SIDEBAR (32% sticky on Desktop >=1024px; stacks below on <1024px) */}
+          {/* RIGHT SIDEBAR (Sticky on Desktop >=1024px) */}
           <aside
-            aria-label="Closing deadlines, alerts and quick FAQ"
-            className="space-y-4 lg:sticky lg:top-[80px]"
+            aria-label="Closing deadlines, alerts and portal trust summary"
+            className="space-y-4 lg:sticky lg:top-[96px]"
           >
             {/* 1. Desktop Closing Soon List */}
             {closingSoonSidebarList.length > 0 && (
               <section
                 aria-labelledby="sidebar-closing-heading"
-                className="hidden lg:block bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] shadow-[0_2px_10px_rgba(16,26,54,0.05)] overflow-hidden"
+                className="hidden lg:block bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] overflow-hidden"
               >
                 <div className="px-4 py-3 border-b border-[#E3E8F2] dark:border-[#283757] flex items-center justify-between gap-2">
                   <h2
                     id="sidebar-closing-heading"
-                    className="text-[14.5px] font-extrabold text-[#101A36] dark:text-white m-0"
+                    className="text-[14.5px] font-extrabold text-[#101A36] dark:text-white m-0 inline-flex items-center gap-1.5"
                   >
-                    ⏰ Closing soon
+                    <Clock className="w-4 h-4 text-[#C81E24] dark:text-[#FCA5A5]" aria-hidden="true" />
+                    <span>Closing soon</span>
                   </h2>
                   <a
                     href="/deadlines"
@@ -920,7 +1232,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                       e.preventDefault();
                       navigate('/deadlines');
                     }}
-                    className="text-[12px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline"
+                    className="text-[12px] font-bold text-[#2455E6] dark:text-[#60A5FA] no-underline hover:underline whitespace-nowrap"
                   >
                     All deadlines →
                   </a>
@@ -940,11 +1252,11 @@ const PortalHomepage = React.memo(function PortalHomepage({
                         <div className="text-[12.5px] font-semibold text-[#101A36] dark:text-[#F1F5F9] leading-snug line-clamp-2">
                           {d.item.title}
                         </div>
-                        <div className="text-[11px] text-[#5B6478] dark:text-[#94A3B8] truncate">
+                        <div className="text-[11px] text-[#5B6478] dark:text-[#94A3B8] truncate tabular-nums">
                           {d.institution} · {d.closingDate}
                         </div>
                       </div>
-                      <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-[6px] bg-[#E5484D]/12 text-[#C81E24] dark:bg-[#E5484D]/25 dark:text-[#FCA5A5] shrink-0 tabular-nums mt-0.5">
+                      <span className="text-[11px] font-bold text-[#C81E24] dark:text-[#FCA5A5] shrink-0 tabular-nums mt-0.5">
                         {d.closesToday ? 'Today' : `${Math.max(1, d.daysRemaining)}d left`}
                       </span>
                     </a>
@@ -956,7 +1268,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
             {/* 2. Navy WhatsApp + Telegram CTA Card */}
             <section
               aria-label="Free job and result alerts"
-              className="bg-[#101A36] text-white rounded-[14px] p-4 shadow-[0_4px_16px_rgba(16,26,54,0.12)] space-y-3"
+              className="bg-[#101A36] text-white rounded-[14px] p-4 space-y-3"
             >
               <div className="space-y-1">
                 <h2 className="text-[15px] font-extrabold text-white m-0 leading-snug">
@@ -972,11 +1284,11 @@ const PortalHomepage = React.memo(function PortalHomepage({
                   href={alertsConfig.whatsappUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="min-h-[44px] px-3 py-2 rounded-[10px] bg-[#047857] hover:bg-[#065F46] text-white font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 no-underline transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F59E0B]"
+                  className="min-h-[44px] px-3 py-2 rounded-[10px] bg-[#047857] hover:bg-[#065F46] text-white font-bold text-[12px] inline-flex items-center justify-center gap-1.5 no-underline transition-colors"
                 >
-                  <span aria-hidden="true">💬</span>
+                  <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>
-                    {alertsConfig.whatsappType === 'channel' ? 'WhatsApp Channel' : 'WhatsApp Group'}
+                    {alertsConfig.whatsappType === 'channel' ? 'WhatsApp' : 'WhatsApp Group'}
                   </span>
                 </a>
 
@@ -985,29 +1297,68 @@ const PortalHomepage = React.memo(function PortalHomepage({
                     href={alertsConfig.telegramUrl}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="min-h-[44px] px-3 py-2 rounded-[10px] bg-white/12 hover:bg-white/20 border border-white/20 text-white font-bold text-[12.5px] inline-flex items-center justify-center gap-1.5 no-underline transition-colors"
+                    className="min-h-[44px] px-3 py-2 rounded-[10px] bg-white/12 hover:bg-white/20 border border-white/20 text-white font-bold text-[12px] inline-flex items-center justify-center gap-1.5 no-underline transition-colors"
                   >
-                    <span aria-hidden="true">✈️</span>
-                    <span>Telegram Alerts</span>
+                    <Send className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Telegram</span>
                   </a>
                 ) : (
                   <span
                     aria-label="Telegram channel coming soon"
                     className="min-h-[44px] px-3 py-2 rounded-[10px] bg-white/10 border border-white/15 text-slate-200 font-bold text-[12px] inline-flex items-center justify-center gap-1.5 text-center"
                   >
-                    <span aria-hidden="true">✈️</span>
+                    <Send className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Telegram · Soon</span>
                   </span>
                 )}
               </div>
             </section>
 
-            {/* 3. Desktop Sticky Sidebar AdSense Slot */}
+            {/* 3. Trust & Transparency Verification Card */}
+            <section
+              aria-labelledby="trust-transparency-heading"
+              className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] p-4 space-y-2"
+            >
+              <div className="flex items-center gap-2 text-[#101A36] dark:text-white">
+                <ShieldCheck className="w-4 h-4 text-[#0F9D6B] shrink-0" aria-hidden="true" />
+                <h2 id="trust-transparency-heading" className="text-[14px] font-extrabold m-0">
+                  Trust &amp; Transparency
+                </h2>
+              </div>
+              <p className="text-[12px] text-[#475569] dark:text-[#CBD5E1] leading-relaxed m-0">
+                Operated by Authorized CSC VLE <strong>Wasim Ahmad Khanday</strong> (VLE ID:{' '}
+                <span className="font-mono tabular-nums">212515670018</span>) at Sangran Qazigund, Anantnag. Every circular links directly to the issuing authority for independent verification.
+              </p>
+              <div className="flex flex-wrap gap-3 pt-1 text-[12px] font-bold">
+                <a
+                  href="/editorial-policy"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate('/editorial-policy');
+                  }}
+                  className="text-[#2455E6] dark:text-[#60A5FA] hover:underline no-underline"
+                >
+                  Editorial Policy →
+                </a>
+                <a
+                  href="/about-us"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    navigate('/about-us');
+                  }}
+                  className="text-[#2455E6] dark:text-[#60A5FA] hover:underline no-underline"
+                >
+                  About CSC DOST →
+                </a>
+              </div>
+            </section>
+
+            {/* 4. Desktop Sticky Sidebar AdSense Slot */}
             <div className="hidden lg:block">
               <AdSlot />
             </div>
 
-            {/* 4. 2-Item FAQ Accordion */}
+            {/* 5. 2-Item FAQ Accordion */}
             <section aria-labelledby="homepage-faq-heading">
               <h2
                 id="homepage-faq-heading"
@@ -1016,7 +1367,7 @@ const PortalHomepage = React.memo(function PortalHomepage({
                 Quick FAQ
               </h2>
 
-              <div className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] shadow-[0_2px_10px_rgba(16,26,54,0.04)] overflow-hidden divide-y divide-[#E3E8F2] dark:divide-[#283757]">
+              <div className="bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[14px] overflow-hidden divide-y divide-[#E3E8F2] dark:divide-[#283757]">
                 {HOMEPAGE_FAQS.map((faq, idx) => {
                   const isOpen = openFaqIdx === idx;
                   return (

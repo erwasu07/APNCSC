@@ -29,6 +29,7 @@ const ServiceDedicatedPageView = lazy(() => import('./components/ServiceDedicate
 const ServiceClusterHubView = lazy(() => import('./components/ServiceClusterHubView'));
 const ApplyDedicatedPageView = lazy(() => import('./components/ApplyDedicatedPageView'));
 const TrackDedicatedPageView = lazy(() => import('./components/TrackDedicatedPageView'));
+const ReceiptVerificationView = lazy(() => import('./components/ReceiptVerificationView'));
 const ExploreServicesDesk = lazy(() => import('./components/ExploreServicesDesk'));
 const GuidesKnowledgeHub = lazy(() => import('./components/GuidesKnowledgeHub'));
 const FrequentlyAskedQuestions = lazy(() => import('./components/FrequentlyAskedQuestions'));
@@ -164,6 +165,7 @@ export default function App() {
   const [applyInitialService, setApplyInitialService] = useState<string>('');
   const [isTrackView, setIsTrackView] = useState<boolean>(false);
   const [trackInitialToken, setTrackInitialToken] = useState<string>('');
+  const [verifyReceiptToken, setVerifyReceiptToken] = useState<string | null>(null);
   const [isToolsView, setIsToolsView] = useState<boolean>(false);
   const [activeToolId, setActiveToolId] = useState<string | null>(null);
   const [categoryView, setCategoryView] = useState<'jobs' | 'education' | 'schemes' | 'services' | 'calculators' | 'deadlines' | null>(() =>
@@ -627,6 +629,27 @@ export default function App() {
         return;
       } else {
         setIsApplyView(false);
+      }
+
+      // 5b. Check Public Receipt Verification route (/verify-receipt/:token)
+      const pathVerifyReceiptMatch = cleanPath.match(/^\/verify-receipt(?:\/([^/?#]+))?$/i);
+      if (pathVerifyReceiptMatch) {
+        const tokenParam = pathVerifyReceiptMatch[1] ? decodeURIComponent(pathVerifyReceiptMatch[1]) : '';
+        setVerifyReceiptToken(tokenParam);
+        setIsTrackView(false);
+        setIsApplyView(false);
+        setIsToolsView(false);
+        setActiveJobPost(null);
+        setActiveServicePost(null);
+        setIsAdminView(false);
+        setCategoryView(null);
+        setActiveLegalPage(null);
+        try {
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        } catch {}
+        return;
+      } else {
+        setVerifyReceiptToken(null);
       }
 
       // 5. Check Track route (/track, /track/:token, #track, #/track)
@@ -1171,6 +1194,10 @@ export default function App() {
       applyClientSeo(PRIVATE_NOINDEX_META.track);
       return;
     }
+    if (verifyReceiptToken !== null) {
+      applyClientSeo(PRIVATE_NOINDEX_META.verifyReceipt);
+      return;
+    }
     if (activeLegalPage) {
       applyClientSeo(LEGAL_SEO_MAP[activeLegalPage] || LEGAL_SEO_MAP.privacy);
       return;
@@ -1296,25 +1323,49 @@ export default function App() {
     isNotFoundView,
   ]);
 
-  // Respect system prefers-color-scheme and sync Tailwind .dark class
+  // Respect csc_theme preference or system prefers-color-scheme and sync Tailwind .dark/.light classes
   useEffect(() => {
-    try {
-      const savedTheme = localStorage.getItem('theme');
-      if (savedTheme === 'light') {
-        localStorage.removeItem('theme');
-      }
-      document.documentElement.classList.remove('light');
-      if (typeof window.matchMedia === 'function') {
-        const mq = window.matchMedia('(prefers-color-scheme: dark)');
-        const applySystemTheme = (matches: boolean) => {
-          document.documentElement.classList.toggle('dark', matches);
-        };
-        applySystemTheme(mq.matches);
-        const onChange = (e: MediaQueryListEvent) => applySystemTheme(e.matches);
-        mq.addEventListener('change', onChange);
-        return () => mq.removeEventListener('change', onChange);
-      }
-    } catch {}
+    const syncTheme = () => {
+      try {
+        const saved = localStorage.getItem('csc_theme');
+        if (saved === 'dark') {
+          document.documentElement.classList.add('dark');
+          document.documentElement.classList.remove('light');
+          return;
+        }
+        if (saved === 'light') {
+          document.documentElement.classList.add('light');
+          document.documentElement.classList.remove('dark');
+          return;
+        }
+        document.documentElement.classList.remove('light');
+        if (typeof window.matchMedia === 'function') {
+          document.documentElement.classList.toggle(
+            'dark',
+            window.matchMedia('(prefers-color-scheme: dark)').matches
+          );
+        }
+      } catch {}
+    };
+
+    syncTheme();
+    const mq =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+    const onMqChange = () => {
+      try {
+        if (!localStorage.getItem('csc_theme')) syncTheme();
+      } catch {}
+    };
+    mq?.addEventListener('change', onMqChange);
+    window.addEventListener('csc-theme-change', syncTheme);
+    window.addEventListener('storage', syncTheme);
+    return () => {
+      mq?.removeEventListener('change', onMqChange);
+      window.removeEventListener('csc-theme-change', syncTheme);
+      window.removeEventListener('storage', syncTheme);
+    };
   }, []);
 
   const handleOpenStaffPortal = () => {
@@ -1427,6 +1478,7 @@ export default function App() {
     !activeLegalPage &&
     !isApplyView &&
     !isTrackView &&
+    verifyReceiptToken === null &&
     !activeJobPost &&
     !loadingPostSlug &&
     !activeServicePost &&
@@ -1453,6 +1505,7 @@ export default function App() {
     !activeLegalPage &&
     !isApplyView &&
     !isTrackView &&
+    verifyReceiptToken === null &&
     !activeJobPost &&
     !activeServicePost &&
     !activeClusterId &&
@@ -1490,7 +1543,7 @@ export default function App() {
         )}
 
         {/* Top Sticky Header */}
-        {!isAdminView && !isApplyView && !isTrackView && (
+        {!isAdminView && !isApplyView && !isTrackView && verifyReceiptToken === null && (
           <Navbar
             cafeName={settings.cafeName}
             currentPath={currentNavPath}
@@ -1570,6 +1623,19 @@ export default function App() {
                 onTrackApplication={(token) => {
                   handleCloseApplyPage();
                   handleOpenTrackPage(token);
+                }}
+              />
+            </Suspense>
+          </div>
+        ) : verifyReceiptToken !== null ? (
+          <div className="animate-fade-in w-full">
+            <Suspense fallback={<PageRouteSkeleton message="Verifying Receipt Reference..." />}>
+              <ReceiptVerificationView
+                token={verifyReceiptToken}
+                onBack={handleGoHome}
+                onTrackApplication={(appId) => {
+                  setVerifyReceiptToken(null);
+                  handleOpenTrackPage(appId);
                 }}
               />
             </Suspense>

@@ -37,14 +37,16 @@ export default function Footer({ cafeName = 'CSC DOST' }: FooterProps) {
     { href: '/archive', label: 'Notice Archive' },
   ];
 
-  const links = [
+  const links: { href: string; label: string; isExternalDoc?: boolean }[] = [
     { href: '/about-us', label: t.footerAbout },
     { href: '/contact-us', label: t.footerContact },
+    { href: '/contact-us', label: 'Report Correction' },
     { href: '/editorial-policy', label: 'Editorial Policy' },
     { href: '/privacy-policy', label: t.footerPrivacy },
     { href: '/terms-of-service', label: t.footerTerms },
     { href: '/disclaimer', label: t.footerDisclaimer },
     { href: '/refund-policy', label: t.footerRefund },
+    { href: '/sitemap.xml', label: 'Sitemap', isExternalDoc: true },
   ];
 
   const langOptions: { code: Language; label: string; ariaLabel: string }[] = [
@@ -149,9 +151,13 @@ export default function Footer({ cafeName = 'CSC DOST' }: FooterProps) {
             >
               {links.map((link) => (
                 <a
-                  key={link.href}
+                  key={`${link.href}-${link.label}`}
                   href={link.href}
-                  onClick={(e) => handleLink(link.href, e)}
+                  onClick={(e) => {
+                    if (!link.isExternalDoc) {
+                      handleLink(link.href, e);
+                    }
+                  }}
                   className="min-h-[32px] lg:min-h-0 lg:py-0.5 inline-flex items-center text-slate-200 hover:text-[#F59E0B] transition-colors no-underline"
                 >
                   {link.label}

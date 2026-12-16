@@ -475,7 +475,7 @@ export const LEGAL_SEO_MAP: Record<string, RouteSeoMeta> = {
   },
 };
 
-export const PRIVATE_NOINDEX_META: Record<'apply' | 'track' | 'admin' | 'staff' | 'notfound', RouteSeoMeta> = {
+export const PRIVATE_NOINDEX_META: Record<'apply' | 'track' | 'verifyReceipt' | 'admin' | 'staff' | 'notfound', RouteSeoMeta> = {
   apply: {
     title: 'Assisted Online Application Desk | CSC DOST',
     description:
@@ -489,6 +489,14 @@ export const PRIVATE_NOINDEX_META: Record<'apply' | 'track' | 'admin' | 'staff' 
     description:
       'Check the processing status and payment receipt of your CSC DOST assisted application request.',
     canonicalUrl: `${SITE_ORIGIN}/track`,
+    robots: 'noindex, nofollow',
+    ogType: 'website',
+  },
+  verifyReceipt: {
+    title: 'Verify Payment Receipt | CSC DOST',
+    description:
+      'Verify an official CSC DOST payment receipt status using an opaque verification token.',
+    canonicalUrl: `${SITE_ORIGIN}/verify-receipt`,
     robots: 'noindex, nofollow',
     ogType: 'website',
   },

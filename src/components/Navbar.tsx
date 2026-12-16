@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { X } from 'lucide-react';
+import { Bell, Menu, Moon, Search, Sun, X } from 'lucide-react';
 import { LegalTab } from './PrivacyPolicyModal';
 import { useLanguage } from '../contexts/LanguageContext';
 
@@ -22,18 +22,41 @@ export default function Navbar({
 }: NavbarProps) {
   const { t } = useLanguage();
   const [quickSearchOpen, setQuickSearchOpen] = useState(false);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [headerSearch, setHeaderSearch] = useState('');
+  const [isDark, setIsDark] = useState<boolean>(() => {
+    if (typeof document !== 'undefined') {
+      return document.documentElement.classList.contains('dark');
+    }
+    return false;
+  });
   const quickSearchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    const syncState = () => {
+      if (typeof document !== 'undefined') {
+        setIsDark(document.documentElement.classList.contains('dark'));
+      }
+    };
+    syncState();
+    window.addEventListener('csc-theme-change', syncState);
+    window.addEventListener('storage', syncState);
+    return () => {
+      window.removeEventListener('csc-theme-change', syncState);
+      window.removeEventListener('storage', syncState);
+    };
+  }, []);
+
+  useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && quickSearchOpen) {
-        setQuickSearchOpen(false);
+      if (event.key === 'Escape') {
+        if (quickSearchOpen) setQuickSearchOpen(false);
+        if (mobileMenuOpen) setMobileMenuOpen(false);
       }
     };
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [quickSearchOpen]);
+  }, [quickSearchOpen, mobileMenuOpen]);
 
   useEffect(() => {
     if (quickSearchOpen) {
@@ -41,8 +64,20 @@ export default function Navbar({
     }
   }, [quickSearchOpen]);
 
+  const handleToggleTheme = () => {
+    const nextDark = !isDark;
+    try {
+      localStorage.setItem('csc_theme', nextDark ? 'dark' : 'light');
+      document.documentElement.classList.toggle('dark', nextDark);
+      document.documentElement.classList.toggle('light', !nextDark);
+      setIsDark(nextDark);
+      window.dispatchEvent(new CustomEvent('csc-theme-change'));
+    } catch {}
+  };
+
   const navigateToPath = (urlPath: string) => {
     setQuickSearchOpen(false);
+    setMobileMenuOpen(false);
     try {
       const currentFull = `${window.location.pathname}${window.location.search}`;
       if (currentFull !== urlPath || window.location.hash) {
@@ -59,6 +94,7 @@ export default function Navbar({
 
   const handleLogoClick = () => {
     setQuickSearchOpen(false);
+    setMobileMenuOpen(false);
     if (onHomeClick) {
       onHomeClick();
     } else {
@@ -67,6 +103,7 @@ export default function Navbar({
   };
 
   const handleSearchButtonClick = () => {
+    setMobileMenuOpen(false);
     const isHome = typeof window !== 'undefined' && window.location.pathname === '/';
     const inlineInput = document.getElementById('portal-inline-search-input');
     if (isHome && inlineInput) {
@@ -148,12 +185,32 @@ export default function Navbar({
       href: '/tools',
       isActive: currentPath.startsWith('/tools') || currentPath === '/calculators',
     },
+    {
+      label: 'Track',
+      href: '/track',
+      isActive: currentPath.startsWith('/track'),
+    },
+  ];
+
+  const mobileDrawerLinks: { label: string; href: string }[] = [
+    { label: 'Home', href: '/' },
+    { label: 'Jobs & Recruitment', href: '/jobs' },
+    { label: 'Admit Cards', href: '/jobs?tab=admit_cards' },
+    { label: 'Results', href: '/jobs?tab=results' },
+    { label: 'Answer Keys', href: '/jobs?tab=answer_keys' },
+    { label: 'Admissions & IGNOU', href: '/education' },
+    { label: 'Government Schemes', href: '/schemes' },
+    { label: 'CSC E-Services', href: '/services' },
+    { label: 'Document Tools', href: '/tools' },
+    { label: 'Apply for Service', href: '/apply' },
+    { label: 'Track Application', href: '/track' },
+    { label: 'Closing Deadlines', href: '/deadlines' },
   ];
 
   return (
     <header className="sticky top-0 z-40 w-full bg-white dark:bg-[#111A2E] text-[#101A36] dark:text-white border-b border-[#E3E8F2] dark:border-[#283757] pt-[env(safe-area-inset-top)]">
       <div className="max-w-[1180px] mx-auto px-3 sm:px-4 lg:px-6 h-[54px] lg:h-[64px] flex items-center justify-between gap-2 lg:gap-6">
-        {/* Left: 30px rounded-9px blue-to-purple CD square + bold 17px CSC DOST */}
+        {/* Zone 1: Brand wordmark (clean single-line) */}
         <a
           href="/"
           onClick={(e) => {
@@ -161,11 +218,11 @@ export default function Navbar({
             handleLogoClick();
           }}
           aria-label={`${cafeName || t.brandName} Home`}
-          className="min-h-[40px] inline-flex items-center gap-2 no-underline rounded-lg shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
+          className="min-h-[44px] inline-flex items-center gap-2 no-underline rounded-lg shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
         >
           <span
             aria-hidden="true"
-            className="w-[30px] h-[30px] rounded-[9px] bg-gradient-to-br from-[#2455E6] to-[#7C3AED] text-white font-extrabold text-[12px] tracking-tight flex items-center justify-center shrink-0 shadow-xs"
+            className="w-[30px] h-[30px] rounded-[9px] bg-gradient-to-br from-[#2455E6] to-[#1C2C66] text-white font-extrabold text-[12px] tracking-tight flex items-center justify-center shrink-0"
           >
             CD
           </span>
@@ -174,10 +231,10 @@ export default function Navbar({
           </span>
         </a>
 
-        {/* Middle (Desktop >=1024px): Horizontal Navigation */}
+        {/* Zone 2: Horizontal Navigation (Desktop >=1024px) */}
         <nav
           aria-label="Primary Navigation"
-          className="hidden lg:flex items-center justify-center gap-5 xl:gap-6 min-w-0"
+          className="hidden lg:flex items-center justify-center gap-4 xl:gap-5 min-w-0"
         >
           {desktopNavItems.map((item) => (
             <a
@@ -188,7 +245,7 @@ export default function Navbar({
                 navigateToPath(item.href);
               }}
               aria-current={item.isActive ? 'page' : undefined}
-              className={`min-h-[40px] inline-flex items-center px-1 rounded-md text-[13.5px] font-semibold whitespace-nowrap shrink-0 no-underline border-b-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6] ${
+              className={`min-h-[40px] inline-flex items-center px-1 text-[13.5px] font-semibold whitespace-nowrap shrink-0 no-underline border-b-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6] ${
                 item.isActive
                   ? 'text-[#2455E6] dark:text-[#60A5FA] border-[#2455E6] dark:border-[#60A5FA]'
                   : 'text-[#101A36] dark:text-slate-200 border-transparent hover:text-[#2455E6] dark:hover:text-[#60A5FA]'
@@ -199,20 +256,36 @@ export default function Navbar({
           ))}
         </nav>
 
-        {/* Right: Search + Mobile Bell OR Desktop Join Alerts */}
-        <div className="flex items-center gap-1.5 lg:gap-2.5 shrink-0">
+        {/* Zone 3: Search + Theme + Alerts + Mobile Menu */}
+        <div className="flex items-center gap-1 lg:gap-2 shrink-0">
           <button
             type="button"
             onClick={handleSearchButtonClick}
             aria-label={quickSearchOpen ? 'Close search' : 'Search portal'}
             aria-expanded={quickSearchOpen}
-            className="min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-[10px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[10px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
           >
-            <span className="w-[34px] h-[34px] lg:w-[38px] lg:h-[38px] rounded-[10px] bg-[#EEF2FF] dark:bg-[#1E2C4A] hover:bg-[#DFE7FF] dark:hover:bg-[#293B61] text-[#101A36] dark:text-white inline-flex items-center justify-center text-[15px] leading-none transition-colors">
+            <span className="w-[36px] h-[36px] rounded-[10px] bg-[#EEF2FF] dark:bg-[#1E2C4A] hover:bg-[#DFE7FF] dark:hover:bg-[#293B61] text-[#101A36] dark:text-white inline-flex items-center justify-center transition-colors">
               {quickSearchOpen ? (
                 <X className="w-4 h-4" aria-hidden="true" />
               ) : (
-                <span aria-hidden="true">🔍</span>
+                <Search className="w-4 h-4" aria-hidden="true" />
+              )}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleTheme}
+            aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+            title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[10px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
+          >
+            <span className="w-[36px] h-[36px] rounded-[10px] bg-[#F1F5F9] dark:bg-[#1E2C4A] hover:bg-[#E2E8F0] dark:hover:bg-[#293B61] text-[#101A36] dark:text-amber-300 inline-flex items-center justify-center transition-colors">
+              {isDark ? (
+                <Sun className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Moon className="w-4 h-4" aria-hidden="true" />
               )}
             </span>
           </button>
@@ -221,6 +294,7 @@ export default function Navbar({
           <button
             type="button"
             onClick={() => {
+              setMobileMenuOpen(false);
               if (onOpenNotificationCenter) onOpenNotificationCenter();
             }}
             aria-label={
@@ -228,10 +302,10 @@ export default function Navbar({
                 ? `Notifications (${unreadNotificationCount} unread)`
                 : 'Notifications'
             }
-            className="lg:hidden min-w-[40px] min-h-[40px] inline-flex items-center justify-center rounded-[10px] cursor-pointer relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
+            className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[10px] cursor-pointer relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
           >
-            <span className="w-[34px] h-[34px] rounded-[10px] bg-[#EEF2FF] dark:bg-[#1E2C4A] hover:bg-[#DFE7FF] dark:hover:bg-[#293B61] text-[#101A36] dark:text-white inline-flex items-center justify-center text-[15px] leading-none transition-colors relative">
-              <span aria-hidden="true">🔔</span>
+            <span className="w-[36px] h-[36px] rounded-[10px] bg-[#EEF2FF] dark:bg-[#1E2C4A] hover:bg-[#DFE7FF] dark:hover:bg-[#293B61] text-[#101A36] dark:text-white inline-flex items-center justify-center transition-colors relative">
+              <Bell className="w-4 h-4" aria-hidden="true" />
               {unreadNotificationCount > 0 && (
                 <span className="absolute -top-1 -end-1 min-w-[16px] h-[16px] px-1 rounded-full bg-[#B91C1C] text-white text-[9px] font-extrabold leading-none flex items-center justify-center tabular-nums">
                   {unreadNotificationCount > 9 ? '9+' : unreadNotificationCount}
@@ -240,7 +314,28 @@ export default function Navbar({
             </span>
           </button>
 
-          {/* Desktop Join Alerts CTA */}
+          {/* Mobile/Tablet Drawer Toggle */}
+          <button
+            type="button"
+            onClick={() => {
+              setQuickSearchOpen(false);
+              setMobileMenuOpen((prev) => !prev);
+            }}
+            aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            aria-expanded={mobileMenuOpen}
+            aria-controls="mobile-nav-drawer"
+            className="lg:hidden min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[10px] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
+          >
+            <span className="w-[36px] h-[36px] rounded-[10px] bg-[#EEF2FF] dark:bg-[#1E2C4A] hover:bg-[#DFE7FF] dark:hover:bg-[#293B61] text-[#101A36] dark:text-white inline-flex items-center justify-center transition-colors">
+              {mobileMenuOpen ? (
+                <X className="w-4 h-4" aria-hidden="true" />
+              ) : (
+                <Menu className="w-4 h-4" aria-hidden="true" />
+              )}
+            </span>
+          </button>
+
+          {/* Desktop Primary Action: Join Alerts */}
           <button
             type="button"
             onClick={() => {
@@ -248,7 +343,7 @@ export default function Navbar({
             }}
             className="hidden lg:inline-flex items-center justify-center gap-1.5 min-h-[40px] px-4 rounded-[10px] bg-[#2455E6] hover:bg-[#1D4ED8] text-white text-[13px] font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors relative focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2455E6]"
           >
-            <span aria-hidden="true">🔔</span>
+            <Bell className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
             <span>Join Alerts</span>
             {unreadNotificationCount > 0 && (
               <span className="ms-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#F59E0B] text-[#101A36] text-[10px] font-extrabold inline-flex items-center justify-center leading-none tabular-nums">
@@ -277,19 +372,45 @@ export default function Navbar({
               value={headerSearch}
               onChange={(e) => setHeaderSearch(e.target.value)}
               placeholder="Search JKSSB, SSC, Aadhaar…"
-              className="flex-1 min-h-[40px] px-3 bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[10px] text-[13px] text-[#101A36] dark:text-white placeholder:text-[#5B6478] dark:placeholder:text-[#94A3B8] outline-none focus:border-[#2455E6]"
+              className="flex-1 min-h-[44px] px-3 bg-white dark:bg-[#16213A] border border-[#E3E8F2] dark:border-[#283757] rounded-[10px] text-[13px] text-[#101A36] dark:text-white placeholder:text-[#5B6478] dark:placeholder:text-[#94A3B8] outline-none focus:border-[#2455E6]"
             />
             <button
               type="submit"
-              className="min-h-[40px] px-4 rounded-[9px] bg-[#2455E6] hover:bg-[#1D4ED8] text-white text-[13px] font-bold shrink-0 cursor-pointer"
+              className="min-h-[44px] px-4 rounded-[9px] bg-[#2455E6] hover:bg-[#1D4ED8] text-white text-[13px] font-bold shrink-0 cursor-pointer whitespace-nowrap"
             >
               Go
             </button>
           </form>
         </div>
       )}
+
+      {/* Mobile Navigation Drawer (<1024px) */}
+      {mobileMenuOpen && (
+        <nav
+          id="mobile-nav-drawer"
+          aria-label="Mobile Navigation"
+          className="lg:hidden border-t border-[#E3E8F2] dark:border-[#283757] bg-white dark:bg-[#111A2E] px-3 sm:px-4 py-3"
+        >
+          <div className="grid grid-cols-2 gap-1.5">
+            {mobileDrawerLinks.map((link) => (
+              <a
+                key={link.href}
+                href={link.href}
+                onClick={(e) => {
+                  e.preventDefault();
+                  navigateToPath(link.href);
+                }}
+                className="min-h-[44px] px-3 py-2 rounded-[10px] bg-[#F4F6FB] dark:bg-[#16213A] hover:bg-[#EEF2FF] dark:hover:bg-[#1E2C4A] border border-[#E3E8F2] dark:border-[#283757] text-[13px] font-semibold text-[#101A36] dark:text-slate-100 no-underline flex items-center"
+              >
+                <span className="truncate">{link.label}</span>
+              </a>
+            ))}
+          </div>
+        </nav>
+      )}
+
       {/* Persistent Non-Government Disclosure Strip on Every Page */}
-      <div className="min-h-[28px] flex items-center border-t border-[#E3E8F2] dark:border-[#283757] bg-[#F8FAFC] dark:bg-[#0D1426] px-3 sm:px-4 lg:px-6 py-1">
+      <div className="min-h-[26px] flex items-center border-t border-[#E3E8F2] dark:border-[#283757] bg-[#F8FAFC] dark:bg-[#0D1426] px-3 sm:px-4 lg:px-6 py-1">
         <div className="w-full max-w-[1180px] mx-auto flex flex-wrap items-center justify-between gap-x-3 gap-y-0.5 text-[11px] text-[#475569] dark:text-slate-300 leading-tight">
           <span>
             Independent citizen portal &mdash; <strong className="text-[#101A36] dark:text-white">not</strong> an official government website.

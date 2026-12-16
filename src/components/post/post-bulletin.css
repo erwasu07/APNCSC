@@ -73,6 +73,17 @@
   outline-offset: 2px;
 }
 
+/* Responsive 70/30 wrapper (stacks on <1024px, 70/30 grid on >=1024px) */
+.post-bulletin .pb-layout-grid {
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
 /* Main paper sheet */
 .post-bulletin .pb-sheet {
   width: 100%;
@@ -88,6 +99,149 @@
 :is(html.dark, .dark) .post-bulletin .pb-sheet {
   box-shadow: 0 4px 24px rgba(0, 0, 0, 0.45);
   border: 1px solid var(--pb-line);
+}
+
+/* Sticky Sidebar Cards */
+.post-bulletin .pb-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.post-bulletin .pb-side-card {
+  background-color: var(--pb-sheet);
+  border: 1px solid var(--pb-line);
+  border-radius: 4px;
+  padding: 16px;
+  box-shadow: 0 2px 10px rgba(11, 79, 63, 0.05);
+}
+
+.post-bulletin .pb-side-title {
+  font-family: var(--pb-serif);
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--pb-ink);
+  margin: 0 0 12px;
+  padding-bottom: 8px;
+  border-bottom: 1.5px solid var(--pb-green2);
+}
+
+.post-bulletin .pb-side-dl {
+  margin: 0 0 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13.5px;
+}
+
+.post-bulletin .pb-side-dl-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--pb-line);
+  padding-bottom: 6px;
+}
+
+.post-bulletin .pb-side-dl-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.post-bulletin .pb-side-dl-row dt {
+  color: var(--pb-mute);
+  font-weight: 500;
+  margin: 0;
+}
+
+.post-bulletin .pb-side-dl-row dd {
+  color: var(--pb-ink);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  margin: 0;
+}
+
+.post-bulletin .pb-side-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.post-bulletin .pb-side-actions .pb-btn {
+  width: 100%;
+}
+
+.post-bulletin .pb-side-note {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--pb-mute);
+  margin: 10px 0 0;
+}
+
+.post-bulletin .pb-side-toc {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13.5px;
+}
+
+.post-bulletin .pb-side-toc a {
+  display: block;
+  padding: 4px 0;
+  color: var(--pb-ink);
+  text-decoration: none;
+  font-weight: 500;
+  border-bottom: 1px dashed var(--pb-line);
+}
+
+.post-bulletin .pb-side-toc li:last-child a {
+  border-bottom: none;
+}
+
+.post-bulletin .pb-side-toc a:hover {
+  color: var(--pb-green2);
+}
+
+.post-bulletin .pb-side-ad > aside {
+  margin: 0 !important;
+}
+
+.post-bulletin .pb-side-related {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.post-bulletin .pb-side-rel-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--pb-line);
+  border-radius: 3px;
+  background-color: var(--pb-tint);
+  text-decoration: none;
+  color: var(--pb-ink);
+}
+
+.post-bulletin .pb-side-rel-item:hover {
+  border-color: var(--pb-green2);
+}
+
+.post-bulletin .pb-side-rel-tag {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--pb-green2);
+}
+
+.post-bulletin .pb-side-rel-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.35;
 }
 
 /* 1. Letterhead Strip */
@@ -464,6 +618,7 @@
   display: flex;
   align-items: baseline;
   gap: 8px;
+  scroll-margin-top: 96px;
 }
 
 .post-bulletin .pb-h2--toggle-row {
@@ -484,6 +639,7 @@
   line-height: inherit;
   color: inherit;
   margin: 0;
+  scroll-margin-top: 96px;
 }
 
 .post-bulletin .pb-summary-toggle {
@@ -1141,7 +1297,7 @@
 }
 
 /* ============================================================================
-   DESKTOP (>= 860px): Centered 820px white sheet on --pb-desk, hide bottom bar
+   DESKTOP (>= 860px): Hide bottom bar; (>= 1024px): 70/30 layout with sticky sidebar
    ============================================================================ */
 @media (min-width: 860px) {
   .post-bulletin {
@@ -1150,6 +1306,24 @@
 
   .post-bulletin .pb-bottom-bar {
     display: none;
+  }
+}
+
+@media (min-width: 1024px) {
+  .post-bulletin .pb-layout-grid {
+    max-width: 1180px;
+    grid-template-columns: minmax(0, 7fr) minmax(280px, 3fr);
+    gap: 24px;
+  }
+
+  .post-bulletin .pb-sheet {
+    max-width: none;
+    margin: 0;
+  }
+
+  .post-bulletin .pb-sidebar {
+    position: sticky;
+    top: 96px;
   }
 }
 
@@ -1382,12 +1556,18 @@
     padding: 0 !important;
   }
 
+  .post-bulletin .pb-layout-grid {
+    display: block !important;
+    max-width: 100% !important;
+  }
+
   .post-bulletin .pb-sheet {
     max-width: 100% !important;
     box-shadow: none !important;
     border: none !important;
   }
 
+  .post-bulletin .pb-sidebar,
   .post-bulletin .pb-bottom-bar,
   .post-bulletin .pb-print-hide,
   .post-bulletin .pb-ad-wrap {
