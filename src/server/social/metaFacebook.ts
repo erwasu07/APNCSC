@@ -9,6 +9,7 @@ import {
 import {
   getSocialAccountById,
   recordSocialAuditLog,
+  updateSocialSettings,
   upsertSocialAccount,
 } from './store';
 import type {
@@ -740,6 +741,9 @@ export async function testFacebookAccountConnection(
       updatedAt: nowIso,
     };
     await upsertSocialAccount(updated);
+    if (diag.shouldPauseAccount) {
+      await updateSocialSettings({ facebookAutoPublishEnabled: false }, 'System (Auto-Paused Expired Token)').catch(() => {});
+    }
     await recordSocialAuditLog({
       action: 'facebook_connection_check_failed',
       actor,
@@ -955,7 +959,7 @@ export async function reconcileFacebookPagePost(params: {
 
   const url = buildGraphUrl(
     `/${encodeURIComponent(params.account.externalAccountId)}/published_posts`,
-    { fields: 'id,message,permalink_url,created_time,attachments{url,unshimmed_url}', limit: '25' },
+    { fields: 'id,message,link,permalink_url,created_time,attachments{url,unshimmed_url}', limit: '25' },
     pageToken
   );
 
@@ -974,9 +978,12 @@ export async function reconcileFacebookPagePost(params: {
 
   for (const post of parsed.data) {
     const msg = String(post.message || '').toLowerCase();
-    const attUrls = Array.isArray(post?.attachments?.data)
-      ? post.attachments.data.flatMap((a: any) => [a?.url, a?.unshimmed_url]).filter(Boolean).map((u: string) => u.toLowerCase())
-      : [];
+    const attUrls = [
+      ...(post.link ? [String(post.link)] : []),
+      ...(Array.isArray(post?.attachments?.data)
+        ? post.attachments.data.flatMap((a: any) => [a?.url, a?.unshimmed_url]).filter(Boolean)
+        : []),
+    ].map((u: string) => String(u).toLowerCase());
 
     const urlMatched =
       msg.includes(cleanCanon) ||

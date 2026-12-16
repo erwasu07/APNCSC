@@ -24,23 +24,22 @@ interface ToggleItemDef {
     SocialSettingsDto,
     | 'masterAutomationEnabled'
     | 'facebookAutoPublishEnabled'
-    | 'autoPublishNewArticles'
-    | 'autoPublishAutoSyncUpdates'
-    | 'autoPublishAdmitCards'
-    | 'autoPublishResults'
     | 'requireAdminApproval'
-    | 'draftOnlyMode'
-    | 'duplicatePreventionEnabled'
+    | 'manualPostsAutoShare'
+    | 'autoPostsAutoShare'
+    | 'scheduledPublishing'
+    | 'breakingNewsPriority'
+    | 'duplicatePrevention'
     | 'includeFeaturedImage'
     | 'includeWebsiteLink'
     | 'aiCaptionGeneration'
     | 'automaticHashtags'
-    | 'automaticRetryEnabled'
+    | 'automaticRetry'
   >;
   label: string;
   description: string;
   critical?: boolean;
-  readOnlyHint?: string;
+  lockedOn?: boolean;
 }
 
 const CORE_TOGGLES: ToggleItemDef[] = [
@@ -62,34 +61,30 @@ const CORE_TOGGLES: ToggleItemDef[] = [
     description: 'Recommended safety gate: automated posts enter Pending Approval queue instead of posting unattended.',
   },
   {
-    key: 'draftOnlyMode',
-    label: 'Draft-Only Mode',
-    description: 'Compose and save ready-to-review drafts automatically without scheduling live Facebook publishing.',
+    key: 'manualPostsAutoShare',
+    label: 'Manual Posts Auto-Share',
+    description: 'Trigger social automation when an Admin manually publishes a new post (edits never repost).',
   },
   {
-    key: 'autoPublishNewArticles',
-    label: 'Auto Publish New Articles',
-    description: 'Trigger social automation on newly published Staff Console posts (edits never repost).',
-  },
-  {
-    key: 'autoPublishAutoSyncUpdates',
-    label: 'Auto Publish Auto-Sync Updates',
+    key: 'autoPostsAutoShare',
+    label: 'Automated Content Updater Auto-Share',
     description: 'Trigger social automation when the Automated Daily Content Updater publishes verified live posts.',
   },
   {
-    key: 'autoPublishAdmitCards',
-    label: 'Auto Publish Admit Cards',
-    description: 'Allow automated eligibility for verified Admit Card notifications.',
+    key: 'scheduledPublishing',
+    label: 'Scheduled Queue Publishing (IST Window & Spacing)',
+    description: 'Enforce the configured IST posting window and minimum interval spacing for automated posts.',
   },
   {
-    key: 'autoPublishResults',
-    label: 'Auto Publish Results',
-    description: 'Allow automated eligibility for verified Exam Result & Selection List notifications.',
+    key: 'breakingNewsPriority',
+    label: 'Breaking News & Urgent Deadline Priority',
+    description: 'Prioritize urgent recruitment/exam deadlines at the front of the scheduled queue.',
   },
   {
-    key: 'duplicatePreventionEnabled',
-    label: 'Duplicate Prevention',
+    key: 'duplicatePrevention',
+    label: 'Duplicate Prevention (Always Enforced)',
     description: 'Strict database + queue lock ensuring the same article is never posted automatically twice to a Page.',
+    lockedOn: true,
   },
   {
     key: 'includeFeaturedImage',
@@ -112,7 +107,7 @@ const CORE_TOGGLES: ToggleItemDef[] = [
     description: 'Append relevant, concise regional & exam hashtags (#CSCDost, #JKSSB, #JammuKashmir).',
   },
   {
-    key: 'automaticRetryEnabled',
+    key: 'automaticRetry',
     label: 'Automatic Retry on Transient Failures',
     description: 'Automatically retry temporary Meta API / network failures (5m → 15m → 60m) with timeout reconciliation.',
   },
@@ -128,7 +123,10 @@ export default function SocialAutoPublishingTab({
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [confirmUnattendedModal, setConfirmUnattendedModal] = useState<Partial<SocialSettingsDto> | null>(null);
 
-  const patchSettings = async (patch: Partial<SocialSettingsDto> & { confirmedLiveAutoPublish?: boolean }, keyLabel: string) => {
+  const patchSettings = async (
+    patch: Partial<SocialSettingsDto> & { confirmedLiveAutoPublish?: boolean },
+    keyLabel: string
+  ) => {
     setSavingKey(keyLabel);
     setBanner(null);
     try {
@@ -146,10 +144,10 @@ export default function SocialAutoPublishingTab({
   };
 
   const handleToggle = (item: ToggleItemDef) => {
+    if (item.lockedOn) return;
     const nextVal = !settings[item.key];
     const patch: Partial<SocialSettingsDto> = { [item.key]: nextVal };
 
-    // Safety prompt when unattended live auto-publish would become active
     const nextMaster = item.key === 'masterAutomationEnabled' ? nextVal : settings.masterAutomationEnabled;
     const nextFbAuto = item.key === 'facebookAutoPublishEnabled' ? nextVal : settings.facebookAutoPublishEnabled;
     const nextReqApproval = item.key === 'requireAdminApproval' ? nextVal : settings.requireAdminApproval;
@@ -247,6 +245,11 @@ export default function SocialAutoPublishingTab({
                       MASTER CONTROL
                     </span>
                   )}
+                  {item.lockedOn && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-emerald-50 text-emerald-700 text-[10px] font-bold rounded">
+                      <Lock className="w-2.5 h-2.5" /> ALWAYS ON
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-[#64748B] leading-relaxed">{item.description}</p>
               </div>
@@ -255,11 +258,11 @@ export default function SocialAutoPublishingTab({
                 type="button"
                 role="switch"
                 aria-checked={checked}
-                disabled={isSaving}
+                disabled={isSaving || item.lockedOn}
                 onClick={() => handleToggle(item)}
-                className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
-                  checked ? 'bg-[#2563EB]' : 'bg-slate-200'
-                } ${isSaving ? 'opacity-50' : ''}`}
+                className={`relative inline-flex h-6 w-11 shrink-0 rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none ${
+                  item.lockedOn ? 'cursor-not-allowed opacity-85' : 'cursor-pointer'
+                } ${checked ? 'bg-[#2563EB]' : 'bg-slate-200'} ${isSaving ? 'opacity-50' : ''}`}
               >
                 <span
                   className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition duration-200 ${
@@ -303,7 +306,9 @@ export default function SocialAutoPublishingTab({
                   <p className="text-[11px] text-[#64748B]">
                     {cat.permanentlyExcluded
                       ? cat.exclusionReason || 'Private/sensitive system category never shared socially.'
-                      : `Default format: ${cat.defaultFormat === 'image' ? 'Image Post' : 'Website Link (1200×630)'}`}
+                      : `Language: ${cat.defaultLanguage || 'System Default'} · Custom Schedule: ${
+                          cat.customScheduleEnabled ? 'ON' : 'OFF'
+                        }`}
                   </p>
                 </div>
 

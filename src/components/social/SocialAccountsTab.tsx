@@ -79,9 +79,12 @@ export default function SocialAccountsTab({
             selectionId: string;
             pages: PendingFacebookPageCandidate[];
           }>(adminToken, `/facebook/pending-selection/${encodeURIComponent(String(data.selectionId))}`);
+          const candidates = res.pages || [];
           setPendingSelectionId(res.selectionId);
-          setPendingPages(res.pages || []);
-          setSelectedPageId(res.pages?.[0]?.pageId || '');
+          setPendingPages(candidates);
+          setSelectedPageId(
+            candidates.find((p) => p.supportsPublishing)?.id || candidates[0]?.id || ''
+          );
           setStatusMessage(null);
         } catch (err: any) {
           setStatusMessage({
@@ -201,7 +204,6 @@ export default function SocialAccountsTab({
     try {
       const res = await socialApiRequest<{
         ok: boolean;
-        dryRun?: boolean;
         externalPostId?: string;
         externalPermalink?: string;
         error?: string;
@@ -214,10 +216,11 @@ export default function SocialAccountsTab({
         },
       });
       setTestPostModalAccount(null);
+      const isDry = dryRunMode || String(res.externalPostId || '').startsWith('dryrun_');
       setStatusMessage({
         type: res.ok ? 'success' : 'error',
         text: res.ok
-          ? res.dryRun
+          ? isDry
             ? `Dry-run test post simulated (${res.externalPostId}). Live Facebook Page was NOT touched.`
             : `Test post published to Facebook Page (${res.externalPostId}).`
           : res.error || 'Test post failed.',
@@ -254,7 +257,6 @@ export default function SocialAccountsTab({
 
   return (
     <div className="space-y-6">
-      {/* Readiness Alert when Meta Credentials are missing */}
       {!metaConfigured && (
         <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
@@ -266,7 +268,9 @@ export default function SocialAccountsTab({
               <p className="text-xs text-amber-800 leading-relaxed">
                 Missing server environment variables:{' '}
                 <span className="font-mono font-semibold">
-                  {(readiness?.metaMissing || ['META_APP_ID', 'META_APP_SECRET']).join(', ')}
+                  {readiness?.metaMissing && readiness.metaMissing.length > 0
+                    ? readiness.metaMissing.join(', ')
+                    : 'Server Meta Credentials'}
                 </span>
                 . Add them in your server environment (AI Studio Secrets / Hostinger Node.js Env) before connecting your Facebook Page.
               </p>
@@ -354,11 +358,9 @@ export default function SocialAccountsTab({
 
       {/* Connected Accounts List */}
       <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h4 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
-            Connected Facebook Pages ({accounts.length})
-          </h4>
-        </div>
+        <h4 className="text-xs font-bold uppercase tracking-wider text-[#64748B]">
+          Connected Facebook Pages ({accounts.length})
+        </h4>
 
         {accounts.length === 0 ? (
           <div className="bg-white border border-dashed border-[#CBD5E1] rounded-2xl p-8 text-center space-y-2">
@@ -375,9 +377,10 @@ export default function SocialAccountsTab({
               const statusColors =
                 acct.status === 'active'
                   ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                  : acct.status === 'token_expired' || acct.status === 'revoked'
+                  : acct.status === 'reauth_required'
                   ? 'bg-red-50 text-red-700 border-red-200'
                   : 'bg-amber-50 text-amber-800 border-amber-200';
+              const resolvedPageUrl = acct.accountUrl || `https://www.facebook.com/${acct.externalAccountId}`;
 
               return (
                 <div
@@ -385,9 +388,9 @@ export default function SocialAccountsTab({
                   className="bg-white border border-[#E2E8F0] rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-5"
                 >
                   <div className="flex items-start gap-4 min-w-0">
-                    {acct.avatarUrl ? (
+                    {acct.pictureUrl ? (
                       <img
-                        src={acct.avatarUrl}
+                        src={acct.pictureUrl}
                         alt={acct.accountName}
                         className="w-12 h-12 rounded-xl object-cover border border-[#E2E8F0] shrink-0"
                       />
@@ -412,10 +415,10 @@ export default function SocialAccountsTab({
 
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#64748B]">
                         <span>
-                          Page ID: <code className="font-mono text-[#111827]">{acct.accountId}</code>
+                          Page ID: <code className="font-mono text-[#111827]">{acct.externalAccountId}</code>
                         </span>
                         <a
-                          href={acct.accountUrl}
+                          href={resolvedPageUrl}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 text-[#2563EB] hover:underline font-medium"
@@ -430,20 +433,20 @@ export default function SocialAccountsTab({
 
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#64748B]">
                         <span>Token Expires: {acct.tokenExpiresAt ? formatIstDateTime(acct.tokenExpiresAt) : 'Long-Lived / Page Token'}</span>
-                        <span>Last Health Check: {formatIstDateTime(acct.lastHealthCheckAt)}</span>
-                        <span>Last Publish: {formatIstDateTime(acct.lastPublishedAt)}</span>
+                        <span>Last Health Check: {formatIstDateTime(acct.lastConnectionCheckAt)}</span>
+                        <span>Last Publish: {formatIstDateTime(acct.lastSuccessfulPublishAt)}</span>
                       </div>
 
-                      {acct.grantedPermissions.length > 0 && (
+                      {acct.grantedScopes.length > 0 && (
                         <p className="text-[11px] text-[#64748B]">
                           Granted Scopes:{' '}
-                          <span className="font-mono text-[#334155]">{acct.grantedPermissions.join(', ')}</span>
+                          <span className="font-mono text-[#334155]">{acct.grantedScopes.join(', ')}</span>
                         </p>
                       )}
 
-                      {acct.lastError && (
+                      {acct.pauseReason && (
                         <div className="mt-1.5 px-3 py-1.5 bg-red-50 border border-red-200 rounded-lg text-[11px] text-red-700 font-medium">
-                          Last Error: {acct.lastError}
+                          Attention: {acct.pauseReason}
                         </div>
                       )}
                     </div>
@@ -515,7 +518,7 @@ export default function SocialAccountsTab({
                     <Sparkles className="w-3.5 h-3.5 text-[#64748B]" />
                     <span className="text-xs font-bold text-[#111827]">{p.name}</span>
                   </div>
-                  <p className="text-[11px] text-[#64748B] leading-relaxed">{p.subtitle}</p>
+                  <p className="text-[11px] text-[#64748B] leading-relaxed">{p.description}</p>
                 </div>
                 <span className="px-2 py-0.5 bg-slate-100 border border-slate-200 text-slate-600 text-[10px] font-bold uppercase rounded-md shrink-0">
                   Coming Soon
@@ -539,31 +542,35 @@ export default function SocialAccountsTab({
             <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
               {pendingPages.map((page) => (
                 <label
-                  key={page.pageId}
-                  className={`flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
-                    selectedPageId === page.pageId
-                      ? 'border-[#2563EB] bg-blue-50/50'
-                      : 'border-[#E2E8F0] hover:bg-slate-50'
+                  key={page.id}
+                  className={`flex items-center gap-3 p-3 rounded-xl border transition-all ${
+                    !page.supportsPublishing
+                      ? 'opacity-50 cursor-not-allowed border-slate-200 bg-slate-50'
+                      : selectedPageId === page.id
+                      ? 'border-[#2563EB] bg-blue-50/50 cursor-pointer'
+                      : 'border-[#E2E8F0] hover:bg-slate-50 cursor-pointer'
                   }`}
                 >
                   <input
                     type="radio"
                     name="fb_page_choice"
-                    checked={selectedPageId === page.pageId}
-                    onChange={() => setSelectedPageId(page.pageId)}
+                    disabled={!page.supportsPublishing}
+                    checked={selectedPageId === page.id}
+                    onChange={() => setSelectedPageId(page.id)}
                     className="text-[#2563EB] focus:ring-[#2563EB]"
                   />
-                  {page.avatarUrl ? (
-                    <img src={page.avatarUrl} alt={page.pageName} className="w-10 h-10 rounded-lg object-cover" />
+                  {page.pictureUrl ? (
+                    <img src={page.pictureUrl} alt={page.name} className="w-10 h-10 rounded-lg object-cover" />
                   ) : (
                     <div className="w-10 h-10 rounded-lg bg-[#0B1F3A] text-white flex items-center justify-center font-bold text-xs">
                       FB
                     </div>
                   )}
                   <div className="min-w-0 flex-1">
-                    <p className="text-xs font-bold text-[#111827] truncate">{page.pageName}</p>
+                    <p className="text-xs font-bold text-[#111827] truncate">{page.name}</p>
                     <p className="text-[11px] text-[#64748B] truncate">
-                      ID: {page.pageId} {page.category ? `• ${page.category}` : ''}
+                      ID: {page.id} {page.categoryLabel ? `• ${page.categoryLabel}` : ''}{' '}
+                      {!page.supportsPublishing ? '• Missing CREATE_CONTENT role' : ''}
                     </p>
                   </div>
                 </label>

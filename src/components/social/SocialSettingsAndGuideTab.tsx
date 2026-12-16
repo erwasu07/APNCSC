@@ -58,11 +58,11 @@ export default function SocialSettingsAndGuideTab({
     defaultStyle: settings.defaultStyle,
     utmTrackingEnabled: settings.utmTrackingEnabled,
     utmCampaign: settings.utmCampaign,
-    postingWindowStartIst: settings.postingWindowStartIst,
-    postingWindowEndIst: settings.postingWindowEndIst,
+    publishingWindowStartIst: settings.publishingWindowStartIst,
+    publishingWindowEndIst: settings.publishingWindowEndIst,
     minIntervalMinutes: settings.minIntervalMinutes,
     maxAutomatedPostsPerDay: settings.maxAutomatedPostsPerDay,
-    retentionDays: settings.retentionDays,
+    logRetentionDays: settings.logRetentionDays,
     dryRunMode: settings.dryRunMode,
   });
 
@@ -90,11 +90,11 @@ export default function SocialSettingsAndGuideTab({
       defaultStyle: settings.defaultStyle,
       utmTrackingEnabled: settings.utmTrackingEnabled,
       utmCampaign: settings.utmCampaign,
-      postingWindowStartIst: settings.postingWindowStartIst,
-      postingWindowEndIst: settings.postingWindowEndIst,
+      publishingWindowStartIst: settings.publishingWindowStartIst,
+      publishingWindowEndIst: settings.publishingWindowEndIst,
       minIntervalMinutes: settings.minIntervalMinutes,
       maxAutomatedPostsPerDay: settings.maxAutomatedPostsPerDay,
-      retentionDays: settings.retentionDays,
+      logRetentionDays: settings.logRetentionDays,
       dryRunMode: settings.dryRunMode,
     });
   }, [settings]);
@@ -196,7 +196,7 @@ export default function SocialSettingsAndGuideTab({
   };
 
   const cronCurlCommand = diagnostics
-    ? `curl -s -X POST "${diagnostics.cronEndpointUrl}" -H "Authorization: Bearer <YOUR_SOCIAL_CRON_SECRET>" -H "Content-Type: application/json" -d "{}"`
+    ? `curl -s -X POST "${diagnostics.cronEndpointUrl}" -H "Authorization: Bearer <YOUR_CRON_BEARER_TOKEN>" -H "Content-Type: application/json" -d "{}"`
     : '';
 
   return (
@@ -287,8 +287,8 @@ export default function SocialSettingsAndGuideTab({
             <label className="block text-xs font-semibold text-[#111827] mb-1">Window Start (IST)</label>
             <input
               type="time"
-              value={form.postingWindowStartIst}
-              onChange={(e) => setForm({ ...form, postingWindowStartIst: e.target.value })}
+              value={form.publishingWindowStartIst}
+              onChange={(e) => setForm({ ...form, publishingWindowStartIst: e.target.value })}
               className="w-full px-3 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs"
             />
           </div>
@@ -296,8 +296,8 @@ export default function SocialSettingsAndGuideTab({
             <label className="block text-xs font-semibold text-[#111827] mb-1">Window End (IST)</label>
             <input
               type="time"
-              value={form.postingWindowEndIst}
-              onChange={(e) => setForm({ ...form, postingWindowEndIst: e.target.value })}
+              value={form.publishingWindowEndIst}
+              onChange={(e) => setForm({ ...form, publishingWindowEndIst: e.target.value })}
               className="w-full px-3 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs"
             />
           </div>
@@ -329,8 +329,8 @@ export default function SocialSettingsAndGuideTab({
               type="number"
               min={14}
               max={365}
-              value={form.retentionDays}
-              onChange={(e) => setForm({ ...form, retentionDays: Number(e.target.value) || 90 })}
+              value={form.logRetentionDays}
+              onChange={(e) => setForm({ ...form, logRetentionDays: Number(e.target.value) || 90 })}
               className="w-full px-3 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs tabular-nums"
             />
           </div>
@@ -498,7 +498,7 @@ export default function SocialSettingsAndGuideTab({
               </p>
               <p className="text-[#475569]">Graph Version: {diagnostics.graphVersion}</p>
               <p className="text-[#475569]">
-                Cron Secret: {diagnostics.cronSecretConfigured ? 'Configured' : 'Set SOCIAL_CRON_SECRET in server env'}
+                Cron Auth: {diagnostics.cronSecretConfigured ? 'Configured' : 'Set Social Cron Bearer Secret in server env'}
               </p>
             </div>
           </div>

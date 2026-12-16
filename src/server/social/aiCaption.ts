@@ -268,7 +268,12 @@ export async function generateSocialCaption(
   }
 
   try {
-    const ai = new GoogleGenAI({ apiKey });
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: { 'User-Agent': 'aistudio-build' },
+      },
+    } as any);
     const safeTitle = sanitizeUntrustedText(req.article.title, 240);
     const safeShortInfo = sanitizeUntrustedText(req.article.shortInfo || req.article.summary, 420);
     const safeElig = sanitizeUntrustedText(req.article.eligibility, 220);
@@ -331,9 +336,6 @@ export async function generateSocialCaption(
         type: 'text',
         mime_type: 'application/json',
         schema,
-      },
-      httpOptions: {
-        headers: { 'User-Agent': 'aistudio-build' },
       },
     } as any);
 

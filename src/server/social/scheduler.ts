@@ -483,7 +483,14 @@ export async function executeSingleQueueJob(
     bypassScheduleGuards?: boolean;
     actor?: string;
   }
-): Promise<{ published: boolean; reconciled?: boolean; status: string; error?: string }> {
+): Promise<{
+  published: boolean;
+  reconciled?: boolean;
+  status: string;
+  externalPostId?: string;
+  externalPermalink?: string;
+  error?: string;
+}> {
   const job = await getSocialQueueJobById(queueJobId);
   if (!job) {
     return { published: false, status: 'not_found', error: 'Queue job not found.' };
@@ -563,7 +570,12 @@ export async function executeSingleQueueJob(
       lastErrorMessage: rec.error || 'Remote Page verification did not find this post after ambiguous timeout.',
       recommendedFix: 'Verify your Page timeline directly. If absent, click Retry to submit again.',
     });
-    return { published: false, status: 'failed', error: rec.error || 'Post not found during reconciliation.' };
+    return {
+      published: false,
+      reconciled: false,
+      status: 'failed',
+      error: rec.error || 'Post not found during reconciliation.',
+    };
   }
 
   // Automation toggle enforcement for automated jobs
@@ -742,7 +754,12 @@ export async function executeSingleQueueJob(
       },
     });
 
-    return { published: true, status: 'published' };
+    return {
+      published: true,
+      status: 'published',
+      externalPostId: pubRes.externalPostId,
+      externalPermalink: pubRes.externalPermalink,
+    };
   }
 
   // Handle Failure Recovery Modes

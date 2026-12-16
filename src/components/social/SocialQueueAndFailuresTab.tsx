@@ -30,7 +30,7 @@ export function SocialScheduledQueueTab({ adminToken, queue, onRefresh }: QueueP
   const activeQueue = useMemo(
     () =>
       queue.filter((q) =>
-        ['pending_approval', 'scheduled', 'publishing', 'paused', 'retry_scheduled'].includes(q.status)
+        ['pending_approval', 'scheduled', 'processing', 'paused', 'retry_scheduled'].includes(q.status)
       ),
     [queue]
   );
@@ -76,7 +76,7 @@ export function SocialScheduledQueueTab({ adminToken, queue, onRefresh }: QueueP
         return 'bg-amber-50 text-amber-800 border-amber-200';
       case 'scheduled':
         return 'bg-blue-50 text-[#2563EB] border-blue-200';
-      case 'publishing':
+      case 'processing':
         return 'bg-indigo-50 text-indigo-700 border-indigo-200';
       case 'paused':
         return 'bg-slate-100 text-slate-700 border-slate-300';
@@ -152,7 +152,6 @@ export function SocialScheduledQueueTab({ adminToken, queue, onRefresh }: QueueP
                     </div>
                   </div>
 
-                  {/* Queue Controls */}
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {job.status === 'pending_approval' && (
                       <>
@@ -239,7 +238,6 @@ export function SocialScheduledQueueTab({ adminToken, queue, onRefresh }: QueueP
         </div>
       )}
 
-      {/* Edit Caption Modal */}
       {editJob && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-[#E2E8F0] rounded-2xl max-w-lg w-full p-6 space-y-4 shadow-xl">
@@ -275,7 +273,6 @@ export function SocialScheduledQueueTab({ adminToken, queue, onRefresh }: QueueP
         </div>
       )}
 
-      {/* Reschedule Modal */}
       {rescheduleJob && (
         <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white border border-[#E2E8F0] rounded-2xl max-w-sm w-full p-6 space-y-4 shadow-xl">
@@ -433,7 +430,7 @@ export function SocialFailedPostsTab({
                       ) : (
                         <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
                       )}
-                      <span>{item.lastError || 'Publish attempt failed.'}</span>
+                      <span>{item.lastErrorMessage || 'Publish attempt failed.'}</span>
                     </p>
 
                     {item.recommendedFix && (

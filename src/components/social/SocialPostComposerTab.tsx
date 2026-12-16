@@ -119,9 +119,10 @@ export default function SocialPostComposerTab({
     setFeedback(null);
     try {
       const res = await socialApiRequest<{
-        captionText: string;
-        captionSource: 'ai' | 'template';
-        factsConflict?: boolean;
+        caption: string;
+        aiGenerated: boolean;
+        deterministicFallback: boolean;
+        factConflict?: boolean;
         conflictReason?: string;
       }>(adminToken, '/captions/generate', {
         method: 'POST',
@@ -132,9 +133,9 @@ export default function SocialPostComposerTab({
           useAi,
         },
       });
-      setCaptionText(res.captionText || '');
-      setCaptionSource(res.captionSource);
-      setFactsConflict(Boolean(res.factsConflict));
+      setCaptionText(res.caption || '');
+      setCaptionSource(res.aiGenerated && !res.deterministicFallback ? 'ai' : 'template');
+      setFactsConflict(Boolean(res.factConflict));
       setConflictReason(res.conflictReason);
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Caption generation failed.' });
@@ -149,7 +150,6 @@ export default function SocialPostComposerTab({
     if (schedulePreset === '15m') return new Date(Date.now() + 15 * 60_000).toISOString();
     if (schedulePreset === '30m') return new Date(Date.now() + 30 * 60_000).toISOString();
     if (schedulePreset === 'custom' && customIstDateTime) {
-      // Interpret datetime-local input explicitly as IST (+05:30)
       const parsed = Date.parse(`${customIstDateTime}:00+05:30`);
       if (!Number.isNaN(parsed)) return new Date(parsed).toISOString();
     }
@@ -180,7 +180,8 @@ export default function SocialPostComposerTab({
     try {
       const res = await socialApiRequest<{
         job: any;
-        publishResult?: { published?: boolean; externalPostId?: string; dryRun?: boolean; error?: string };
+        publishedNow?: boolean;
+        error?: string;
       }>(adminToken, '/compose', {
         method: 'POST',
         body: {
@@ -197,25 +198,24 @@ export default function SocialPostComposerTab({
 
       await onRefresh();
       if (mode === 'publish_now') {
-        const pr = res.publishResult;
-        if (pr?.published) {
+        if (res.publishedNow) {
           setFeedback({
             type: 'success',
-            text: pr.dryRun
-              ? `Dry-Run simulated Facebook publish (${pr.externalPostId}). Live Facebook Page untouched.`
-              : `Published directly to ${selectedAccount.accountName} (Post ID: ${pr.externalPostId}).`,
+            text: settings.dryRunMode
+              ? `Dry-Run simulated Facebook publish for "${selectedArticle.title}". Live Facebook Page untouched.`
+              : `Published directly to ${selectedAccount.accountName}. Check Publishing History for permalink.`,
           });
         } else {
           setFeedback({
             type: 'error',
-            text: pr?.error || 'Immediate publish queued or failed — check Scheduled / Failed Posts tab.',
+            text: res.error || 'Immediate publish queued or failed — check Scheduled / Failed Posts tab.',
           });
         }
       } else if (mode === 'schedule') {
         setFeedback({ type: 'success', text: 'Post scheduled in Queue. View it under Scheduled Posts.' });
         onPostQueued();
       } else {
-        setFeedback({ type: 'success', text: 'Saved as Pending Approval draft in Queue.' });
+        setFeedback({ type: 'success', text: 'Saved as paused draft in Scheduled Queue.' });
       }
     } catch (err: any) {
       setFeedback({ type: 'error', text: err?.message || 'Failed to compose social post.' });
@@ -284,7 +284,7 @@ export default function SocialPostComposerTab({
                 ) : (
                   activeAccounts.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {a.accountName} (ID: {a.accountId})
+                      {a.accountName} (ID: {a.externalAccountId})
                     </option>
                   ))
                 )}
@@ -510,10 +510,9 @@ export default function SocialPostComposerTab({
           </div>
 
           <div className="border border-[#E2E8F0] rounded-2xl overflow-hidden bg-white shadow-2xs">
-            {/* Simulated Facebook Page Header */}
             <div className="p-3.5 flex items-center gap-2.5">
-              {selectedAccount?.avatarUrl ? (
-                <img src={selectedAccount.avatarUrl} alt="" className="w-9 h-9 rounded-full object-cover" />
+              {selectedAccount?.pictureUrl ? (
+                <img src={selectedAccount.pictureUrl} alt="" className="w-9 h-9 rounded-full object-cover" />
               ) : (
                 <div className="w-9 h-9 rounded-full bg-[#2563EB] text-white flex items-center justify-center font-bold text-xs">
                   CD
@@ -527,12 +526,10 @@ export default function SocialPostComposerTab({
               </div>
             </div>
 
-            {/* Caption Body */}
             <div className="px-3.5 pb-3 text-xs text-[#111827] whitespace-pre-wrap leading-relaxed break-words">
               {captionText.trim() || 'Your formatted Facebook caption preview will appear here...'}
             </div>
 
-            {/* Image / Link OG Card */}
             {selectedArticle && (
               <div className="border-t border-[#E2E8F0] bg-[#F8FAFC]">
                 <div className="aspect-[1200/630] w-full bg-slate-100 overflow-hidden">

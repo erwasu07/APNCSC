@@ -100,7 +100,7 @@ export default function AdminSocialAutomationTab({ adminToken }: AdminSocialAuto
   }, [loadAll]);
 
   const scheduledBadgeCount = queue.filter((q) =>
-    ['pending_approval', 'scheduled', 'publishing', 'paused', 'retry_scheduled'].includes(q.status)
+    ['pending_approval', 'scheduled', 'processing', 'paused', 'retry_scheduled'].includes(q.status)
   ).length;
   const failedBadgeCount = failedItems.length;
 

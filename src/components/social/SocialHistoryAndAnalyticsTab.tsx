@@ -91,7 +91,6 @@ export function SocialHistoryTab({ adminToken }: HistoryProps) {
 
   return (
     <div className="space-y-4">
-      {/* Filter Toolbar */}
       <div className="bg-white border border-[#E2E8F0] rounded-2xl p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
@@ -193,7 +192,6 @@ export function SocialHistoryTab({ adminToken }: HistoryProps) {
         )}
       </div>
 
-      {/* History Items */}
       {loading ? (
         <div className="bg-white border border-[#E2E8F0] rounded-2xl p-8 text-center text-xs text-[#64748B]">
           Loading publishing history...
@@ -208,79 +206,84 @@ export function SocialHistoryTab({ adminToken }: HistoryProps) {
         </div>
       ) : (
         <div className="space-y-3">
-          {items.map((pub) => (
-            <div
-              key={pub.id}
-              className="bg-white border border-[#E2E8F0] rounded-2xl p-4 flex flex-col md:flex-row gap-4 justify-between"
-            >
-              <div className="flex items-start gap-3.5 min-w-0">
-                <img
-                  src={pub.featuredImageUrl}
-                  alt=""
-                  className="w-24 aspect-[1200/630] rounded-xl object-cover border border-[#E2E8F0] shrink-0 bg-slate-100"
-                  loading="lazy"
-                />
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="px-2 py-0.5 bg-blue-50 text-[#2563EB] text-[10px] font-bold uppercase rounded">
-                      {pub.platform} · {pub.postFormat}
-                    </span>
-                    <span className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[10px] font-semibold uppercase rounded">
-                      {pub.publishMode}
-                    </span>
-                    {pub.dryRun && (
-                      <span className="px-2 py-0.5 bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold rounded">
-                        DRY RUN
+          {items.map((pub) => {
+            const isDryRun = String(pub.externalPostId || '').startsWith('dryrun_');
+            return (
+              <div
+                key={pub.id}
+                className="bg-white border border-[#E2E8F0] rounded-2xl p-4 flex flex-col md:flex-row gap-4 justify-between"
+              >
+                <div className="flex items-start gap-3.5 min-w-0">
+                  {pub.featuredImageUrl && (
+                    <img
+                      src={pub.featuredImageUrl}
+                      alt=""
+                      className="w-24 aspect-[1200/630] rounded-xl object-cover border border-[#E2E8F0] shrink-0 bg-slate-100"
+                      loading="lazy"
+                    />
+                  )}
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2 py-0.5 bg-blue-50 text-[#2563EB] text-[10px] font-bold uppercase rounded">
+                        {pub.platform} · {pub.postFormat}
                       </span>
-                    )}
-                    {pub.isTestPost && (
-                      <span className="px-2 py-0.5 bg-purple-50 text-purple-700 text-[10px] font-bold rounded">
-                        TEST POST
+                      <span className="px-2 py-0.5 bg-slate-100 text-slate-700 text-[10px] font-semibold uppercase rounded">
+                        {pub.publishMode}
                       </span>
-                    )}
-                    {pub.reconciledFromTimeout && (
-                      <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 text-[10px] font-bold rounded">
-                        RECONCILED
+                      {isDryRun && (
+                        <span className="px-2 py-0.5 bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold rounded">
+                          DRY RUN
+                        </span>
+                      )}
+                      {pub.isTestPost && (
+                        <span className="px-2 py-0.5 bg-purple-50 text-purple-700 text-[10px] font-bold rounded">
+                          TEST POST
+                        </span>
+                      )}
+                      {pub.reconciledFromTimeout && (
+                        <span className="px-2 py-0.5 bg-emerald-50 text-emerald-700 text-[10px] font-bold rounded">
+                          RECONCILED
+                        </span>
+                      )}
+                    </div>
+
+                    <h4 className="text-sm font-bold text-[#111827] truncate">{pub.articleTitle}</h4>
+                    <p className="text-xs text-[#64748B] line-clamp-2">{pub.captionSnapshot}</p>
+
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#64748B]">
+                      <span>Page: {pub.accountName}</span>
+                      <span>Published: {formatIstDateTime(pub.publishedAt)}</span>
+                      <span>
+                        FB ID: <code className="font-mono text-[#111827]">{pub.externalPostId || 'Unavailable'}</code>
                       </span>
-                    )}
+                    </div>
                   </div>
+                </div>
 
-                  <h4 className="text-sm font-bold text-[#111827] truncate">{pub.articleTitle}</h4>
-                  <p className="text-xs text-[#64748B] line-clamp-2">{pub.captionText}</p>
+                <div className="flex flex-col justify-between items-start md:items-end gap-3 shrink-0">
+                  {pub.externalPermalink ? (
+                    <a
+                      href={pub.externalPermalink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 bg-[#2563EB]/10 hover:bg-[#2563EB]/20 text-[#2563EB] text-xs font-semibold rounded-xl inline-flex items-center gap-1.5"
+                    >
+                      <span>View Facebook Post</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  ) : (
+                    <span className="text-[11px] text-[#64748B]">Permalink Unavailable</span>
+                  )}
 
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-[#64748B]">
-                    <span>Page: {pub.accountName}</span>
-                    <span>Published: {formatIstDateTime(pub.publishedAt)}</span>
-                    <span>
-                      FB ID: <code className="font-mono text-[#111827]">{pub.externalPostId || 'Unavailable'}</code>
-                    </span>
+                  <div className="flex items-center gap-3 text-[11px] text-[#475569] tabular-nums">
+                    <span>Reach: {pub.analytics?.reach ?? 'Unavailable'}</span>
+                    <span>Engagement: {pub.analytics?.engagement ?? 'Unavailable'}</span>
+                    <span>Clicks: {pub.analytics?.linkClicks ?? 'Unavailable'}</span>
                   </div>
                 </div>
               </div>
-
-              <div className="flex flex-col justify-between items-start md:items-end gap-3 shrink-0">
-                {pub.externalPermalink ? (
-                  <a
-                    href={pub.externalPermalink}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="px-3 py-1.5 bg-[#2563EB]/10 hover:bg-[#2563EB]/20 text-[#2563EB] text-xs font-semibold rounded-xl inline-flex items-center gap-1.5"
-                  >
-                    <span>View Facebook Post</span>
-                    <ExternalLink className="w-3.5 h-3.5" />
-                  </a>
-                ) : (
-                  <span className="text-[11px] text-[#64748B]">Permalink Unavailable</span>
-                )}
-
-                <div className="flex items-center gap-3 text-[11px] text-[#475569] tabular-nums">
-                  <span>Reach: {pub.analytics?.reach ?? 'Unavailable'}</span>
-                  <span>Engagement: {pub.analytics?.engagement ?? 'Unavailable'}</span>
-                  <span>Clicks: {pub.analytics?.linkClicks ?? 'Unavailable'}</span>
-                </div>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -414,7 +417,6 @@ export function SocialAnalyticsTab({ adminToken, onRefreshOverview }: AnalyticsP
             </div>
           </div>
 
-          {/* 14-Day Published vs Failed Chart (Lightweight Custom SVG) */}
           <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h4 className="text-sm font-bold text-[#111827] flex items-center gap-2">
@@ -467,7 +469,6 @@ export function SocialAnalyticsTab({ adminToken, onRefreshOverview }: AnalyticsP
             </div>
           </div>
 
-          {/* Top Categories & Top Articles */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <div className="bg-white border border-[#E2E8F0] rounded-2xl p-5 space-y-3">
               <h4 className="text-sm font-bold text-[#111827]">Top Performing Categories</h4>
