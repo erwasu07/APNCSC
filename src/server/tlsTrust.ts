@@ -540,7 +540,13 @@ export async function fetchWithTrustedTls(params: {
       const cl = Number(headers['content-length'] || '0');
       if (cl > params.maxBytes) {
         res.destroy();
-        finish(new Error(`Payload exceeds safety cap (${Math.round(cl / 1024)} KB)`));
+        const capErr: any = new Error(
+          `PDF/payload size (${Math.round(cl / 1024)} KB) exceeds ${Math.round(params.maxBytes / 1024)} KB safety limit`
+        );
+        capErr.code = 'ERR_PAYLOAD_TOO_LARGE';
+        capErr.__cscCapExceeded = true;
+        capErr.__cscStatus = status || 200;
+        finish(capErr);
         return;
       }
 
@@ -550,7 +556,13 @@ export async function fetchWithTrustedTls(params: {
         total += chunk.length;
         if (total > params.maxBytes) {
           res.destroy();
-          finish(new Error(`Downloaded payload exceeded ${Math.round(params.maxBytes / 1024)} KB safety cap`));
+          const capErr: any = new Error(
+            `Downloaded PDF/payload (${Math.round(total / 1024)} KB+) exceeded ${Math.round(params.maxBytes / 1024)} KB safety limit`
+          );
+          capErr.code = 'ERR_PAYLOAD_TOO_LARGE';
+          capErr.__cscCapExceeded = true;
+          capErr.__cscStatus = status || 200;
+          finish(capErr);
           return;
         }
         chunks.push(chunk);

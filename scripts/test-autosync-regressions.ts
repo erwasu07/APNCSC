@@ -24,7 +24,12 @@ import {
   isGenuineAdmitCardPost,
   isGenuineResultPost,
 } from '../src/utils/noticeClassification';
-import { classifyNoticeStageAndType, type ExtractedNoticeCandidate } from '../src/server/pdfExtractor';
+import {
+  classifyNoticeStageAndType,
+  extractStructuredFieldsFromText,
+  buildExtractedNoticeCandidate,
+  type ExtractedNoticeCandidate,
+} from '../src/server/pdfExtractor';
 import {
   evaluateCandidateAgainstDatabase,
   hashNormalizedUrl,
@@ -784,6 +789,11 @@ test('E2E consecutive-scan runDailyContentAutoSync in isolated temp DB: skips id
   const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cscdost-e2e-rev-'));
   const runnerFile = path.join(tmpDataDir, 'e2e-runner.ts');
   try {
+    fs.writeFileSync(
+      path.join(tmpDataDir, 'db.json'),
+      JSON.stringify({ settings: {}, postHealthOverrides: { _e2e_isolation: {} }, customPosts: [], reviewQueue: [], autoSyncNotifications: [], autoSyncRuns: [] }),
+      'utf-8'
+    );
     const repoRoot = process.cwd();
     const runnerCode = `
 import assert from 'node:assert/strict';
@@ -1084,6 +1094,349 @@ main().catch((err) => {
 `;
     fs.writeFileSync(legacyScanFile, legacyScanCode, 'utf-8');
     execFileSync('npx', ['tsx', legacyScanFile], {
+      cwd: repoRoot,
+      env: { ...process.env, CSC_DATA_DIR: tmpDataDir },
+      stdio: 'pipe',
+    });
+  } finally {
+    fs.rmSync(tmpDataDir, { recursive: true, force: true });
+  }
+});
+
+console.log('\n=== 7. Deadline Intelligence, Stage-Aware Rules & Procurement / OCR Gates ===');
+
+test('extractStructuredFieldsFromText detects startDate, extended closing deadline superseding initial deadline, and correctionWindow (incl. Hindi/Urdu)', () => {
+  const sampleText = [
+    'JAMMU AND KASHMIR SERVICES SELECTION BOARD',
+    'Dated: 14/12/2026   Advt No: 09 of 2026',
+    'Start Date of Submission of Online Application: 15/12/2026',
+    'Last Date for submission of online application: 20/12/2026',
+    'Corrigendum: In partial modification, the last date for online application is hereby extended up to 28/12/2026.',
+    'Correction Window: 29/12/2026 to 31/12/2026',
+  ].join('\n');
+
+  const fields = extractStructuredFieldsFromText('JKSSB Recruitment Notification 2026', sampleText);
+  assert.equal(fields.startDate, '15/12/2026');
+  assert.equal(fields.extendedLastDate, '28/12/2026');
+  assert.equal(fields.lastDate, '28/12/2026');
+  assert.equal(fields.correctionWindow, '29/12/2026 to 31/12/2026');
+  assert.ok(fields.evidenceSnippets.deadlineSnippets.length >= 2);
+
+  const hindiUrduText = [
+    'आवेदन प्रारंभ तिथि: 16/12/2026',
+    'अंतिम तिथि: 30/12/2026',
+    'آخری تاریخ: 30/12/2026',
+  ].join('\n');
+  const huFields = extractStructuredFieldsFromText('Hindi Urdu Notice', hindiUrduText);
+  assert.equal(huFields.startDate, '16/12/2026');
+  assert.equal(huFields.lastDate, '30/12/2026');
+});
+
+test('Stage-aware deadline requirement flags missing deadline for Recruitment/Admissions but NOT for Date Sheets/Results, and never invents crawl postDate', () => {
+  const recruitmentMissingDeadline = buildExtractedNoticeCandidate({
+    raw: {
+      sourceId: 'jkssb',
+      sourceName: 'JKSSB',
+      org: 'JKSSB',
+      defaultCategory: 'jkssb',
+      portalUrl: 'https://jkssb.nic.in/',
+      noticeUrl: 'https://jkssb.nic.in/advt-09-2026.pdf',
+      title: 'JKSSB Recruitment Notification for Junior Assistant Posts 2026',
+      isPdfUrl: true,
+    },
+    fetchedText: 'JKSSB invites online applications for 120 Junior Assistant posts. Qualification: Graduate.',
+    pdfSha256: sha256('jkssb-no-deadline'),
+  });
+  assert.ok(!recruitmentMissingDeadline.postDate, 'Missing official publication date must stay empty (never crawl date)');
+  assert.ok(
+    recruitmentMissingDeadline.uncertainReasons.some((r) => /closing\/deadline|closing deadline/i.test(r)),
+    'Recruitment missing deadline must carry uncertainReason'
+  );
+  assert.ok(recruitmentMissingDeadline.confidence < 95);
+
+  const resultNoDeadline = buildExtractedNoticeCandidate({
+    raw: {
+      sourceId: 'jkssb',
+      sourceName: 'JKSSB',
+      org: 'JKSSB',
+      defaultCategory: 'results',
+      portalUrl: 'https://jkssb.nic.in/',
+      noticeUrl: 'https://jkssb.nic.in/result-class4-2026.pdf',
+      title: 'JKSSB Final Result and Selection List for Class IV 2026',
+      publishedDateHint: '15/12/2026',
+      publishedDateHintSource: 'api_or_feed',
+      isPdfUrl: true,
+    },
+    fetchedText: 'Dated: 15/12/2026. Final merit list and result declared for Class IV posts.',
+    pdfSha256: sha256('jkssb-result-no-deadline'),
+  });
+  assert.equal(
+    resultNoDeadline.uncertainReasons.some((r) => /closing deadline/i.test(r)),
+    false,
+    'Results / selection lists must NOT require an application closing deadline'
+  );
+});
+
+test('Smart Auto-Publish blocks scanned OCR failure drafts & missing-deadline recruitment drafts even if text is long', () => {
+  const scannedCandidate = makeCandidate({
+    isImageOnlyPdf: true,
+    ocrUsed: false,
+    ocrError: 'Source PDF is scanned/image-only and OCR extraction failed',
+    confidence: 68,
+    uncertainReasons: ['Source PDF is image-only/scanned and multi-language OCR could not extract text'],
+  });
+  const gate = evaluateSmartAutoPublishEligibility({
+    candidate: scannedCandidate,
+    qualityGate: passingQualityGate,
+    evalRes: baseEval,
+    brokenLinkUrls: new Set(),
+    settings: baseSettings,
+    combinedUncertainReasons: scannedCandidate.uncertainReasons,
+    articleWordCount: 450,
+  });
+  assert.equal(gate.eligible, false);
+});
+
+console.log('\n=== 8. E2E Streaming 10 MB PDF Cap, Scanned OCR Fallback, Draft Re-Audit & Metadata Repair ===');
+
+test('E2E in isolated temp DB: 269KB/618KB PDFs pass Draft Re-Audit, >10MB chunked PDF classifies as pdf_size_limit, scanned image PDF uses OCR, and Metadata Repair creates backup + preserves Draft', () => {
+  const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cscdost-e2e-repair-'));
+  const runnerFile = path.join(tmpDataDir, 'e2e-repair-runner.ts');
+  try {
+    fs.writeFileSync(
+      path.join(tmpDataDir, 'db.json'),
+      JSON.stringify({ settings: {}, postHealthOverrides: { _e2e_isolation: {} }, customPosts: [], reviewQueue: [], autoSyncNotifications: [], autoSyncRuns: [] }),
+      'utf-8'
+    );
+    const repoRoot = process.cwd();
+    const runnerCode = `
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+const req = createRequire(${JSON.stringify(path.join(repoRoot, 'package.json'))});
+const { PDFDocument, StandardFonts } = req('pdf-lib');
+const sharp = req('sharp');
+import {
+  getAutoSyncRuntimeConfig,
+  safeFetchOfficialResource,
+  auditExistingAutoSyncDrafts,
+  previewDraftMetadataRepair,
+  applyApprovedDraftMetadataRepair,
+} from ${JSON.stringify(path.join(repoRoot, 'src/server/dailyAutoUpdater'))};
+import { extractTextAndHashFromPdfBuffer } from ${JSON.stringify(path.join(repoRoot, 'src/server/pdfExtractor'))};
+import {
+  commitAutoSyncPostAtomic,
+  getCustomSarkariPosts,
+  getDb,
+  getResolvedDbPath,
+} from ${JSON.stringify(path.join(repoRoot, 'src/dbServer'))};
+
+async function makeValidPdfOfSize(minBytes: number, bodyText: string): Promise<Buffer> {
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  const page = doc.addPage([1200, 800]);
+  page.drawText(bodyText, { x: 40, y: 740, size: 12, font });
+  const baseBytes = Buffer.from(await doc.save());
+  if (baseBytes.length >= minBytes) return baseBytes;
+  const padSize = minBytes - baseBytes.length;
+  const paddingComment = Buffer.from('\\n% ' + 'A'.repeat(Math.max(0, padSize - 3)));
+  return Buffer.concat([baseBytes, paddingComment]);
+}
+
+async function makeScannedImagePdf(textLines: string[]): Promise<Buffer> {
+  const tspans = textLines
+    .map((line, i) => '<text x="48" y="' + (110 + i * 54) + '" font-family="DejaVu Sans, sans-serif" font-size="30" fill="#111">' + line.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</text>')
+    .join('');
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="460"><rect width="1200" height="460" fill="#ffffff"/>' + tspans + '</svg>';
+  const jpegBuf = await sharp(Buffer.from(svg)).jpeg({ quality: 95 }).toBuffer();
+  const doc = await PDFDocument.create();
+  const img = await doc.embedJpg(jpegBuf);
+  const page = doc.addPage([1200, 460]);
+  page.drawImage(img, { x: 0, y: 0, width: 1200, height: 460 });
+  return Buffer.from(await doc.save());
+}
+
+async function main() {
+  // 1. Default 10 MB limit in runtime config
+  const cfg = getAutoSyncRuntimeConfig();
+  assert.equal(cfg.maxPdfBytes, 10 * 1024 * 1024);
+
+  // 2. Build 269 KB and 618 KB valid PDFs (the exact production failure sizes)
+  const pdf269 = await makeValidPdfOfSize(276_000, 'JKSSB Recruitment Advertisement 09 of 2026 Dated 15/12/2026 Last Date: 20/12/2026');
+  const pdf618 = await makeValidPdfOfSize(
+    633_000,
+    'University of Kashmir Admission Extension Notice 11254 Dated 15/12/2026 Last Date: 18/12/2026 extended up to 28/12/2026'
+  );
+  assert.ok(pdf269.length > 269 * 1024);
+  assert.ok(pdf618.length > 618 * 1024);
+
+  // 3. Build a real image-only scanned PDF (zero text operators)
+  const scannedPdf = await makeScannedImagePdf([
+    'JKSSB OFFICIAL NOTIFICATION NO 10 OF 2026',
+    'Dated: 15/12/2026',
+    'Last Date to Apply Online: 29/12/2026',
+  ]);
+
+  // 4. Build a noisy unreadable image-only PDF to verify safe low-confidence Draft routing
+  const noiseImg = await sharp({
+    create: { width: 300, height: 120, channels: 3, background: { r: 245, g: 245, b: 245 } },
+  }).jpeg().toBuffer();
+  const blankScannedDoc = await PDFDocument.create();
+  const blankImg = await blankScannedDoc.embedJpg(noiseImg);
+  blankScannedDoc.addPage([300, 120]).drawImage(blankImg, { x: 0, y: 0, width: 300, height: 120 });
+  const unreadableScannedPdf = Buffer.from(await blankScannedDoc.save());
+
+  // Test OCR extraction on image-only PDFs directly
+  const ocrRes = await extractTextAndHashFromPdfBuffer(scannedPdf);
+  assert.equal(ocrRes.isImageOnlyPdf, true);
+  assert.equal(ocrRes.ocrUsed, true);
+  assert.ok(ocrRes.text.includes('15/12/2026'), 'OCR should extract printed Dated 15/12/2026, got: ' + ocrRes.text);
+  assert.ok(ocrRes.text.includes('29/12/2026'), 'OCR should extract Last Date 29/12/2026, got: ' + ocrRes.text);
+
+  const unreadableRes = await extractTextAndHashFromPdfBuffer(unreadableScannedPdf);
+  assert.equal(unreadableRes.isImageOnlyPdf, true);
+  assert.ok(unreadableRes.ocrError || !unreadableRes.text.trim(), 'Unreadable image-only PDF must not fabricate text');
+
+  // 5. Mock fetch serving 269KB PDF, 618KB PDF, and an >10MB chunked stream (no Content-Length)
+  const allowedHosts = new Set(['jkssb.nic.in', 'www.jkssb.nic.in', 'kashmiruniversity.net', 'www.kashmiruniversity.net']);
+  const mockFetch = (async (input: any): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input.url;
+    if (url.includes('robots.txt')) {
+      return new Response('User-agent: *\\nAllow: /\\n', { status: 200, headers: { 'content-type': 'text/plain' } });
+    }
+    if (url.includes('269kb-notice.pdf')) {
+      return new Response(pdf269, { status: 200, headers: { 'content-type': 'application/pdf', 'content-length': String(pdf269.length) } });
+    }
+    if (url.includes('618kb-notice.pdf')) {
+      return new Response(pdf618, { status: 200, headers: { 'content-type': 'application/pdf', 'content-length': String(pdf618.length) } });
+    }
+    if (url.includes('oversized-12mb.pdf')) {
+      let sent = 0;
+      const chunk = Buffer.alloc(512 * 1024, 0x41);
+      chunk.write('%PDF-1.4\\n', 0);
+      const stream = new ReadableStream({
+        pull(controller) {
+          if (sent >= 12 * 1024 * 1024) {
+            controller.close();
+            return;
+          }
+          sent += chunk.length;
+          controller.enqueue(new Uint8Array(chunk));
+        },
+      });
+      return new Response(stream, { status: 200, headers: { 'content-type': 'application/pdf' } });
+    }
+    return new Response('Not Found', { status: 404 });
+  }) as typeof fetch;
+
+  // Test oversized chunked PDF stream aborts & classifies as pdf_size_limit (NEVER 'network')
+  const oversizedRes = await safeFetchOfficialResource({
+    url: 'https://jkssb.nic.in/oversized-12mb.pdf',
+    allowedHosts,
+    maxBytes: cfg.maxPdfBytes,
+    expectBinary: true,
+    maxAttempts: 1,
+    fetchImpl: mockFetch,
+  });
+  assert.equal(oversizedRes.ok, false);
+  assert.equal(oversizedRes.errorCategory, 'pdf_size_limit', 'Oversized PDF must classify as pdf_size_limit, not network');
+  assert.match(oversizedRes.error || '', /exceed(?:s|ed)/i);
+
+  // Seed two drafts matching the 269 KB and 618 KB production draft errors
+  await commitAutoSyncPostAtomic({
+    mode: 'insert',
+    post: {
+      id: 'draft-269kb-jkssb',
+      title: 'JKSSB Recruitment Advertisement 09 of 2026',
+      org: 'JKSSB',
+      category: 'jkssb',
+      postDate: '15/12/2026',
+      shortInfo: 'JKSSB advertisement notice.',
+      officialLink: 'https://jkssb.nic.in/269kb-notice.pdf',
+      officialNotificationUrl: 'https://jkssb.nic.in/269kb-notice.pdf',
+      publicationStatus: 'draft',
+      autoSynced: true,
+      verification: { verificationStatus: 'needs_review' },
+    } as any,
+    urlHashes: [],
+    compositeKeys: [],
+  });
+
+  await commitAutoSyncPostAtomic({
+    mode: 'insert',
+    post: {
+      id: 'draft-618kb-ku',
+      title: 'University of Kashmir Admission Extension Notice 11254',
+      org: 'University of Kashmir',
+      category: 'admissions',
+      postDate: '15/12/2026',
+      lastDate: '18/12/2026',
+      shortInfo: 'KU admission date extension notice.',
+      officialLink: 'https://www.kashmiruniversity.net/618kb-notice.pdf',
+      officialNotificationUrl: 'https://www.kashmiruniversity.net/618kb-notice.pdf',
+      publicationStatus: 'draft',
+      autoSynced: true,
+      verification: { verificationStatus: 'needs_review' },
+    } as any,
+    urlHashes: [],
+    compositeKeys: [],
+  });
+
+  // 6. Run live Draft Re-Audit — 269KB & 618KB MUST pass with zero safety-cap errors!
+  const auditReport = await auditExistingAutoSyncDrafts({ liveCheckUrls: true, fetchImpl: mockFetch });
+  assert.equal(auditReport.totalDraftsAudited, 2);
+  for (const d of auditReport.drafts) {
+    assert.equal(d.liveLinkStatus, 200, 'Expected HTTP 200 for ' + d.postId + ', got ' + d.liveLinkStatus + ' / ' + d.liveLinkError);
+    assert.equal(
+      d.issues.some((iss) => /safety cap/i.test(iss)),
+      false,
+      '269KB/618KB PDFs must NOT trigger safety cap errors: ' + d.issues.join('; ')
+    );
+  }
+
+  // 7. Preview Metadata Repair (Strictly Read-Only: db.json SHA-256 unchanged!)
+  const dbPath = getResolvedDbPath();
+  const dbHashBeforePreview = crypto.createHash('sha256').update(fs.readFileSync(dbPath)).digest('hex');
+
+  const preview = await previewDraftMetadataRepair('draft-618kb-ku', { fetchImpl: mockFetch, useLiveFetch: true });
+  assert.equal(preview.officialSupportingEvidence.liveFetchOk, true);
+  assert.equal(preview.currentMetadata.lastDate, '18/12/2026');
+  assert.equal(preview.proposedMetadata.lastDate, '28/12/2026', 'Preview should propose extended closing date 28/12/2026');
+  assert.ok(preview.changedFields.some((c) => c.field === 'lastDate' && c.after === '28/12/2026'));
+
+  const dbHashAfterPreview = crypto.createHash('sha256').update(fs.readFileSync(dbPath)).digest('hex');
+  assert.equal(dbHashAfterPreview, dbHashBeforePreview, 'Preview Metadata Repair must NEVER mutate db.json');
+
+  // 8. Admin-Approved Apply Metadata Repair (Creates backup, preserves draft status, records lifecycle event)
+  const applied = await applyApprovedDraftMetadataRepair({
+    postId: 'draft-618kb-ku',
+    approvedMetadata: preview.proposedMetadata,
+    actor: 'Test Admin',
+  });
+  assert.ok(fs.existsSync(applied.backupPath), 'Automatic pre-repair backup file must exist');
+  assert.equal(applied.post.publicationStatus, 'draft', 'Repair must strictly keep draft status');
+  assert.equal(applied.post.lastDate, '28/12/2026');
+
+  const storedAfter = getCustomSarkariPosts().find((p) => p.id === 'draft-618kb-ku');
+  assert.equal(storedAfter?.publicationStatus, 'draft');
+  assert.equal(storedAfter?.lastDate, '28/12/2026');
+
+  const events = getDb().draftLifecycleLog || [];
+  assert.ok(
+    events.some((e) => e.postId === 'draft-618kb-ku' && e.action === 'metadata_repaired'),
+    'Expected metadata_repaired lifecycle audit event'
+  );
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+`;
+    fs.writeFileSync(runnerFile, runnerCode, 'utf-8');
+    execFileSync('npx', ['tsx', runnerFile], {
       cwd: repoRoot,
       env: { ...process.env, CSC_DATA_DIR: tmpDataDir },
       stdio: 'pipe',

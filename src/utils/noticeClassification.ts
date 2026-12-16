@@ -194,22 +194,22 @@ const GENERIC_UNCLEAR_NOTIFICATION_RE =
 
 const HARD_VENDOR_BID_OR_LICENCE_PATTERNS: Array<{ label: string; re: RegExp }> = [
   { label: 'Red Hat / Linux server licence renewal', re: /\b(red\s*hat\s+enterprise\s+linux|rhel\s+licen[cs]e|red\s*hat\s+licen[cs]e)\b/i },
-  { label: 'Software / server licence renewal', re: /\b((?:software|server|it|antivirus|firewall|cloud|ssl|microsoft|oracle|sap|vmware|cisco|endpoint|database)\s+licen[cs]e(?:\s+renewal)?|licen[cs]e\s+renewal|subscription\s+renewal\s+for\s+(?:software|server|cloud|it|portal))\b/i },
+  { label: 'Software / server licence renewal', re: /\b((?:software|server|it|antivirus|firewall|cloud|ssl|microsoft|oracle|sap|vmware|cisco|endpoint|database|adobe|zoom|saas)\s+licen[cs]e(?:\s+renewal)?|licen[cs]e\s+renewal|renewal\s+of\s+(?:software|server|cloud|it|oracle|microsoft|red\s*hat|antivirus|.*\s+)?licen[cs]e(?:s)?|subscription\s+renewal\s+for\s+(?:software|server|cloud|it|portal))\b/i },
   { label: 'RFP (Request for Proposal)', re: /\b(rfp|request\s+for\s+proposal(?:s)?)\b/i },
   { label: 'RFQ (Request for Quotation)', re: /\b(rfq|request\s+for\s+quotation(?:s)?)\b/i },
   { label: 'EOI (Expression of Interest)', re: /\b(eoi|expression\s+of\s+interest)\b/i },
-  { label: 'NIT / NIQ / Tender notice', re: /\b(e-?tenders?|notice\s+inviting\s+(?:e-?)?(?:tender|quotation|bid|proposal)|tender\s+(?:notice|document|enquiry|inquiry|invitation|corrigendum|extension|cancellation|for\s+)|e-?nit\b|\bniq\b|sealed\s+(?:bids?|tenders?|quotations?)|e-?procurement|\bgem\s+bid\b|quotations?\s+(?:are\s+)?invited|inviting\s+(?:sealed\s+)?(?:tenders?|quotations?|bids?|proposals?))\b/i },
-  { label: 'Vendor registration / empanelment', re: /\b(vendor\s+(?:registration|empanelment|selection|onboarding|enlistment)|empanelment\s+of\s+(?:vendors?|agencies|firms?|suppliers?|printers?|service\s+providers?|contractors?|consultants?))\b/i },
-  { label: 'Equipment / hardware / IT procurement', re: /\b((?:procurement|purchase|supply(?:\s+and|\s*&)?\s*(?:installation|commissioning|delivery|maintenance)|hiring)\s+of\s+(?:hardware|software|equipment|servers?|computers?|desktops?|laptops?|printers?|scanners?|ups|furniture|stationery|vehicles?|goods|it\s+infrastructure|networking|cctv|air\s+conditioners?|consumables|catering|housekeeping|security\s+services?))\b/i },
-  { label: 'Annual Maintenance Contract (AMC)', re: /\b(annual\s+maintenance\s+contract|\bamc\s+(?:for|of)\b|comprehensive\s+maintenance\s+contract|\bcmc\s+(?:for|of)\b)\b/i },
-  { label: 'Administrative outsourcing / auction / disposal', re: /\b(outsourcing\s+of\s+(?:housekeeping|security|catering|printing|transport|cleaning|facility\s+management)|disposal\s+of\s+(?:scrap|unserviceable|obsolete)|e-?auction\s+notice|auction\s+of\s+(?:scrap|vehicles?|condemned))\b/i },
+  { label: 'NIT / NIQ / Tender notice', re: /\b(e-?tenders?|notice\s+inviting\s+(?:e-?)?(?:tender|quotation|bid|proposal)|limited\s+tender|open\s+tender|global\s+tender|single\s+tender|tender\s+(?:notice|document|enquiry|inquiry|invitation|corrigendum|extension|cancellation|for\s+)|e-?nit\b|\bniq\b|sealed\s+(?:bids?|tenders?|quotations?)|e-?procurement|\bgem\s*(?:bid|tender|custom\s+bid)\b|quotations?\s+(?:are\s+)?invited|inviting\s+(?:sealed\s+)?(?:tenders?|quotations?|bids?|proposals?))\b/i },
+  { label: 'Vendor registration / empanelment', re: /\b(vendor\s+(?:registration|empanelment|selection|onboarding|enlistment)|empanelment\s+of\s+(?:vendors?|agencies|firms?|suppliers?|printers?|service\s+providers?|contractors?|consultants?|chartered\s+accountants?))\b/i },
+  { label: 'Equipment / hardware / IT procurement', re: /\b((?:procurement|purchase|supply(?:\s+and|\s*&)?\s*(?:installation|commissioning|delivery|maintenance)|hiring)\s+of\s+(?:hardware|software|equipment|servers?|computers?|desktops?|laptops?|printers?|scanners?|ups|furniture|stationery|vehicles?|goods|it\s+infrastructure|networking|cctv|air\s+conditioners?|consumables|catering|housekeeping|security\s+services?|manpower\s+agency|security\s+agency))\b/i },
+  { label: 'Annual Maintenance Contract / Rate Contract', re: /\b(annual\s+maintenance\s+contract|\bamc\s+(?:for|of)\b|comprehensive\s+maintenance\s+contract|\bcmc\s+(?:for|of)\b|annual\s+rate\s+contract|rate\s+contract\s+(?:for|of))\b/i },
+  { label: 'Administrative outsourcing / auction / disposal', re: /\b(outsourcing\s+of\s+(?:housekeeping|security|catering|printing|transport|cleaning|facility\s+management|manpower)|disposal\s+of\s+(?:scrap|unserviceable|obsolete)|e-?auction\s+notice|auction\s+of\s+(?:scrap|vehicles?|condemned))\b/i },
 ];
 
 const SOFT_PROCUREMENT_RE =
-  /\b(tenders?|quotations?|procurement|vendors?|suppliers?|empanelment|bidders?|earnest\s+money\s+deposit|\bemd\b|\bboq\b|bill\s+of\s+quantities|pre[\s-]?bid\s+meeting|technical\s+bid|financial\s+bid|commercial\s+bid|rate\s+contract|work\s+order|bid\s+document)\b/i;
+  /\b(tenders?|quotations?|procurement|vendors?|suppliers?|empanelment|bidders?|earnest\s+money\s+deposit|\bemd\b|\bboq\b|bill\s+of\s+quantities|pre[\s-]?bid\s+meeting|technical\s+bid|financial\s+bid|commercial\s+bid|rate\s+contract|work\s+order|bid\s+document|gem\s+portal)\b/i;
 
 const PROCUREMENT_URL_PATH_RE =
-  /(?:^|\/)(?:tenders?|e-?tenders?|rfp|rfq|eoi|procurement|quotations?|vendors?|empanelment|bid-?documents?)(?:\/|[-_.]|$)/i;
+  /(?:^|\/)(?:tenders?|e-?tenders?|rfp|rfq|eoi|nit|niq|procurement|quotations?|vendors?|empanelment|bid-?documents?)(?:\/|[-_.]|$)/i;
 
 const CLEAR_RECRUITMENT_OR_EXAM_SIGNAL_RE =
   /\b(recruitment\s+(?:of|for|notification|exam|drive|advertisement|process)|vacanc(?:y|ies)|walk[\s-]?in[\s-]?interview|admit\s*card|hall\s*ticket|call\s*letter|answer\s*key|merit\s*list|selection\s*list|exam(?:ination)?\s+(?:result|schedule|form|date\s*sheet)|date\s*sheet|admission\s+(?:notice|notification|form|counselling)|scholarship|fellowship|apprenticeship|engagement\s+of\s+(?:candidates|apprentices|contractual\s+staff|faculty|lecturers?|assistant\s+professors?)|post(?:s)?\s+of\s+(?:procurement\s+officer|tender\s+assistant|purchase\s+officer|manager|clerk|officer|assistant|engineer|specialist|probationary\s+officer))\b/i;

@@ -29,6 +29,9 @@ import {
   Lock,
   PauseCircle,
   ClipboardCheck,
+  Wrench,
+  Eye,
+  X,
 } from 'lucide-react';
 
 function getStaffAuthHeaders(includeJson = false): Record<string, string> {
@@ -204,6 +207,10 @@ function formatErrorCategoryLabel(cat?: string): string {
       return 'HTTP 403 / WAF';
     case 'http_error':
       return 'HTTP ERROR';
+    case 'pdf_size_limit':
+      return 'PDF > SIZE LIMIT';
+    case 'ocr_failed':
+      return 'OCR FAILED';
     case 'robots':
       return 'ROBOTS.TXT';
     case 'empty_js_shell':
@@ -318,6 +325,9 @@ export default function AdminAutoSyncPanel() {
   const [runningDraftAudit, setRunningDraftAudit] = useState(false);
   const [repairingCategories, setRepairingCategories] = useState(false);
   const [draftAuditLiveCheck, setDraftAuditLiveCheck] = useState(false);
+  const [repairPreviewingId, setRepairPreviewingId] = useState<string | null>(null);
+  const [repairPreview, setRepairPreview] = useState<any>(null);
+  const [applyingRepair, setApplyingRepair] = useState(false);
   const [reconciliationReport, setReconciliationReport] = useState<any>(null);
   const [loadingReconciliation, setLoadingReconciliation] = useState(false);
   const [reconciliationFilter, setReconciliationFilter] = useState<
@@ -661,6 +671,56 @@ export default function AdminAutoSyncPanel() {
     setRepairingCategories(false);
   };
 
+  const previewDraftRepair = async (postId: string) => {
+    setRepairPreviewingId(postId);
+    setBanner(null);
+    const result = await safeFetchApiJson(
+      `/api/staff/auto-sync/draft-audit/${encodeURIComponent(postId)}/repair-preview`,
+      {
+        method: 'POST',
+        headers: getStaffAuthHeaders(true),
+        body: JSON.stringify({ liveFetch: true }),
+      }
+    );
+    if (result.ok && result.data?.success && result.data?.preview) {
+      setRepairPreview(result.data.preview);
+    } else {
+      setBanner({ type: 'error', text: result.error || 'Failed to generate metadata repair preview.' });
+    }
+    setRepairPreviewingId(null);
+  };
+
+  const applyDraftRepair = async () => {
+    if (!repairPreview?.postId || !repairPreview?.proposedMetadata) return;
+    setApplyingRepair(true);
+    setBanner(null);
+    const result = await safeFetchApiJson(
+      `/api/staff/auto-sync/draft-audit/${encodeURIComponent(repairPreview.postId)}/repair-apply`,
+      {
+        method: 'POST',
+        headers: getStaffAuthHeaders(true),
+        body: JSON.stringify({
+          approve: true,
+          proposedMetadata: repairPreview.proposedMetadata,
+          proposalToken: repairPreview.proposalToken,
+        }),
+      }
+    );
+    if (result.ok && result.data?.success) {
+      const changed = Array.isArray(result.data.updatedFields) ? result.data.updatedFields : [];
+      setBanner({
+        type: 'success',
+        text: `Approved metadata repair applied to draft "${repairPreview.postId}" (automatic backup created; status preserved as Draft; ${changed.length} field(s) updated: ${changed.join(', ') || 'verified'}).`,
+      });
+      setRepairPreview(null);
+      await runDraftReAudit(draftAuditLiveCheck);
+      await loadStatus(true);
+    } else {
+      setBanner({ type: 'error', text: result.error || 'Failed to apply approved metadata repair.' });
+    }
+    setApplyingRepair(false);
+  };
+
   const publishDraft = async (postId: string) => {
     setPublishingDraftId(postId);
     setBanner(null);
@@ -882,6 +942,9 @@ export default function AdminAutoSyncPanel() {
             <div className="text-[10.5px] font-mono text-slate-500 shrink-0">
               Timeout: {Math.round(statusData.runtimeConfig.timeoutMs / 1000)}s &bull; Batch/Concurrency:{' '}
               {statusData.runtimeConfig.concurrency} &bull; Retries: {statusData.runtimeConfig.maxRetries}
+              {statusData.runtimeConfig.maxPdfBytes
+                ? ` • PDF Cap: ${Math.round(statusData.runtimeConfig.maxPdfBytes / (1024 * 1024))} MB`
+                : ''}
               {statusData?.tlsDiagnostics?.verifiedTotalCaCount
                 ? ` • TLS CAs: ${statusData.tlsDiagnostics.verifiedTotalCaCount} verified`
                 : ''}
@@ -1627,6 +1690,183 @@ export default function AdminAutoSyncPanel() {
                     </div>
                   )}
 
+                  {repairPreview && (
+                    <div className="p-4 rounded-2xl border-2 border-blue-300 bg-blue-50/40 space-y-3 text-xs">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="px-2 py-0.5 rounded bg-blue-700 text-white text-[10px] font-bold uppercase tracking-wide flex items-center gap-1">
+                              <Wrench className="w-3 h-3" />
+                              Preview Metadata Repair
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-white border border-blue-200 text-blue-900 text-[10px] font-bold">
+                              Confidence: {repairPreview.confidence ?? 0}%
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 text-[10px] font-semibold">
+                              Auto-Backup Before Apply • Keeps Draft
+                            </span>
+                          </div>
+                          <h4 className="text-sm font-extrabold text-[#102A43] pt-1">{repairPreview.draftTitle}</h4>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setRepairPreview(null)}
+                          className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-500 hover:text-slate-800 cursor-pointer"
+                          title="Close Repair Preview"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      {(repairPreview.isProcurementWarning || repairPreview.isFalsePositiveWarning) && (
+                        <div className="p-2.5 rounded-xl bg-rose-50 border border-rose-300 text-rose-950 flex items-start gap-2">
+                          <ShieldAlert className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                          <div>
+                            <div className="font-bold">
+                              {repairPreview.isProcurementWarning
+                                ? 'Procurement / Vendor Tender Notice Detected'
+                                : 'False-Positive / Non-Recruitment Notice Detected'}
+                            </div>
+                            <div className="text-[11px] mt-0.5">
+                              {repairPreview.procurementReason || repairPreview.falsePositiveReason}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {Array.isArray(repairPreview.unresolvedIssues) && repairPreview.unresolvedIssues.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-950 space-y-1">
+                          <div className="font-bold text-[11px] uppercase tracking-wide text-amber-900">
+                            Unresolved Issues ({repairPreview.unresolvedIssues.length})
+                          </div>
+                          <ul className="list-disc pl-4 text-[11px] space-y-0.5">
+                            {repairPreview.unresolvedIssues.map((iss: string, idx: number) => (
+                              <li key={idx}>{iss}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
+                        <table className="w-full text-left border-collapse text-[11px]">
+                          <thead>
+                            <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[10px]">
+                              <th className="py-2 px-3 font-bold">Field</th>
+                              <th className="py-2 px-3 font-bold">Current Metadata</th>
+                              <th className="py-2 px-3 font-bold">Proposed Metadata</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {Array.isArray(repairPreview.changedFields) && repairPreview.changedFields.length > 0 ? (
+                              repairPreview.changedFields.map((ch: any) => (
+                                <tr key={ch.field} className="bg-amber-50/40">
+                                  <td className="py-2 px-3 font-semibold text-[#102A43] whitespace-nowrap">{ch.label}</td>
+                                  <td className="py-2 px-3 text-slate-600 break-words">{ch.before}</td>
+                                  <td className="py-2 px-3 font-bold text-emerald-900 break-words">{ch.after}</td>
+                                </tr>
+                              ))
+                            ) : (
+                              <tr>
+                                <td colSpan={3} className="py-3 px-3 text-center text-slate-500">
+                                  No metadata field changes proposed from the latest evidence inspection.
+                                </td>
+                              </tr>
+                            )}
+                            <tr className="bg-slate-50/60">
+                              <td className="py-1.5 px-3 font-semibold text-slate-600">Summary Check</td>
+                              <td className="py-1.5 px-3 font-mono text-[10.5px] text-slate-600">
+                                Post: {repairPreview.currentMetadata?.postDate || '—'} | Close: {repairPreview.currentMetadata?.lastDate || '—'} | Cat: {repairPreview.currentMetadata?.category || '—'}
+                              </td>
+                              <td className="py-1.5 px-3 font-mono text-[10.5px] text-[#102A43]">
+                                Post: {repairPreview.proposedMetadata?.postDate || '—'} | Close: {repairPreview.proposedMetadata?.lastDate || '—'} | Cat: {repairPreview.proposedMetadata?.category || '—'}
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+
+                      {repairPreview.officialSupportingEvidence && (
+                        <div className="p-3 rounded-xl border border-slate-200 bg-white space-y-1.5 text-[11px]">
+                          <div className="font-bold text-[#102A43] flex flex-wrap items-center justify-between gap-2">
+                            <span>Official Supporting Evidence</span>
+                            <span className="font-mono text-[10px] text-slate-500">
+                              Method: {repairPreview.officialSupportingEvidence.extractionMethod || 'stored'}
+                              {repairPreview.officialSupportingEvidence.ocrUsed
+                                ? ` • OCR (${(repairPreview.officialSupportingEvidence.ocrLanguages || []).join('+') || 'eng+hin+urd'}, ${repairPreview.officialSupportingEvidence.ocrConfidence ?? '?'}%)`
+                                : ''}
+                              {repairPreview.officialSupportingEvidence.fetchStatus
+                                ? ` • HTTP ${repairPreview.officialSupportingEvidence.fetchStatus}`
+                                : ''}
+                            </span>
+                          </div>
+                          {repairPreview.officialSupportingEvidence.fetchError && (
+                            <div className="text-rose-700 font-semibold">
+                              Fetch Diagnostic ({formatErrorCategoryLabel(repairPreview.officialSupportingEvidence.fetchErrorCategory)}):{' '}
+                              {repairPreview.officialSupportingEvidence.fetchError}
+                            </div>
+                          )}
+                          {repairPreview.officialSupportingEvidence.classificationReason && (
+                            <div className="text-slate-700">
+                              <strong>Classification Evidence:</strong> {repairPreview.officialSupportingEvidence.classificationReason}
+                            </div>
+                          )}
+                          {Array.isArray(repairPreview.officialSupportingEvidence.publicationDateSnippets) &&
+                            repairPreview.officialSupportingEvidence.publicationDateSnippets.length > 0 && (
+                              <div className="text-slate-700">
+                                <strong>Date Evidence:</strong>{' '}
+                                <span className="font-mono text-[10.5px]">
+                                  {repairPreview.officialSupportingEvidence.publicationDateSnippets.join(' | ')}
+                                </span>
+                              </div>
+                            )}
+                          {Array.isArray(repairPreview.officialSupportingEvidence.deadlineSnippets) &&
+                            repairPreview.officialSupportingEvidence.deadlineSnippets.length > 0 && (
+                              <div className="text-slate-700">
+                                <strong>Deadline Evidence:</strong>{' '}
+                                <span className="font-mono text-[10.5px]">
+                                  {repairPreview.officialSupportingEvidence.deadlineSnippets.join(' | ')}
+                                </span>
+                              </div>
+                            )}
+                          {repairPreview.officialSupportingEvidence.pdfSha256 && (
+                            <div className="text-[10px] font-mono text-slate-500">
+                              PDF SHA-256: {repairPreview.officialSupportingEvidence.pdfSha256}
+                            </div>
+                          )}
+                          {repairPreview.officialSupportingEvidence.sourceExcerpt && (
+                            <pre className="p-2 rounded-lg bg-slate-50 border border-slate-200 text-[10px] text-slate-700 whitespace-pre-wrap max-h-28 overflow-y-auto font-mono">
+                              {repairPreview.officialSupportingEvidence.sourceExcerpt}
+                            </pre>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setRepairPreview(null)}
+                          disabled={applyingRepair}
+                          className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={applyDraftRepair}
+                          disabled={applyingRepair}
+                          className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {applyingRepair ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>Approve & Apply Repair (Backup + Keep Draft)</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   <div className="space-y-2 max-h-96 overflow-y-auto">
                     {(!draftAuditReport.drafts || draftAuditReport.drafts.length === 0) ? (
                       <p className="text-xs text-slate-400 py-5 text-center">No drafts currently exist in persistent storage.</p>
@@ -1685,7 +1925,20 @@ export default function AdminAutoSyncPanel() {
                                 </ul>
                               )}
                             </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                disabled={repairPreviewingId === d.postId || applyingRepair}
+                                onClick={() => previewDraftRepair(d.postId)}
+                                className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-900 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                              >
+                                {repairPreviewingId === d.postId ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : (
+                                  <Eye className="w-3 h-3" />
+                                )}
+                                <span>Preview Repair</span>
+                              </button>
                               {isSafeHttpUrl(d.officialUrl) && (
                                 <a
                                   href={d.officialUrl}

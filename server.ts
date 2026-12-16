@@ -307,7 +307,10 @@ import {
   getActiveOrLatestAutoSyncJobs,
   formatAutoSyncTriggerLabel,
   handleScheduledTriggerWithOverlap,
-  auditExistingAutoSyncDrafts
+  auditExistingAutoSyncDrafts,
+  previewDraftMetadataRepair,
+  applyApprovedDraftMetadataRepair,
+  type DraftRepairMetadataSnapshot
 } from './src/server/dailyAutoUpdater';
 import { getAllVerifiedPortalSources } from './src/server/portalSources';
 import { getTrustedTlsDiagnosticsSummary } from './src/server/tlsTrust';
@@ -5594,6 +5597,68 @@ app.get('/api/staff/auto-sync/draft-audit', authenticateAdmin, async (req: Reque
     return res.status(200).json({ success: true, report });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Failed to audit existing drafts' });
+  }
+});
+
+app.post('/api/staff/auto-sync/draft-audit/:postId/repair-preview', authenticateAdmin, async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  try {
+    const postId = String(req.params.postId || '').trim();
+    if (!postId || postId.length > 160 || /[\\/]/.test(postId)) {
+      return res.status(400).json({ success: false, error: 'Invalid draft postId.' });
+    }
+    const useLiveFetch = req.body?.liveFetch !== false;
+    const preview = await previewDraftMetadataRepair(postId, { useLiveFetch });
+    return res.status(200).json({ success: true, preview });
+  } catch (err: any) {
+    const msg = err?.message || 'Failed to preview draft metadata repair';
+    const isNotFound = /not found/i.test(msg);
+    return res.status(isNotFound ? 404 : 500).json({ success: false, error: msg });
+  }
+});
+
+app.post('/api/staff/auto-sync/draft-audit/:postId/repair-apply', authenticateAdmin, async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  try {
+    const postId = String(req.params.postId || '').trim();
+    if (!postId || postId.length > 160 || /[\\/]/.test(postId)) {
+      return res.status(400).json({ success: false, error: 'Invalid draft postId.' });
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    if (body.approve !== true) {
+      return res.status(400).json({
+        success: false,
+        error: 'Explicit admin approval (approve: true) is required before applying metadata repairs.',
+      });
+    }
+    if (!body.proposedMetadata || typeof body.proposedMetadata !== 'object') {
+      return res.status(400).json({
+        success: false,
+        error: 'Approved proposedMetadata payload is required.',
+      });
+    }
+    const actor =
+      typeof (req as any).adminUser === 'string' && (req as any).adminUser.trim()
+        ? (req as any).adminUser.trim()
+        : 'Staff Admin';
+    const result = await applyApprovedDraftMetadataRepair({
+      postId,
+      approvedMetadata: body.proposedMetadata as Partial<DraftRepairMetadataSnapshot>,
+      actor,
+    });
+    invalidatePublicCaches('draft-metadata-repair');
+    return res.status(200).json({
+      success: true,
+      post: result.post,
+      backupPath: maskServerPathForDisplay(result.backupPath),
+      updatedFields: result.updatedFields,
+    });
+  } catch (err: any) {
+    const msg = err?.message || 'Failed to apply approved draft metadata repair';
+    const isNotFound = /not found/i.test(msg);
+    return res.status(isNotFound ? 404 : 500).json({ success: false, error: msg });
   }
 });
 

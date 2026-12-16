@@ -247,7 +247,7 @@ export interface DraftLifecycleEvent {
   title: string;
   org?: string;
   category?: string;
-  action: 'published' | 'deleted' | 'archived' | 'merged' | 'dismissed' | 'restored';
+  action: 'published' | 'deleted' | 'archived' | 'merged' | 'dismissed' | 'restored' | 'metadata_repaired';
   previousStatus?: string;
   newStatus?: string;
   timestamp: string;
@@ -3003,6 +3003,9 @@ export interface AutoSyncHttpCacheEntry {
   pdfCreationDate?: string;
   isImageOnlyPdf?: boolean;
   ocrUsed?: boolean;
+  ocrConfidence?: number;
+  ocrLanguages?: string[];
+  ocrError?: string;
   extractedTextSnippet?: string;
   checkedAt: string;
 }
@@ -3102,6 +3105,8 @@ export type AutoSyncErrorCategory =
   | 'tls'
   | 'timeout'
   | 'network'
+  | 'pdf_size_limit'
+  | 'ocr_failed'
   | 'http_restricted'
   | 'http_error'
   | 'robots'

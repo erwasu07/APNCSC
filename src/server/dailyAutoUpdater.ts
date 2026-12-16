@@ -1,4 +1,8 @@
 import {
+  getDb,
+  saveDb,
+  withAutoSyncDbLock,
+  recordDraftLifecycleEvent,
   getAutoSyncSettings,
   getAutoSyncState,
   saveAutoSyncState,
@@ -59,6 +63,9 @@ import {
 import {
   buildExtractedNoticeCandidate,
   extractTextAndHashFromPdfBuffer,
+  extractStructuredFieldsFromText,
+  extractStrictPublicationDate,
+  extractAdvertisementNumber,
   classifyNoticeStageAndType,
   stripHtmlToCleanText,
   stripNonPublicationDatePhrases,
@@ -94,13 +101,20 @@ import {
   fetchWithTrustedTls,
   attemptVerifiedAiaIntermediateResolution,
 } from './tlsTrust';
+import crypto from 'crypto';
 
 // Transparent, honest updater User-Agent without URL pattern (avoids false WAF blocks on NIC S3WaaS / UPSC while respecting robots.txt)
 const USER_AGENT = 'CSCDost-OfficialUpdater/4.0';
 const MAX_HTML_BYTES = 5_000_000; // 5 MB cap (supports IGNOU /announcements/0?nav=6 & large official notice tables)
-const MAX_PDF_BYTES = 8_000_000;  // 8 MB cap
+export const DEFAULT_AUTO_SYNC_MAX_PDF_BYTES = 10 * 1024 * 1024; // 10 MB bounded PDF limit per file
 const ROBOTS_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
 const PER_PORTAL_DETAIL_BUDGET_MS = 35_000; // Cap per-portal detail fetch time so 1 slow server never stalls a run
+
+export function getAutoSyncMaxPdfBytes(): number {
+  const raw = Number(process.env.AUTO_SYNC_MAX_PDF_BYTES || String(DEFAULT_AUTO_SYNC_MAX_PDF_BYTES));
+  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_AUTO_SYNC_MAX_PDF_BYTES;
+  return Math.max(1_048_576, Math.min(25 * 1024 * 1024, Math.round(raw)));
+}
 
 export function formatAutoSyncTriggerLabel(trigger: AutoSyncTriggerType | string | undefined): string {
   switch (trigger) {
@@ -122,6 +136,7 @@ export function getAutoSyncRuntimeConfig(): {
   timeoutMs: number;
   concurrency: number;
   maxRetries: number;
+  maxPdfBytes: number;
 } {
   const rawTimeout = Number(process.env.AUTO_SYNC_TIMEOUT_MS || '18000');
   const rawConcurrency = Number(process.env.AUTO_SYNC_CONCURRENCY || '8');
@@ -130,6 +145,7 @@ export function getAutoSyncRuntimeConfig(): {
     timeoutMs: Number.isFinite(rawTimeout) ? Math.max(5000, Math.min(45000, Math.round(rawTimeout))) : 18000,
     concurrency: Number.isFinite(rawConcurrency) ? Math.max(1, Math.min(10, Math.round(rawConcurrency))) : 8,
     maxRetries: Number.isFinite(rawRetries) ? Math.max(1, Math.min(5, Math.round(rawRetries))) : 2,
+    maxPdfBytes: getAutoSyncMaxPdfBytes(),
   };
 }
 
@@ -323,6 +339,21 @@ export function formatDetailedFetchError(
   const combinedMsg = chain.map((c) => `${c.code && !/^\d+$/.test(c.code) ? `[${c.code}] ` : ''}${c.message || ''}`).join(' | ');
   const underlyingCause = sanitizeAlertLogText(combinedMsg || 'Unknown network error').slice(0, 260);
   const primaryCode = allCodes.find((c) => c !== 'UND_ERR_ABORTED' && c !== 'ABORT_ERR') || allCodes[0] || '';
+
+  // 0. Bounded PDF / Payload Size Limit (NEVER classify oversized downloads as network errors!)
+  if (
+    err?.__cscCapExceeded ||
+    allCodes.includes('ERR_PAYLOAD_TOO_LARGE') ||
+    /payload\s+exceeds\s+safety|exceeded\s+\d+\s*kb\s+safety|pdf\/payload\s+size/i.test(combinedMsg)
+  ) {
+    return {
+      category: 'pdf_size_limit',
+      summary: sanitizeAlertLogText(err?.message || `PDF/payload from ${host} exceeded configured size limit`),
+      underlyingCause,
+      retryable: false,
+      ipv4Candidate: false,
+    };
+  }
 
   // 1. Timeout / Abort
   if (
@@ -738,19 +769,69 @@ async function safeFetchOfficialResource(params: {
 
             if (resStatus >= 200 && resStatus < 300) {
               if (resContentLength > params.maxBytes) {
-                throw Object.assign(new Error(`Payload exceeds safety cap (${Math.round(resContentLength / 1024)} KB)`), {
-                  __cscCapExceeded: true,
-                  __cscStatus: resStatus,
-                });
-              }
-              const arrBuf = await res.arrayBuffer();
-              if (arrBuf.byteLength > params.maxBytes) {
+                if (res.body && typeof res.body.cancel === 'function') {
+                  await res.body.cancel().catch(() => {});
+                }
                 throw Object.assign(
-                  new Error(`Downloaded payload exceeded ${Math.round(params.maxBytes / 1024)} KB safety cap`),
-                  { __cscCapExceeded: true, __cscStatus: resStatus }
+                  new Error(
+                    `PDF/payload size (${Math.round(resContentLength / 1024)} KB) exceeds ${Math.round(params.maxBytes / 1024)} KB safety limit`
+                  ),
+                  {
+                    code: 'ERR_PAYLOAD_TOO_LARGE',
+                    __cscCapExceeded: true,
+                    __cscStatus: resStatus,
+                  }
                 );
               }
-              resBuffer = Buffer.from(arrBuf);
+              if (res.body && typeof res.body.getReader === 'function') {
+                const reader = res.body.getReader();
+                const chunks: Buffer[] = [];
+                let receivedBytes = 0;
+                try {
+                  while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    if (value && value.byteLength > 0) {
+                      receivedBytes += value.byteLength;
+                      if (receivedBytes > params.maxBytes) {
+                        await reader.cancel().catch(() => {});
+                        controller.abort();
+                        throw Object.assign(
+                          new Error(
+                            `Downloaded PDF/payload (${Math.round(receivedBytes / 1024)} KB+) exceeded ${Math.round(params.maxBytes / 1024)} KB safety limit`
+                          ),
+                          {
+                            code: 'ERR_PAYLOAD_TOO_LARGE',
+                            __cscCapExceeded: true,
+                            __cscStatus: resStatus,
+                          }
+                        );
+                      }
+                      chunks.push(Buffer.from(value));
+                    }
+                  }
+                } finally {
+                  try {
+                    reader.releaseLock();
+                  } catch {}
+                }
+                resBuffer = Buffer.concat(chunks);
+              } else {
+                const arrBuf = await res.arrayBuffer();
+                if (arrBuf.byteLength > params.maxBytes) {
+                  throw Object.assign(
+                    new Error(
+                      `Downloaded PDF/payload (${Math.round(arrBuf.byteLength / 1024)} KB) exceeded ${Math.round(params.maxBytes / 1024)} KB safety limit`
+                    ),
+                    {
+                      code: 'ERR_PAYLOAD_TOO_LARGE',
+                      __cscCapExceeded: true,
+                      __cscStatus: resStatus,
+                    }
+                  );
+                }
+                resBuffer = Buffer.from(arrBuf);
+              }
             }
           } catch (innerErr: any) {
             clearTimeout(timer);
@@ -761,13 +842,14 @@ async function safeFetchOfficialResource(params: {
         try {
           await withDomainConcurrencySlot(currentUrl, runNetworkCall);
         } catch (fetchErr: any) {
-          if (fetchErr?.__cscCapExceeded) {
+          if (fetchErr?.__cscCapExceeded || fetchErr?.code === 'ERR_PAYLOAD_TOO_LARGE') {
             return {
               ok: false,
               status: fetchErr.__cscStatus || 200,
               finalUrl: currentUrl,
               attempts: attempt,
-              errorCategory: 'http_error',
+              errorCategory: 'pdf_size_limit',
+              underlyingCause: fetchErr.message,
               error: fetchErr.message,
             };
           }
@@ -1040,6 +1122,17 @@ async function safeFetchOfficialResource(params: {
           usedFreshSocketRetry,
         };
       }
+      return {
+        ok: false,
+        status: lastStatus || 302,
+        finalUrl: currentUrl,
+        attempts: attempt,
+        usedIpv4Fallback,
+        usedVerifiedCaChain,
+        usedFreshSocketRetry,
+        errorCategory: 'http_error',
+        error: 'Exceeded maximum safe redirect limit (3 hops)',
+      };
     } catch (err: any) {
       const diag = formatDetailedFetchError(err, currentUrl, timeoutMs);
       lastError = diag.summary;
@@ -1262,6 +1355,7 @@ export function extractLinksFromPortalHtml(
       try {
         const absUrl = new URL(rawHref, baseUrl).toString();
         if (!/^https?:\/\//i.test(absUrl) || seenUrls.has(absUrl)) continue;
+        if (isFalsePositivePortalLink(title, absUrl, descText).reject) continue;
         seenUrls.add(absUrl);
         discovered.push({
           sourceId: source.id,
@@ -1302,7 +1396,7 @@ export function extractLinksFromPortalHtml(
           .trim();
         const title = sanitizeExtractedNoticeTitle(slugPart);
         if (!title || title.length < 14) continue;
-        if (!RELEVANT_NOTICE_REGEX.test(title) || BOILERPLATE_LINK_REGEX.test(title) || BOILERPLATE_LINK_REGEX.test(absUrl)) continue;
+        if (!RELEVANT_NOTICE_REGEX.test(title) || isFalsePositivePortalLink(title, absUrl).reject) continue;
         seenUrls.add(absUrl);
         discovered.push({
           sourceId: source.id,
@@ -1435,7 +1529,7 @@ export function extractLinksFromPortalHtml(
         surroundingText.replace(/\b(?:click\s*here|view|download|new!?)\b/gi, ' ')
       );
       if (!title || title.length < 14 || title.length > 260) continue;
-      if (NOISE_ANCHOR_REGEX.test(title) || BOILERPLATE_LINK_REGEX.test(title) || BOILERPLATE_LINK_REGEX.test(absUrl)) continue;
+      if (isFalsePositivePortalLink(title, absUrl, surroundingText).reject) continue;
       const isPdfUrl = /\.pdf(?:$|\?)|\/pdf\/|\/viewfile\/|\/attachment\//i.test(absUrl);
       if (!isPdfUrl && !RELEVANT_NOTICE_REGEX.test(title)) continue;
       const dateHint = parseIndianDateString(stripNonPublicationDatePhrases(surroundingText));
@@ -1684,6 +1778,7 @@ export function extractNoticesFromCoejuOnClick(
       continue;
     }
     if (!/^https?:\/\//i.test(absUrl) || seenUrls.has(absUrl)) continue;
+    if (isFalsePositivePortalLink(title, absUrl).reject) continue;
 
     const startIdx = Math.max(0, match.index - 160);
     const endIdx = Math.min(html.length, match.index + match[0].length + 160);
@@ -1756,6 +1851,7 @@ export function extractNoticesFromSscApiJson(jsonText: string, source: OfficialP
         : displayPortalUrl;
 
       if (seenUrls.has(noticeUrl) && noticeUrl !== displayPortalUrl) continue;
+      if (isFalsePositivePortalLink(title, noticeUrl).reject) continue;
       seenUrls.add(noticeUrl);
 
       const rawDate = String(row?.createdAt || row?.publishDate || row?.noticeDate || row?.date || '').trim();
@@ -1880,6 +1976,7 @@ export function extractNoticesFromS3WaaSHtml(
     }
     if (!/^https?:\/\//i.test(absUrl) || seenUrls.has(absUrl)) continue;
     if ((parsedUrl.pathname === '/' || parsedUrl.pathname === '') && !parsedUrl.search) continue;
+    if (isFalsePositivePortalLink(anchorText, absUrl).reject) continue;
 
     const isS3WaaSPdf = /cdnbbsr\.s3waas\.gov\.in|\.pdf(?:$|\?)/i.test(absUrl);
     const isActiveExamAction =
@@ -1961,7 +2058,7 @@ export function extractNoticesFromNspHtml(
     ) {
       continue;
     }
-    if (BOILERPLATE_LINK_REGEX.test(rawText)) continue;
+    if (BOILERPLATE_LINK_REGEX.test(rawText) || detectProcurementOrVendorNotice({ title: rawText.slice(0, 200), shortInfo: rawText }).isProcurement) continue;
 
     // Must mention either a 2026/2027 cycle or a verifiable 2026/2027 date
     const hasCurrentCycle = /\b202[6-7]\b/.test(rawText);
@@ -2102,7 +2199,8 @@ export function buildSarkariItemFromCandidate(params: {
 }): SarkariItem {
   const { slug, candidate, publicationStatus, relatedParentPostId, now } = params;
   const todayIst = getTodayIstDdMmYyyy(now);
-  const postDate = candidate.postDate || todayIst;
+  // NEVER invent a publication date from the crawl clock! Preserve verified date only (empty string if unverified).
+  const postDate = candidate.postDate || '';
 
   // Enforce single shared strict notice classification so date_sheet / exam_city /
   // exam_centre / correction / dv are NEVER assigned postType: 'Admit Card' or category: 'admit_cards'.
@@ -2161,7 +2259,7 @@ export function buildSarkariItemFromCandidate(params: {
       : `${cleanTitleForSeo.slice(0, 49).trim()}... | CSC DOST`;
   const seoDescriptionParts = [
     `${candidate.org} ${categoryBadgeLabel}${candidate.advertisementNo ? ` (${candidate.advertisementNo})` : ''}`,
-    `Notice dated ${postDate}`,
+    postDate ? `Notice dated ${postDate}` : '',
     candidate.lastDate ? `Last date ${candidate.lastDate}` : '',
     candidate.eventDate ? `Exam/schedule ${candidate.eventDate}` : '',
     candidate.totalPosts ? `Vacancies: ${candidate.totalPosts}` : '',
@@ -2186,9 +2284,10 @@ export function buildSarkariItemFromCandidate(params: {
   );
 
   // Build grounded timeline steps exclusively from real extracted dates
-  const timelineSteps: TimelineStep[] = [
-    { label: 'Official Notice Issued', date: postDate, status: 'done' },
-  ];
+  const timelineSteps: TimelineStep[] = [];
+  if (postDate) {
+    timelineSteps.push({ label: 'Official Notice Issued', date: postDate, status: 'done' });
+  }
   if (candidate.startDate) {
     timelineSteps.push({ label: 'Application / Portal Opens', date: candidate.startDate, status: 'done' });
   }
@@ -2340,7 +2439,7 @@ export function buildSarkariItemFromCandidate(params: {
     noticeCategoryLabel: resolvedNoticeCategoryLabel,
     examSession: candidate.examSession,
     publishedDateSource: candidate.publishedDateSource,
-    officialPublicationDate: candidate.officialPublicationDate || postDate,
+    officialPublicationDate: candidate.officialPublicationDate || (postDate || undefined),
     documentDate: candidate.documentDate,
     isImageOnlyPdf: candidate.isImageOnlyPdf,
     postType,
@@ -2727,7 +2826,11 @@ export async function auditExistingAutoSyncDrafts(options?: {
       issues.push(`Publication date (${parsedDate}) is before active cutoff (11/12/2026)`);
     }
     if ((draft as any).isImageOnlyPdf) {
-      issues.push('Source PDF is image-only/scanned — verify printed date manually');
+      issues.push(
+        (draft as any).ocrUsed
+          ? 'Scanned PDF processed via OCR — verify printed date & deadlines manually'
+          : 'Source PDF is image-only/scanned — run Preview Metadata Repair (OCR) or verify printed details manually'
+      );
     }
 
     // 3. Shared strict classification re-audit (Admit Cards, Results, Exam Schedule, City Slips, Correction Windows)
@@ -2760,13 +2863,15 @@ export async function auditExistingAutoSyncDrafts(options?: {
       );
     }
 
-    // 4. Deadline check for active recruitment/admission/correction stages
+    // 4. Stage-aware deadline check (required only for active application/recruitment/admission/correction stages)
     const needsDeadline =
-      classified.stage === 'recruitment' ||
-      classified.stage === 'admission' ||
-      classified.stage === 'exam_form' ||
-      classified.stage === 'correction';
-    if (needsDeadline && !draft.lastDate && !draft.correctionWindow) {
+      (classified.stage === 'recruitment' ||
+        classified.stage === 'admission' ||
+        classified.stage === 'exam_form' ||
+        classified.stage === 'correction') &&
+      auditRes.classification.canonicalType !== 'general_notice' &&
+      auditRes.classification.canonicalType !== 'syllabus';
+    if (needsDeadline && !draft.lastDate && !draft.correctionWindow && !draft.eventDate) {
       issues.push(`Missing verified closing deadline for ${classified.noticeCategoryLabel}`);
     }
 
@@ -2833,19 +2938,20 @@ export async function auditExistingAutoSyncDrafts(options?: {
           liveLinkStatus = 'outside_allowlist';
           issues.push(`Official URL host (${u.hostname}) is outside verified official allowlist`);
         } else if (options?.liveCheckUrls) {
+          const expectPdf = /\.pdf(?:$|\?)|\/pdf\/|\/viewfile\/|\/attachment\//i.test(officialUrl);
           const res = await safeFetchOfficialResource({
             url: officialUrl,
             allowedHosts,
-            maxBytes: 250_000,
-            expectBinary: /\.pdf(?:$|\?)/i.test(officialUrl),
+            maxBytes: expectPdf ? getAutoSyncMaxPdfBytes() : MAX_HTML_BYTES,
+            expectBinary: expectPdf,
             maxAttempts: 1,
-            timeoutMs: 8000,
+            timeoutMs: 10000,
             fetchImpl: options.fetchImpl,
           });
           liveLinkStatus = res.status || (res.ok ? 200 : res.errorCategory || 'error');
           if (!res.ok && !res.restricted) {
             linkBroken = true;
-            issues.push(`Official link check failed: ${res.error || `HTTP ${res.status || 'error'}`}`);
+            issues.push(`Official link check failed (${res.errorCategory || 'error'}): ${res.error || `HTTP ${res.status || 'error'}`}`);
           }
         }
       } catch {
@@ -2865,7 +2971,7 @@ export async function auditExistingAutoSyncDrafts(options?: {
 
     // Compute clear non-destructive recommendation
     let recommendation: DraftAuditFinding['recommendation'] = 'ready_to_publish';
-    if (fpCheck.reject) {
+    if (fpCheck.reject || procurementCheck.isProcurement) {
       recommendation = 'discard_false_positive';
     } else if (classified.noticeCategoryLabel === 'Existing Article Update' && duplicateOfId) {
       recommendation = 'merge_into_existing';
@@ -3745,6 +3851,9 @@ async function scanSinglePortal(params: {
       let pdfCreationDate: string | undefined;
       let isImageOnlyPdf = false;
       let ocrUsed = false;
+      let ocrConfidence: number | undefined;
+      let ocrLanguages: string[] | undefined;
+      let ocrError: string | undefined;
       let httpLastModified: string | undefined;
 
       const noticeUrlNoHash = raw.noticeUrl.split('#')[0];
@@ -3763,11 +3872,12 @@ async function scanSinglePortal(params: {
 
       if (shouldFetchDetail) {
         const cachedHttpRecord = normNoticeUrl ? sharedCtx?.httpCache[normNoticeUrl] : undefined;
+        const maxPdfBytes = getAutoSyncMaxPdfBytes();
         const loadDetail = () =>
           safeFetchOfficialResource({
             url: raw.noticeUrl,
             allowedHosts,
-            maxBytes: raw.isPdfUrl ? MAX_PDF_BYTES : MAX_HTML_BYTES,
+            maxBytes: raw.isPdfUrl ? maxPdfBytes : MAX_HTML_BYTES,
             expectBinary: raw.isPdfUrl,
             conditionalCache: cachedHttpRecord,
             maxAttempts: 2,
@@ -3788,6 +3898,10 @@ async function scanSinglePortal(params: {
             pdfSha256 = cachedHttpRecord.pdfSha256;
             pdfCreationDate = cachedHttpRecord.pdfCreationDate;
             isImageOnlyPdf = Boolean(cachedHttpRecord.isImageOnlyPdf);
+            ocrUsed = Boolean(cachedHttpRecord.ocrUsed);
+            ocrConfidence = cachedHttpRecord.ocrConfidence;
+            ocrLanguages = cachedHttpRecord.ocrLanguages;
+            ocrError = cachedHttpRecord.ocrError;
             if (cachedHttpRecord.extractedTextSnippet) {
               fetchedText = cachedHttpRecord.extractedTextSnippet;
             }
@@ -3803,7 +3917,22 @@ async function scanSinglePortal(params: {
               pdfCreationDate = parsedPdf.pdfCreationDate;
               isImageOnlyPdf = parsedPdf.isImageOnlyPdf;
               ocrUsed = parsedPdf.ocrUsed;
+              ocrConfidence = parsedPdf.ocrConfidence;
+              ocrLanguages = parsedPdf.ocrLanguages;
+              ocrError = parsedPdf.ocrError;
               if (parsedPdf.text) fetchedText = parsedPdf.text;
+              if (parsedPdf.isImageOnlyPdf && !parsedPdf.ocrUsed && parsedPdf.ocrError) {
+                brokenLinks.push({
+                  sourceId: src.id,
+                  sourceName: src.name,
+                  title: raw.title,
+                  url: raw.noticeUrl,
+                  statusCode: detailRes.status || 200,
+                  error: parsedPdf.ocrError,
+                  errorCategory: 'ocr_failed',
+                  deferredRetryQueued: false,
+                });
+              }
             } else if (detailRes.text) {
               fetchedText = stripHtmlToCleanText(detailRes.text).slice(0, 25_000);
             }
@@ -3817,6 +3946,9 @@ async function scanSinglePortal(params: {
                 pdfCreationDate,
                 isImageOnlyPdf,
                 ocrUsed,
+                ocrConfidence,
+                ocrLanguages,
+                ocrError,
                 extractedTextSnippet: fetchedText ? fetchedText.slice(0, 3200) : undefined,
                 checkedAt: now.toISOString(),
               };
@@ -3826,9 +3958,10 @@ async function scanSinglePortal(params: {
           }
         } else if (!detailRes.robotsBlocked && !detailRes.restricted) {
           const isTransientRetryable =
-            detailRes.errorCategory === 'network' ||
-            detailRes.errorCategory === 'timeout' ||
-            (typeof detailRes.status === 'number' && detailRes.status >= 500);
+            detailRes.errorCategory !== 'pdf_size_limit' &&
+            (detailRes.errorCategory === 'network' ||
+              detailRes.errorCategory === 'timeout' ||
+              (typeof detailRes.status === 'number' && detailRes.status >= 500));
 
           if (sharedCtx && isTransientRetryable) {
             const nowIso = now.toISOString();
@@ -3873,6 +4006,9 @@ async function scanSinglePortal(params: {
         pdfCreationDate,
         isImageOnlyPdf,
         ocrUsed,
+        ocrConfidence,
+        ocrLanguages,
+        ocrError,
         lockedVerifiedDate: lockedDateRec
           ? {
               ...lockedDateRec,
@@ -4105,7 +4241,7 @@ async function runDeferredLinkRetryPass(params: {
     const res = await safeFetchOfficialResource({
       url: item.url,
       allowedHosts,
-      maxBytes: itemIsPdf ? MAX_PDF_BYTES : MAX_HTML_BYTES,
+      maxBytes: itemIsPdf ? getAutoSyncMaxPdfBytes() : MAX_HTML_BYTES,
       expectBinary: itemIsPdf,
       forceFreshSocket: true,
       maxAttempts: 1,
@@ -4120,7 +4256,13 @@ async function runDeferredLinkRetryPass(params: {
           brokenLinks.splice(i, 1);
         }
       }
-    } else if ((item.attempts || 1) < 3 && !res.restricted && !res.robotsBlocked) {
+    } else if (
+      (item.attempts || 1) < 3 &&
+      !res.restricted &&
+      !res.robotsBlocked &&
+      res.errorCategory !== 'pdf_size_limit' &&
+      res.errorCategory !== 'allowlist'
+    ) {
       const retryNow = new Date();
       remaining.push({
         ...item,
@@ -6230,4 +6372,539 @@ export function startDailyContentAutoScheduler(onCompleted?: (run: AutoSyncRunRe
   if (typeof timer.unref === 'function') {
     timer.unref();
   }
+}
+
+export { safeFetchOfficialResource };
+
+// ============================================================
+// PREVIEW & ADMIN-APPROVED EXISTING DRAFT METADATA REPAIR
+// ============================================================
+
+export interface DraftRepairMetadataSnapshot {
+  title: string;
+  category: string;
+  noticeCategoryLabel?: string;
+  stage?: string;
+  noticeType?: string;
+  postType?: string;
+  postDate?: string;
+  documentDate?: string;
+  officialPublicationDate?: string;
+  startDate?: string;
+  lastDate?: string;
+  correctionWindow?: string;
+  feeDeadline?: string;
+  eventDate?: string;
+  advertisementNo?: string;
+  totalPosts?: string;
+  ageLimit?: string;
+  eligibility?: string;
+  officialNotificationUrl?: string;
+  pdfSha256?: string;
+  isImageOnlyPdf?: boolean;
+}
+
+export interface DraftMetadataFieldChange {
+  field: keyof DraftRepairMetadataSnapshot;
+  label: string;
+  before: string;
+  after: string;
+}
+
+export interface DraftMetadataRepairPreview {
+  postId: string;
+  draftTitle: string;
+  generatedAt: string;
+  proposalToken: string;
+  currentMetadata: DraftRepairMetadataSnapshot;
+  proposedMetadata: DraftRepairMetadataSnapshot;
+  changedFields: DraftMetadataFieldChange[];
+  officialSupportingEvidence: {
+    officialUrl: string;
+    liveFetchOk: boolean;
+    fetchStatus?: number;
+    fetchErrorCategory?: AutoSyncErrorCategory;
+    fetchError?: string;
+    extractionMethod?: string;
+    pdfSha256?: string;
+    isImageOnlyPdf?: boolean;
+    ocrUsed?: boolean;
+    ocrConfidence?: number;
+    ocrLanguages?: string[];
+    ocrError?: string;
+    publicationDateSource?: string;
+    publicationDateSnippets: string[];
+    deadlineSnippets: string[];
+    classificationReason: string;
+    sourceExcerpt: string;
+  };
+  confidence: number;
+  unresolvedIssues: string[];
+  isProcurementWarning: boolean;
+  procurementReason?: string;
+  isFalsePositiveWarning: boolean;
+  falsePositiveReason?: string;
+  hasChangesToApply: boolean;
+}
+
+const REPAIR_FIELD_LABELS: Array<{ key: keyof DraftRepairMetadataSnapshot; label: string }> = [
+  { key: 'title', label: 'Cleaned Title' },
+  { key: 'category', label: 'Category' },
+  { key: 'noticeCategoryLabel', label: 'Notice Category Label' },
+  { key: 'stage', label: 'Workflow Stage' },
+  { key: 'noticeType', label: 'Notice Type' },
+  { key: 'postType', label: 'Post Badge' },
+  { key: 'postDate', label: 'Official Post Date' },
+  { key: 'documentDate', label: 'Printed Document Date' },
+  { key: 'officialPublicationDate', label: 'Official Publication Date' },
+  { key: 'startDate', label: 'Start Date' },
+  { key: 'lastDate', label: 'Closing Deadline' },
+  { key: 'correctionWindow', label: 'Correction Window' },
+  { key: 'feeDeadline', label: 'Fee Deadline' },
+  { key: 'eventDate', label: 'Exam / Event Date' },
+  { key: 'advertisementNo', label: 'Advertisement / Notice No.' },
+  { key: 'totalPosts', label: 'Vacancies / Posts' },
+  { key: 'ageLimit', label: 'Age Limit' },
+  { key: 'eligibility', label: 'Eligibility' },
+  { key: 'pdfSha256', label: 'Verified PDF SHA-256' },
+  { key: 'isImageOnlyPdf', label: 'Scanned Image-Only PDF' },
+];
+
+function snapshotFromDraft(draft: SarkariItem & Record<string, any>): DraftRepairMetadataSnapshot {
+  return {
+    title: String(draft.title || ''),
+    category: String(draft.category || 'jobs'),
+    noticeCategoryLabel: draft.noticeCategoryLabel ? String(draft.noticeCategoryLabel) : undefined,
+    stage: draft.stage ? String(draft.stage) : undefined,
+    noticeType: draft.noticeType ? String(draft.noticeType) : undefined,
+    postType: draft.postType ? String(draft.postType) : undefined,
+    postDate: draft.postDate ? String(draft.postDate) : undefined,
+    documentDate: draft.documentDate ? String(draft.documentDate) : undefined,
+    officialPublicationDate: draft.officialPublicationDate ? String(draft.officialPublicationDate) : undefined,
+    startDate: draft.startDate ? String(draft.startDate) : undefined,
+    lastDate: draft.lastDate ? String(draft.lastDate) : undefined,
+    correctionWindow: draft.correctionWindow ? String(draft.correctionWindow) : undefined,
+    feeDeadline: draft.feeDeadline ? String(draft.feeDeadline) : undefined,
+    eventDate: draft.eventDate ? String(draft.eventDate) : undefined,
+    advertisementNo: draft.advertisementNo ? String(draft.advertisementNo) : undefined,
+    totalPosts: draft.totalPosts ? String(draft.totalPosts) : undefined,
+    ageLimit: draft.ageLimit ? String(draft.ageLimit) : undefined,
+    eligibility: draft.eligibility ? String(draft.eligibility) : undefined,
+    officialNotificationUrl: String(
+      draft.officialNotificationUrl || draft.notificationPdfUrl || draft.officialLink || ''
+    ),
+    pdfSha256: draft.pdfSha256 ? String(draft.pdfSha256) : undefined,
+    isImageOnlyPdf: Boolean(draft.isImageOnlyPdf),
+  };
+}
+
+/**
+ * Strictly READ-ONLY Preview Metadata Repair for an existing Auto-Sync / staff draft.
+ * Safely re-fetches the official document (bounded 10 MB PDF limit + multi-lang OCR fallback),
+ * extracts verified dates, extended deadlines, correction windows, classification, and procurement
+ * warnings, and returns side-by-side diff + evidence WITHOUT mutating db.json.
+ */
+export async function previewDraftMetadataRepair(
+  postId: string,
+  options?: { fetchImpl?: typeof fetch; useLiveFetch?: boolean }
+): Promise<DraftMetadataRepairPreview> {
+  const customPosts = (getCustomSarkariPosts() as Array<SarkariItem & Record<string, any>>) || [];
+  const draft = customPosts.find((p) => p && p.id === postId && p.publicationStatus === 'draft');
+  if (!draft) {
+    throw new Error(`Pending draft "${postId}" not found.`);
+  }
+
+  const allSources = getAllVerifiedPortalSources();
+  const allowedHosts = buildAllowedOfficialHostsSet(allSources);
+  const officialUrl = String(
+    draft.officialNotificationUrl || draft.notificationPdfUrl || draft.officialLink || ''
+  ).trim();
+  const currentMetadata = snapshotFromDraft(draft);
+
+  let liveFetchOk = false;
+  let fetchStatus: number | undefined;
+  let fetchErrorCategory: AutoSyncErrorCategory | undefined;
+  let fetchError: string | undefined;
+  let extractionMethod: string = 'stored_excerpt';
+  let analyzedText = [draft.sourceExcerpt, draft.summary, draft.shortInfo].filter(Boolean).join('\n');
+  let pdfSha256 = currentMetadata.pdfSha256;
+  let pdfCreationDate: string | undefined;
+  let isImageOnlyPdf = Boolean(currentMetadata.isImageOnlyPdf);
+  let ocrUsed = Boolean((draft as any).ocrUsed);
+  let ocrConfidence: number | undefined;
+  let ocrLanguages: string[] | undefined;
+  let ocrError: string | undefined;
+  let httpLastModified: string | undefined;
+
+  if (options?.useLiveFetch !== false && officialUrl && /^https?:\/\//i.test(officialUrl)) {
+    const expectPdf = /\.pdf(?:$|\?)|\/pdf\/|\/viewfile\/|\/attachment\//i.test(officialUrl);
+    const res = await safeFetchOfficialResource({
+      url: officialUrl,
+      allowedHosts,
+      maxBytes: expectPdf ? getAutoSyncMaxPdfBytes() : MAX_HTML_BYTES,
+      expectBinary: expectPdf,
+      maxAttempts: 1,
+      timeoutMs: 14_000,
+      fetchImpl: options?.fetchImpl,
+    });
+    fetchStatus = res.status;
+    httpLastModified = res.lastModified;
+
+    if (res.ok) {
+      liveFetchOk = true;
+      const isPdfResponse =
+        expectPdf ||
+        (res.contentType || '').toLowerCase().includes('application/pdf') ||
+        (res.buffer && res.buffer.subarray(0, 8).toString('latin1').includes('%PDF-'));
+
+      if (isPdfResponse && res.buffer) {
+        const parsed = await extractTextAndHashFromPdfBuffer(res.buffer);
+        extractionMethod = parsed.extractionMethod;
+        pdfSha256 = parsed.sha256 || pdfSha256;
+        pdfCreationDate = parsed.pdfCreationDate;
+        isImageOnlyPdf = parsed.isImageOnlyPdf;
+        ocrUsed = parsed.ocrUsed;
+        ocrConfidence = parsed.ocrConfidence;
+        ocrLanguages = parsed.ocrLanguages;
+        ocrError = parsed.ocrError;
+        if (parsed.text) {
+          analyzedText = parsed.text;
+        }
+      } else if (res.text) {
+        extractionMethod = 'html';
+        const cleaned = stripHtmlToCleanText(res.text).slice(0, 25_000);
+        if (cleaned) analyzedText = cleaned;
+      }
+    } else {
+      fetchErrorCategory = res.errorCategory;
+      fetchError = res.error;
+    }
+  }
+
+  const sanitizedTitle = sanitizeExtractedNoticeTitle(currentMetadata.title) || currentMetadata.title;
+  const pubDateInfo = extractStrictPublicationDate({
+    title: sanitizedTitle,
+    bodyText: analyzedText,
+    noticeUrl: officialUrl,
+    publishedDateHint: parseIndianDateString(currentMetadata.officialPublicationDate || currentMetadata.postDate),
+    publishedDateHintSource: currentMetadata.officialPublicationDate ? 'table_column' : undefined,
+    httpLastModified,
+    pdfCreationDate,
+    ocrUsed,
+    pdfSha256,
+  });
+
+  const fields = extractStructuredFieldsFromText(sanitizedTitle, analyzedText);
+  const advtNo = extractAdvertisementNumber(`${sanitizedTitle} ${analyzedText.slice(0, 2500)}`);
+  const strictCls = classifySarkariNotice({
+    title: sanitizedTitle,
+    shortInfo: draft.shortInfo,
+    summary: draft.summary,
+    sourceExcerpt: analyzedText.slice(0, 1800),
+    org: draft.org || draft.institution,
+    defaultCategory: currentMetadata.category as SarkariItem['category'],
+    officialNotificationUrl: officialUrl,
+  });
+  const procCheck = detectProcurementOrVendorNotice({
+    title: sanitizedTitle,
+    shortInfo: draft.shortInfo,
+    summary: draft.summary,
+    sourceExcerpt: analyzedText.slice(0, 2400),
+    officialNotificationUrl: officialUrl,
+    officialLink: draft.officialLink,
+  });
+  const fpCheck = isFalsePositivePortalLink(sanitizedTitle, officialUrl, draft.shortInfo);
+
+  // Build grounded proposed metadata (never invents missing fields, preserves valid existing values)
+  const proposedMetadata: DraftRepairMetadataSnapshot = {
+    title: sanitizedTitle,
+    category: strictCls.recommendedCategory,
+    noticeCategoryLabel: strictCls.noticeCategoryLabel,
+    stage: strictCls.stage,
+    noticeType: strictCls.noticeType,
+    postType: strictCls.postType,
+    postDate: pubDateInfo.postDate || currentMetadata.postDate,
+    documentDate: pubDateInfo.documentDate || currentMetadata.documentDate,
+    officialPublicationDate: pubDateInfo.officialPublicationDate || currentMetadata.officialPublicationDate || pubDateInfo.postDate,
+    startDate: fields.startDate || currentMetadata.startDate,
+    lastDate: fields.extendedLastDate || fields.lastDate || currentMetadata.lastDate,
+    correctionWindow: fields.correctionWindow || currentMetadata.correctionWindow,
+    feeDeadline: fields.feeDeadline || currentMetadata.feeDeadline,
+    eventDate: fields.eventDate || currentMetadata.eventDate,
+    advertisementNo: advtNo || currentMetadata.advertisementNo,
+    totalPosts: fields.totalPosts || currentMetadata.totalPosts,
+    ageLimit: fields.ageLimit || currentMetadata.ageLimit,
+    eligibility: fields.eligibility || currentMetadata.eligibility,
+    officialNotificationUrl: officialUrl,
+    pdfSha256: pdfSha256 || currentMetadata.pdfSha256,
+    isImageOnlyPdf,
+  };
+
+  const changedFields: DraftMetadataFieldChange[] = [];
+  for (const { key, label } of REPAIR_FIELD_LABELS) {
+    const beforeVal = currentMetadata[key] === undefined ? '' : String(currentMetadata[key]);
+    const afterVal = proposedMetadata[key] === undefined ? '' : String(proposedMetadata[key]);
+    if (beforeVal !== afterVal) {
+      changedFields.push({
+        field: key,
+        label,
+        before: beforeVal || '—',
+        after: afterVal || '—',
+      });
+    }
+  }
+
+  const unresolvedIssues: string[] = [];
+  const settings = getAutoSyncSettings();
+  const initialCutoffMs = getInitialCutoffMs(settings);
+  const resolvedPubDate = parseIndianDateString(proposedMetadata.postDate);
+  const resolvedPubMs = ddMmYyyyToIstMidnightMs(resolvedPubDate);
+
+  if (!resolvedPubDate || resolvedPubMs === undefined) {
+    unresolvedIssues.push('Missing verified official publication date (cannot verify post date)');
+  } else if (resolvedPubMs < initialCutoffMs) {
+    unresolvedIssues.push(`Verified publication date (${resolvedPubDate}) precedes active cutoff (11/12/2026)`);
+  }
+
+  const stageNeedsDeadline =
+    (strictCls.stage === 'recruitment' ||
+      strictCls.stage === 'admission' ||
+      strictCls.stage === 'exam_form' ||
+      strictCls.stage === 'correction') &&
+    strictCls.canonicalType !== 'general_notice' &&
+    strictCls.canonicalType !== 'syllabus';
+
+  if (stageNeedsDeadline && !proposedMetadata.lastDate && !proposedMetadata.correctionWindow && !proposedMetadata.eventDate) {
+    unresolvedIssues.push(`Missing verified closing deadline for ${strictCls.noticeCategoryLabel}`);
+  }
+
+  if (isImageOnlyPdf && (!ocrUsed || Boolean(ocrError))) {
+    unresolvedIssues.push(ocrError || 'Source PDF is scanned/image-only — printed values require manual verification');
+  } else if (isImageOnlyPdf && typeof ocrConfidence === 'number' && ocrConfidence < 65) {
+    unresolvedIssues.push(`Scanned PDF OCR confidence is low (${ocrConfidence}%) — verify dates manually`);
+  }
+
+  if (procCheck.isProcurement) {
+    unresolvedIssues.push(`Procurement / Tender Warning: ${procCheck.reason}`);
+  } else if (fpCheck.reject) {
+    unresolvedIssues.push(`False-Positive Warning: ${fpCheck.reason}`);
+  }
+  if (strictCls.isAmbiguous) {
+    unresolvedIssues.push(strictCls.ambiguityReason || 'Classification is ambiguous — verify category before publishing');
+  }
+  if (fetchError) {
+    unresolvedIssues.push(`Live official source check reported (${fetchErrorCategory || 'error'}): ${fetchError}`);
+  }
+
+  let confidence = 62;
+  if (sanitizedTitle.length >= 18) confidence += 8;
+  if (resolvedPubDate && resolvedPubMs !== undefined && pubDateInfo.source !== 'none') confidence += 14;
+  if (analyzedText.length >= 250) confidence += 8;
+  if (!stageNeedsDeadline || Boolean(proposedMetadata.lastDate || proposedMetadata.correctionWindow || proposedMetadata.eventDate)) {
+    confidence += 6;
+  }
+  if (isImageOnlyPdf && (!ocrUsed || Boolean(ocrError))) confidence = Math.min(confidence, 68);
+  if (procCheck.isProcurement || fpCheck.reject) confidence = Math.min(confidence, 25);
+  confidence = Math.max(15, Math.min(98, confidence));
+
+  const proposalToken = crypto
+    .createHash('sha256')
+    .update(JSON.stringify({ postId, proposedMetadata }))
+    .digest('hex')
+    .slice(0, 24);
+
+  return {
+    postId,
+    draftTitle: currentMetadata.title,
+    generatedAt: new Date().toISOString(),
+    proposalToken,
+    currentMetadata,
+    proposedMetadata,
+    changedFields,
+    officialSupportingEvidence: {
+      officialUrl,
+      liveFetchOk,
+      fetchStatus,
+      fetchErrorCategory,
+      fetchError,
+      extractionMethod,
+      pdfSha256,
+      isImageOnlyPdf,
+      ocrUsed,
+      ocrConfidence,
+      ocrLanguages,
+      ocrError,
+      publicationDateSource: pubDateInfo.source,
+      publicationDateSnippets: fields.evidenceSnippets.publicationDateSnippets,
+      deadlineSnippets: fields.evidenceSnippets.deadlineSnippets,
+      classificationReason: strictCls.classificationReason,
+      sourceExcerpt: analyzedText.slice(0, 900),
+    },
+    confidence,
+    unresolvedIssues,
+    isProcurementWarning: procCheck.isProcurement,
+    procurementReason: procCheck.reason,
+    isFalsePositiveWarning: fpCheck.reject && !procCheck.isProcurement,
+    falsePositiveReason: fpCheck.reject ? fpCheck.reason : undefined,
+    hasChangesToApply: changedFields.length > 0,
+  };
+}
+
+/**
+ * Applies admin-approved metadata repairs to an existing pending draft.
+ * Strictly creates an automatic DB backup first, updates only approved metadata fields,
+ * records a lifecycle audit event, and NEVER auto-publishes or deletes the draft.
+ */
+export async function applyApprovedDraftMetadataRepair(params: {
+  postId: string;
+  approvedMetadata: Partial<DraftRepairMetadataSnapshot>;
+  actor?: string;
+}): Promise<{
+  post: SarkariItem;
+  backupPath: string;
+  updatedFields: string[];
+}> {
+  return withAutoSyncDbLock('draft-metadata-repair', async () => {
+    const db = getDb();
+    const customPosts = Array.isArray(db.customPosts) ? db.customPosts : [];
+    const idx = customPosts.findIndex((p: any) => p && p.id === params.postId);
+    if (idx === -1) {
+      throw new Error(`Draft "${params.postId}" not found.`);
+    }
+    const existing = customPosts[idx];
+    if (existing.publicationStatus !== 'draft') {
+      throw new Error(`Post "${params.postId}" is "${existing.publicationStatus}" (repair applies only to drafts).`);
+    }
+
+    const backupPath = createAutomaticDbBackup('pre-draft-repair');
+    const approved = params.approvedMetadata || {};
+    const todayIst = getTodayIstDdMmYyyy(new Date());
+    const updatedFields: string[] = [];
+
+    const patched: any = {
+      ...existing,
+      publicationStatus: 'draft', // Strictly preserve draft status — never auto-publish
+      updatedAt: todayIst,
+    };
+
+    const setField = (targetKey: string, val: any, extraAliasKey?: string) => {
+      if (val === undefined) return;
+      const prev = existing[targetKey];
+      if (prev !== val) {
+        patched[targetKey] = val;
+        if (extraAliasKey) patched[extraAliasKey] = val;
+        updatedFields.push(targetKey);
+      }
+    };
+
+    if (typeof approved.title === 'string' && approved.title.trim().length >= 8) {
+      setField('title', approved.title.trim());
+    }
+    if (typeof approved.category === 'string' && approved.category.trim()) {
+      setField('category', approved.category.trim());
+      patched.section =
+        approved.category === 'admissions' ||
+        approved.category === 'scholarships' ||
+        approved.category === 'exam_forms' ||
+        approved.category === 'cluster_univ' ||
+        approved.category === 'ignou' ||
+        approved.category === 'nta'
+          ? 'education'
+          : 'jobs';
+    }
+    setField('noticeCategoryLabel', approved.noticeCategoryLabel);
+    setField('stage', approved.stage);
+    setField('noticeType', approved.noticeType);
+    setField('postType', approved.postType);
+    setField('postDate', approved.postDate, 'postedAt');
+    setField('documentDate', approved.documentDate);
+    setField('officialPublicationDate', approved.officialPublicationDate);
+    setField('startDate', approved.startDate, 'applyStart');
+    setField('lastDate', approved.lastDate, 'applyEnd');
+    setField('correctionWindow', approved.correctionWindow);
+    setField('feeDeadline', approved.feeDeadline);
+    setField('eventDate', approved.eventDate);
+    setField('advertisementNo', approved.advertisementNo);
+    setField('totalPosts', approved.totalPosts, 'posts');
+    setField('ageLimit', approved.ageLimit);
+    setField('eligibility', approved.eligibility, 'qualification');
+    setField('pdfSha256', approved.pdfSha256);
+    if (typeof approved.isImageOnlyPdf === 'boolean') {
+      setField('isImageOnlyPdf', approved.isImageOnlyPdf);
+    }
+
+    const strictCls = classifySarkariNotice({
+      title: patched.title,
+      shortInfo: patched.shortInfo,
+      summary: patched.summary,
+      sourceExcerpt: patched.sourceExcerpt,
+      org: patched.org,
+      defaultCategory: patched.category,
+      officialNotificationUrl: patched.officialNotificationUrl,
+    });
+    patched.type = strictCls.structuredType;
+
+    const prevVerification = existing.verification || {};
+    const prevHistory: string[] = Array.isArray(prevVerification.sourceHistory)
+      ? [...prevVerification.sourceHistory]
+      : [];
+    prevHistory.push(
+      `Metadata repaired after admin preview approval on ${todayIst} (fields: ${
+        updatedFields.length > 0 ? updatedFields.join(', ') : 'verified'
+      }).`
+    );
+
+    patched.verification = {
+      ...prevVerification,
+      lastVerified: todayIst,
+      verifiedOpeningDate: patched.startDate,
+      verifiedClosingDate: patched.lastDate,
+      advertisementNo: patched.advertisementNo,
+      sourceHistory: prevHistory,
+    };
+
+    customPosts[idx] = patched;
+    db.customPosts = customPosts;
+
+    if (Array.isArray(db.reviewQueue)) {
+      const rqIdx = db.reviewQueue.findIndex(
+        (r: any) => r && r.postId === params.postId && r.kind === 'new_draft'
+      );
+      if (rqIdx !== -1) {
+        db.reviewQueue[rqIdx] = {
+          ...db.reviewQueue[rqIdx],
+          title: patched.title,
+          category: patched.category,
+          lastDate: patched.lastDate,
+          eligibility: patched.eligibility,
+          pdfSha256: patched.pdfSha256 || db.reviewQueue[rqIdx].pdfSha256,
+        };
+      }
+    }
+
+    if (patched.pdfSha256) {
+      db.autoSyncUniqueIndex = db.autoSyncUniqueIndex || { slugs: {}, urlHashes: {}, pdfHashes: {}, compositeKeys: {} };
+      db.autoSyncUniqueIndex.pdfHashes[patched.pdfSha256.toLowerCase()] = patched.id;
+    }
+
+    saveDb(db);
+
+    recordDraftLifecycleEvent({
+      postId: patched.id,
+      title: patched.title,
+      org: patched.org || patched.institution,
+      category: patched.category,
+      action: 'metadata_repaired',
+      previousStatus: 'draft',
+      newStatus: 'draft',
+      actor: params.actor || 'Admin Metadata Repair',
+      notes: `Backup: ${backupPath.split(/[\\/]/).pop() || backupPath} | Updated fields: ${updatedFields.join(', ') || 'none'}`,
+    });
+
+    return {
+      post: patched,
+      backupPath,
+      updatedFields,
+    };
+  });
 }

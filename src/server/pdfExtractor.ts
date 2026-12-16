@@ -4,6 +4,7 @@ import { execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { createRequire } from 'module';
 import type { NoticeStage, NoticeType, SarkariItem } from '../data/sarkariMeta';
 import type { OfficialPortalSource } from './portalSources';
 import {
@@ -11,6 +12,15 @@ import {
   type CanonicalNoticeType,
   type OfficialNoticeCategoryLabel,
 } from '../utils/noticeClassification';
+
+const nodeRequire =
+  typeof require === 'function'
+    ? require
+    : createRequire(
+        typeof __filename !== 'undefined' && __filename
+          ? __filename
+          : path.join(process.cwd(), 'package.json')
+      );
 
 export type { OfficialNoticeCategoryLabel };
 
@@ -90,6 +100,9 @@ export interface ExtractedNoticeCandidate {
   publishedDateMs?: number; // UTC ms derived from IST date
   isImageOnlyPdf?: boolean;
   ocrUsed?: boolean;
+  ocrConfidence?: number;
+  ocrLanguages?: string[];
+  ocrError?: string;
   startDate?: string;
   lastDate?: string;
   eventDate?: string;
@@ -509,71 +522,398 @@ export function inferUpperBoundHistoricalDateMs(text: string): number | undefine
   return undefined;
 }
 
-let cachedOcrToolsAvailable: boolean | null = null;
+const MAX_PDF_PARSE_PAGES = 15;
+const MAX_OCR_PAGES = 3;
+const PDF_PARSE_TIMEOUT_MS = 12_000;
+const OCR_TIMEOUT_MS = 22_000;
+const MAX_CONCURRENT_PDF_PARSES = 2;
 
-function areSystemOcrToolsAvailable(): boolean {
-  if (cachedOcrToolsAvailable !== null) return cachedOcrToolsAvailable;
+let activePdfParses = 0;
+const pdfParseWaiters: Array<() => void> = [];
+
+async function withPdfExtractionSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activePdfParses >= MAX_CONCURRENT_PDF_PARSES) {
+    await new Promise<void>((resolve) => {
+      pdfParseWaiters.push(resolve);
+    });
+  }
+  activePdfParses++;
+  try {
+    return await fn();
+  } finally {
+    activePdfParses = Math.max(0, activePdfParses - 1);
+    const next = pdfParseWaiters.shift();
+    if (next) next();
+  }
+}
+
+async function withTimeoutGuard<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+let cachedPdftoppmAvailable: boolean | null = null;
+let cachedGsAvailable: boolean | null = null;
+let cachedNativeTesseractLangs: string[] | null = null;
+let cachedLocalTesseractLangDir: { dir: string; langs: string[] } | null = null;
+
+function isPdftoppmAvailable(): boolean {
+  if (cachedPdftoppmAvailable !== null) return cachedPdftoppmAvailable;
   try {
     execFileSync('pdftoppm', ['-v'], { stdio: 'ignore', timeout: 2500 });
-    execFileSync('tesseract', ['--version'], { stdio: 'ignore', timeout: 2500 });
-    cachedOcrToolsAvailable = true;
+    cachedPdftoppmAvailable = true;
   } catch {
-    cachedOcrToolsAvailable = false;
+    cachedPdftoppmAvailable = false;
   }
-  return cachedOcrToolsAvailable;
+  return cachedPdftoppmAvailable;
+}
+
+function isGhostscriptAvailable(): boolean {
+  if (cachedGsAvailable !== null) return cachedGsAvailable;
+  try {
+    execFileSync('gs', ['--version'], { stdio: 'ignore', timeout: 2500 });
+    cachedGsAvailable = true;
+  } catch {
+    cachedGsAvailable = false;
+  }
+  return cachedGsAvailable;
+}
+
+function getNativeTesseractLanguages(): string[] {
+  if (cachedNativeTesseractLangs !== null) return cachedNativeTesseractLangs;
+  try {
+    execFileSync('tesseract', ['--version'], { stdio: 'ignore', timeout: 2500 });
+    const listOut = execFileSync('tesseract', ['--list-langs'], {
+      encoding: 'utf8',
+      timeout: 2500,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const available = new Set(
+      listOut
+        .split(/\r?\n/)
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const desired = ['eng', 'hin', 'urd'].filter((l) => available.has(l));
+    cachedNativeTesseractLangs = desired.length > 0 ? desired : available.size > 0 ? ['eng'] : [];
+  } catch {
+    cachedNativeTesseractLangs = [];
+  }
+  return cachedNativeTesseractLangs;
+}
+
+function prepareLocalTesseractJsLangDir(): { dir: string; langs: string[] } {
+  if (cachedLocalTesseractLangDir && fs.existsSync(cachedLocalTesseractLangDir.dir)) {
+    return cachedLocalTesseractLangDir;
+  }
+  const dir = path.join(os.tmpdir(), 'csc-tesseract-langdata');
+  fs.mkdirSync(dir, { recursive: true });
+  const langs: string[] = [];
+  for (const [langCode, pkgName] of [
+    ['eng', '@tesseract.js-data/eng'],
+    ['hin', '@tesseract.js-data/hin'],
+    ['urd', '@tesseract.js-data/urd'],
+  ] as const) {
+    try {
+      const info = nodeRequire(pkgName) as { code: string; langPath: string; gzip?: boolean };
+      const gzName = `${info.code || langCode}.traineddata.gz`;
+      const src = path.join(info.langPath, gzName);
+      const dest = path.join(dir, gzName);
+      if (fs.existsSync(src)) {
+        if (!fs.existsSync(dest)) {
+          fs.copyFileSync(src, dest);
+        }
+        langs.push(langCode);
+      }
+    } catch {
+      // Optional language pack not installed
+    }
+  }
+  cachedLocalTesseractLangDir = { dir, langs };
+  return cachedLocalTesseractLangDir;
 }
 
 /**
- * Verifies extracted text is genuine human-readable text rather than compressed JPEG/Flate binary garbage
- * (fixes scanned PDFs like coeju.com/onlinerrportal.pdf previously spewing 25KB of image stream noise).
+ * Verifies extracted text is genuine human-readable text (English, Hindi/Devanagari, or Urdu/Arabic)
+ * rather than compressed JPEG/Flate binary garbage.
  */
 export function isReadableExtractedText(text: string): boolean {
   const trimmed = String(text || '').replace(/\s+/g, ' ').trim();
   if (trimmed.length < 24) return false;
   const tokens = trimmed.split(' ').filter(Boolean);
   if (tokens.length < 4) return false;
-  const realWords = tokens.filter((t) => /^[A-Za-z]{3,}(?:[.,;:!?)\]-]*)$|^\d{1,4}[/-]\d{1,2}[/-]\d{2,4}$/.test(t));
+  const realWords = tokens.filter((t) =>
+    /^(?:[A-Za-z]{3,}|[\u0900-\u097F]{2,}|[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]{2,})(?:[.,;:!?)\]\-।]*)$|^\d{1,4}[/-]\d{1,2}[/-]\d{2,4}$/.test(
+      t
+    )
+  );
   const ratio = realWords.length / tokens.length;
-  const alphaChars = (trimmed.match(/[A-Za-z0-9\s.,:/()\-–—]/g) || []).length;
-  const cleanCharRatio = alphaChars / trimmed.length;
-  return realWords.length >= 4 && ratio >= 0.35 && cleanCharRatio >= 0.8;
+  const cleanChars = (
+    trimmed.match(
+      /[A-Za-z0-9\u0900-\u097F\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF\s.,:/()\-–—।]/g
+    ) || []
+  ).length;
+  const cleanCharRatio = cleanChars / trimmed.length;
+  return realWords.length >= 4 && ratio >= 0.35 && cleanCharRatio >= 0.78;
 }
 
 /**
- * Optional safe OCR fallback for image-only scanned PDFs when `pdftoppm` and `tesseract` are available
- * on the server host (strictly uses execFileSync with fixed argument arrays — zero shell interpolation).
+ * Extracts embedded JPEG (DCTDecode) or raster FlateDecode image streams directly in Node
+ * when external PDF rasterizers (`pdftoppm` / `gs`) are unavailable on a host.
  */
-function tryLocalOcrOnPdfBuffer(buffer: Buffer): string | undefined {
-  if (!areSystemOcrToolsAvailable()) return undefined;
+async function extractEmbeddedImagesFromPdfStreams(buffer: Buffer, maxImages = MAX_OCR_PAGES): Promise<Buffer[]> {
+  const images: Buffer[] = [];
+  const latin = buffer.toString('latin1');
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match: RegExpExecArray | null;
+  let inspected = 0;
+
+  while ((match = streamRegex.exec(latin)) !== null && inspected < 30 && images.length < maxImages) {
+    inspected++;
+    const dictPrefix = latin.slice(Math.max(0, match.index - 320), match.index);
+    if (!/\/Subtype\s*\/Image/i.test(dictPrefix)) continue;
+
+    const rawBytes = Buffer.from(match[1], 'latin1');
+    if (rawBytes.length < 200) continue;
+
+    // 1. Direct JPEG / DCTDecode image stream
+    if (/\/DCTDecode/i.test(dictPrefix) || (rawBytes[0] === 0xff && rawBytes[1] === 0xd8)) {
+      images.push(rawBytes);
+      continue;
+    }
+
+    // 2. Raw FlateDecode RGB / Grayscale image stream -> convert to PNG via sharp
+    if (/\/FlateDecode/i.test(dictPrefix)) {
+      const widthM = dictPrefix.match(/\/Width\s+(\d+)/i);
+      const heightM = dictPrefix.match(/\/Height\s+(\d+)/i);
+      const width = widthM ? parseInt(widthM[1], 10) : 0;
+      const height = heightM ? parseInt(heightM[1], 10) : 0;
+      if (width > 20 && height > 20 && width <= 6000 && height <= 6000) {
+        try {
+          const decoded = zlib.inflateSync(rawBytes);
+          const expectedRgb = width * height * 3;
+          const expectedGray = width * height;
+          const channels =
+            decoded.length === expectedRgb
+              ? 3
+              : decoded.length === expectedGray
+              ? 1
+              : decoded.length === width * height * 4
+              ? 4
+              : 0;
+          if (channels > 0) {
+            const sharpMod: any = (await import('sharp')).default;
+            const png = await sharpMod(decoded, { raw: { width, height, channels } }).png().toBuffer();
+            images.push(png);
+          }
+        } catch {
+          // Skip unsupported colorspace/predictor streams
+        }
+      }
+    }
+  }
+  return images;
+}
+
+export interface MultiLangOcrResult {
+  text?: string;
+  confidence?: number;
+  languages: string[];
+  used: boolean;
+  error?: string;
+}
+
+/**
+ * Safe multi-language OCR fallback for scanned/image-only PDFs (English, Hindi, Urdu).
+ * Pipeline:
+ * 1. Rasterize pages 1-3 via `pdftoppm` -> Ghostscript `gs` (`-dSAFER`, fixed args) -> embedded PDF images.
+ * 2. Recognize text via native `tesseract` (`-l eng+hin+urd`) -> local offline `tesseract.js` (`@tesseract.js-data/*`).
+ * 3. Enforce bounded concurrency, strict timeouts, and confidence/readability validation.
+ */
+export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiLangOcrResult> {
   let tmpDir = '';
   try {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csc-pdf-ocr-'));
     const pdfPath = path.join(tmpDir, 'notice.pdf');
-    const imgPrefix = path.join(tmpDir, 'page');
     fs.writeFileSync(pdfPath, buffer);
-    // Rasterize first 2 pages at 150 DPI for fast, accurate printed-date & heading extraction
-    execFileSync('pdftoppm', ['-png', '-r', '150', '-f', '1', '-l', '2', pdfPath, imgPrefix], {
-      stdio: 'ignore',
-      timeout: 12000,
-    });
-    const pngs = fs
-      .readdirSync(tmpDir)
-      .filter((f) => f.startsWith('page') && f.endsWith('.png'))
-      .sort()
-      .slice(0, 2);
-    const ocrTexts: string[] = [];
-    for (const png of pngs) {
-      const out = execFileSync('tesseract', [path.join(tmpDir, png), 'stdout', '-l', 'eng', '--psm', '6'], {
-        encoding: 'utf8',
-        timeout: 12000,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-      if (out && out.trim()) ocrTexts.push(out.trim());
+
+    let imageBuffers: Buffer[] = [];
+
+    // Step 1A: Rasterize via pdftoppm if present
+    if (isPdftoppmAvailable()) {
+      try {
+        const imgPrefix = path.join(tmpDir, 'page');
+        execFileSync('pdftoppm', ['-png', '-r', '150', '-f', '1', '-l', String(MAX_OCR_PAGES), pdfPath, imgPrefix], {
+          stdio: 'ignore',
+          timeout: 12_000,
+        });
+        imageBuffers = fs
+          .readdirSync(tmpDir)
+          .filter((f) => f.startsWith('page') && f.endsWith('.png'))
+          .sort()
+          .slice(0, MAX_OCR_PAGES)
+          .map((f) => fs.readFileSync(path.join(tmpDir, f)));
+      } catch {
+        imageBuffers = [];
+      }
     }
-    const combined = ocrTexts.join('\n').replace(/\s+/g, ' ').trim();
-    return isReadableExtractedText(combined) ? combined.slice(0, 25_000) : undefined;
-  } catch {
-    return undefined;
+
+    // Step 1B: Rasterize via Ghostscript (`gs -dSAFER`, fixed args) if pdftoppm produced nothing
+    if (imageBuffers.length === 0 && isGhostscriptAvailable()) {
+      try {
+        const outPattern = path.join(tmpDir, 'gs-page-%d.png');
+        execFileSync(
+          'gs',
+          [
+            '-dSAFER',
+            '-dBATCH',
+            '-dNOPAUSE',
+            '-q',
+            '-sDEVICE=png16m',
+            '-r150',
+            '-dFirstPage=1',
+            `-dLastPage=${MAX_OCR_PAGES}`,
+            `-sOutputFile=${outPattern}`,
+            pdfPath,
+          ],
+          { stdio: 'ignore', timeout: 14_000 }
+        );
+        imageBuffers = fs
+          .readdirSync(tmpDir)
+          .filter((f) => f.startsWith('gs-page-') && f.endsWith('.png'))
+          .sort()
+          .slice(0, MAX_OCR_PAGES)
+          .map((f) => fs.readFileSync(path.join(tmpDir, f)));
+      } catch {
+        imageBuffers = [];
+      }
+    }
+
+    // Step 1C: Pure-Node fallback extracting embedded JPEG / Flate image streams directly
+    if (imageBuffers.length === 0) {
+      imageBuffers = await extractEmbeddedImagesFromPdfStreams(buffer, MAX_OCR_PAGES);
+    }
+
+    if (imageBuffers.length === 0) {
+      return {
+        languages: [],
+        used: false,
+        error: 'Unable to rasterize or extract embedded page images from scanned PDF',
+      };
+    }
+
+    // Step 2A: Try native `tesseract` binary if installed on server
+    const nativeLangs = getNativeTesseractLanguages();
+    if (nativeLangs.length > 0) {
+      const ocrTexts: string[] = [];
+      for (let idx = 0; idx < imageBuffers.length; idx++) {
+        const imgFile = path.join(tmpDir, `ocr-in-${idx}.img`);
+        fs.writeFileSync(imgFile, imageBuffers[idx]);
+        try {
+          const out = execFileSync(
+            'tesseract',
+            [imgFile, 'stdout', '-l', nativeLangs.join('+'), '--psm', '6'],
+            {
+              encoding: 'utf8',
+              timeout: 12_000,
+              stdio: ['ignore', 'pipe', 'ignore'],
+            }
+          );
+          if (out && out.trim()) ocrTexts.push(out.trim());
+        } catch {
+          // Continue to next page or fallback to tesseract.js
+        }
+      }
+      const combinedNative = ocrTexts.join('\n').replace(/\s+/g, ' ').trim();
+      if (isReadableExtractedText(combinedNative)) {
+        return {
+          text: combinedNative.slice(0, 25_000),
+          confidence: 82,
+          languages: nativeLangs,
+          used: true,
+        };
+      }
+    }
+
+    // Step 2B: Pure-JS offline `tesseract.js` using installed `@tesseract.js-data/{eng,hin,urd}`
+    const localData = prepareLocalTesseractJsLangDir();
+    if (localData.langs.length === 0) {
+      return {
+        languages: [],
+        used: false,
+        error: 'No OCR language training packs available on server',
+      };
+    }
+
+    const { createWorker } = await import('tesseract.js');
+    const ocrRun = withTimeoutGuard(
+      (async () => {
+        const worker = await createWorker(localData.langs, 1, {
+          langPath: localData.dir,
+          cacheMethod: 'none',
+          logger: () => {},
+        });
+        try {
+          const pageTexts: string[] = [];
+          const confidences: number[] = [];
+          for (const imgBuf of imageBuffers) {
+            const res = await worker.recognize(imgBuf);
+            const txt = String(res?.data?.text || '').trim();
+            const conf = Number(res?.data?.confidence ?? 0);
+            if (txt) {
+              pageTexts.push(txt);
+              if (Number.isFinite(conf) && conf > 0) confidences.push(conf);
+            }
+          }
+          const avgConf =
+            confidences.length > 0
+              ? Math.round(confidences.reduce((a, b) => a + b, 0) / confidences.length)
+              : 0;
+          return {
+            text: pageTexts.join('\n').replace(/\s+/g, ' ').trim(),
+            confidence: avgConf,
+          };
+        } finally {
+          await worker.terminate().catch(() => {});
+        }
+      })(),
+      OCR_TIMEOUT_MS,
+      'Multi-language OCR'
+    );
+
+    const jsRes = await ocrRun;
+    if (jsRes.text && isReadableExtractedText(jsRes.text)) {
+      return {
+        text: jsRes.text.slice(0, 25_000),
+        confidence: jsRes.confidence,
+        languages: localData.langs,
+        used: true,
+      };
+    }
+
+    return {
+      confidence: jsRes.confidence,
+      languages: localData.langs,
+      used: false,
+      error: jsRes.text
+        ? `OCR output had low readability or confidence (${jsRes.confidence || 0}%)`
+        : 'OCR returned empty text from scanned PDF pages',
+    };
+  } catch (err: any) {
+    return {
+      languages: [],
+      used: false,
+      error: err?.message || 'OCR processing failed',
+    };
   } finally {
     if (tmpDir) {
       try {
@@ -591,164 +931,199 @@ export interface PdfExtractionResult {
   pdfModDate?: string;
   isImageOnlyPdf: boolean;
   ocrUsed: boolean;
+  ocrConfidence?: number;
+  ocrLanguages?: string[];
+  ocrError?: string;
   extractionMethod: 'pdfjs' | 'bt_et_stream' | 'ocr' | 'image_only_no_ocr' | 'invalid_pdf';
 }
 
 /**
  * Extracts plain text safely from a downloaded PDF buffer and returns its SHA-256 hash + metadata.
- * - Uses pdfjs-dist when available, with a strict BT/ET text-only fallback (NEVER reads JPEG image streams!).
- * - Extracts PDF `/CreationDate` and `/ModDate` metadata cleanly.
- * - Detects image-only scanned PDFs and uses local OCR fallback when available on the host.
+ * - Enforces bounded concurrent workers, page limit (`MAX_PDF_PARSE_PAGES`), and parse timeouts.
+ * - Validates `%PDF-` signature and document structure (`%%EOF` or valid page stream).
+ * - Uses `pdfjs-dist` with strict BT/ET fallback (never reads raw JPEG streams as text).
+ * - Automatically falls back to multi-language OCR (`eng`, `hin`, `urd`) on image-only/scanned PDFs.
  */
 export async function extractTextAndHashFromPdfBuffer(
   buffer: Buffer
 ): Promise<PdfExtractionResult> {
-  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  return withPdfExtractionSlot(async () => {
+    const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
 
-  // Verify PDF header magic bytes
-  const header = buffer.subarray(0, 16).toString('latin1');
-  if (!header.includes('%PDF-')) {
-    return {
-      sha256,
-      text: '',
-      pages: 0,
-      isImageOnlyPdf: false,
-      ocrUsed: false,
-      extractionMethod: 'invalid_pdf',
-    };
-  }
+    // Verify PDF header magic bytes & basic structure
+    const header = buffer.subarray(0, 16).toString('latin1');
+    if (!header.includes('%PDF-') || buffer.length < 64) {
+      return {
+        sha256,
+        text: '',
+        pages: 0,
+        isImageOnlyPdf: false,
+        ocrUsed: false,
+        extractionMethod: 'invalid_pdf',
+      };
+    }
 
-  // Extract PDF /Info metadata dates cleanly (bounded match so binary streams are never scanned)
-  const latin = buffer.toString('latin1');
-  const rawCreation = latin.match(/\/CreationDate\s*\(([^)]{6,48})\)/)?.[1];
-  const rawMod = latin.match(/\/ModDate\s*\(([^)]{6,48})\)/)?.[1];
-  const pdfCreationDate = parsePdfMetadataDate(rawCreation);
-  const pdfModDate = parsePdfMetadataDate(rawMod);
-  let detectedPages = 1;
+    // Extract PDF /Info metadata dates cleanly
+    const latin = buffer.toString('latin1');
+    const hasPdfStructure = latin.includes('obj') || latin.includes('%%EOF') || latin.includes('/Type');
+    if (!hasPdfStructure) {
+      return {
+        sha256,
+        text: '',
+        pages: 0,
+        isImageOnlyPdf: false,
+        ocrUsed: false,
+        extractionMethod: 'invalid_pdf',
+      };
+    }
 
-  // Attempt 1: pdfjs-dist legacy server-side text extraction (already installed in package.json)
-  try {
-    const pdfjs: any = await import('pdfjs-dist/legacy/build/pdf.mjs').catch(() => null);
-    if (pdfjs && typeof pdfjs.getDocument === 'function') {
-      const loadingTask = pdfjs.getDocument({
-        data: new Uint8Array(buffer),
-        useSystemFonts: true,
-        isEvalSupported: false,
-        disableFontFace: true,
-      });
-      const doc = await loadingTask.promise;
-      detectedPages = doc.numPages || 1;
-      const maxPages = Math.min(detectedPages, 8);
-      const chunks: string[] = [];
-      for (let p = 1; p <= maxPages; p++) {
-        const page = await doc.getPage(p);
-        const content = await page.getTextContent();
-        const pageText = (content.items || [])
-          .map((item: any) => (typeof item?.str === 'string' ? item.str : ''))
-          .join(' ');
-        if (pageText.trim()) chunks.push(pageText.trim());
+    const rawCreation = latin.match(/\/CreationDate\s*\(([^)]{6,48})\)/)?.[1];
+    const rawMod = latin.match(/\/ModDate\s*\(([^)]{6,48})\)/)?.[1];
+    const pdfCreationDate = parsePdfMetadataDate(rawCreation);
+    const pdfModDate = parsePdfMetadataDate(rawMod);
+    let detectedPages = 1;
+
+    // Attempt 1: pdfjs-dist legacy server-side text extraction with timeout + bounded page count
+    try {
+      const pdfjs: any = await import('pdfjs-dist/legacy/build/pdf.mjs').catch(() => null);
+      if (pdfjs && typeof pdfjs.getDocument === 'function') {
+        const joined = await withTimeoutGuard(
+          (async () => {
+            const loadingTask = pdfjs.getDocument({
+              data: new Uint8Array(buffer),
+              useSystemFonts: true,
+              isEvalSupported: false,
+              disableFontFace: true,
+            });
+            const doc = await loadingTask.promise;
+            try {
+              detectedPages = doc.numPages || 1;
+              const maxPages = Math.min(detectedPages, MAX_PDF_PARSE_PAGES);
+              const chunks: string[] = [];
+              for (let p = 1; p <= maxPages; p++) {
+                const page = await doc.getPage(p);
+                const content = await page.getTextContent();
+                const pageText = (content.items || [])
+                  .map((item: any) => (typeof item?.str === 'string' ? item.str : ''))
+                  .join(' ');
+                if (pageText.trim()) chunks.push(pageText.trim());
+              }
+              return chunks.join('\n').replace(/\s+/g, ' ').trim();
+            } finally {
+              if (doc && typeof doc.destroy === 'function') {
+                await Promise.resolve(doc.destroy()).catch(() => {});
+              } else if (loadingTask && typeof loadingTask.destroy === 'function') {
+                await Promise.resolve(loadingTask.destroy()).catch(() => {});
+              }
+            }
+          })(),
+          PDF_PARSE_TIMEOUT_MS,
+          'PDF text extraction'
+        );
+
+        if (joined.length >= 35 && isReadableExtractedText(joined)) {
+          return {
+            sha256,
+            text: joined.slice(0, 35_000),
+            pages: detectedPages,
+            pdfCreationDate,
+            pdfModDate,
+            isImageOnlyPdf: false,
+            ocrUsed: false,
+            extractionMethod: 'pdfjs',
+          };
+        }
       }
-      await doc.destroy().catch(() => {});
-      const joined = chunks.join('\n').replace(/\s+/g, ' ').trim();
-      if (joined.length >= 35 && isReadableExtractedText(joined)) {
+    } catch {
+      // Fall through cleanly to BT/ET stream decoder
+    }
+
+    // Attempt 2: Pure-Node PDF FlateDecode + STRICT BT..ET text operator extractor
+    try {
+      const extractedParts: string[] = [];
+      const streamRegex = /stream(?:\r?\n|\r)([\s\S]*?)(?:\r?\n)?endstream/g;
+      let match: RegExpExecArray | null;
+      let streamCount = 0;
+
+      while ((match = streamRegex.exec(latin)) !== null && streamCount < 50) {
+        streamCount++;
+        const dictPrefix = latin.slice(Math.max(0, match.index - 260), match.index);
+        if (/\/Subtype\s*\/Image|\/DCTDecode|\/JPXDecode|\/CCITTFaxDecode/i.test(dictPrefix)) {
+          continue;
+        }
+        const streamBytes = Buffer.from(match[1], 'latin1');
+        let decoded = '';
+        try {
+          decoded = zlib.inflateSync(streamBytes).toString('latin1');
+        } catch {
+          if (!/\bBT\b[\s\S]{1,2000}\b(?:Tj|TJ)\b/.test(match[1])) continue;
+          decoded = match[1];
+        }
+        if (!/\bBT\b/.test(decoded) || !/\b(?:Tj|TJ)\b/.test(decoded)) continue;
+
+        const btBlocks = decoded.match(/\bBT\b[\s\S]*?\bET\b/g) || [];
+        for (const block of btBlocks) {
+          const textLiterals = block.match(/\(([^()\\]{2,200})\)/g) || [];
+          for (const lit of textLiterals) {
+            const clean = lit
+              .slice(1, -1)
+              .replace(/[^\x20-\x7E]/g, ' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+            if (clean.length >= 2 && /[a-zA-Z0-9]/.test(clean)) {
+              extractedParts.push(clean);
+            }
+          }
+        }
+      }
+      const text = extractedParts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 25_000);
+      if (text.length >= 35 && isReadableExtractedText(text)) {
         return {
           sha256,
-          text: joined.slice(0, 35_000),
+          text,
           pages: detectedPages,
           pdfCreationDate,
           pdfModDate,
           isImageOnlyPdf: false,
           ocrUsed: false,
-          extractionMethod: 'pdfjs',
+          extractionMethod: 'bt_et_stream',
         };
       }
+    } catch {
+      // Proceed to multi-language OCR fallback
     }
-  } catch {
-    // Fall through cleanly to BT/ET stream decoder
-  }
 
-  // Attempt 2: Pure-Node PDF FlateDecode + STRICT BT..ET text operator extractor
-  // Strictly skips compressed image streams (DCTDecode / JPXDecode / Image XObjects) so binary bytes never become "text"
-  try {
-    const extractedParts: string[] = [];
-    const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-    let match: RegExpExecArray | null;
-    let streamCount = 0;
-
-    while ((match = streamRegex.exec(latin)) !== null && streamCount < 40) {
-      streamCount++;
-      const dictPrefix = latin.slice(Math.max(0, match.index - 260), match.index);
-      if (/\/Subtype\s*\/Image|\/DCTDecode|\/JPXDecode|\/CCITTFaxDecode/i.test(dictPrefix)) {
-        continue;
-      }
-      const streamBytes = Buffer.from(match[1], 'latin1');
-      let decoded = '';
-      try {
-        decoded = zlib.inflateSync(streamBytes).toString('latin1');
-      } catch {
-        // Only inspect uncompressed stream if it actually contains PDF text block markers
-        if (!/\bBT\b[\s\S]{1,2000}\b(?:Tj|TJ)\b/.test(match[1])) continue;
-        decoded = match[1];
-      }
-      if (!/\bBT\b/.test(decoded) || !/\b(?:Tj|TJ)\b/.test(decoded)) continue;
-
-      const btBlocks = decoded.match(/\bBT\b[\s\S]*?\bET\b/g) || [];
-      for (const block of btBlocks) {
-        const textLiterals = block.match(/\(([^()\\]{2,200})\)/g) || [];
-        for (const lit of textLiterals) {
-          const clean = lit
-            .slice(1, -1)
-            .replace(/[^\x20-\x7E]/g, ' ')
-            .replace(/\s+/g, ' ')
-            .trim();
-          if (clean.length >= 2 && /[a-zA-Z0-9]/.test(clean)) {
-            extractedParts.push(clean);
-          }
-        }
-      }
-    }
-    const text = extractedParts.join(' ').replace(/\s+/g, ' ').trim().slice(0, 25_000);
-    if (text.length >= 35 && isReadableExtractedText(text)) {
+    // Attempt 3: Image-only / scanned PDF detected — run multi-language OCR (English, Hindi, Urdu)
+    const ocrResult = await tryMultiLangOcrOnPdfBuffer(buffer);
+    if (ocrResult.used && ocrResult.text) {
       return {
         sha256,
-        text,
+        text: ocrResult.text,
         pages: detectedPages,
         pdfCreationDate,
         pdfModDate,
-        isImageOnlyPdf: false,
-        ocrUsed: false,
-        extractionMethod: 'bt_et_stream',
+        isImageOnlyPdf: true,
+        ocrUsed: true,
+        ocrConfidence: ocrResult.confidence,
+        ocrLanguages: ocrResult.languages,
+        extractionMethod: 'ocr',
       };
     }
-  } catch {
-    // Proceed to OCR fallback check
-  }
 
-  // Attempt 3: Image-only / scanned PDF detected — attempt local OCR if installed on server host
-  const ocrText = tryLocalOcrOnPdfBuffer(buffer);
-  if (ocrText) {
     return {
       sha256,
-      text: ocrText,
+      text: '',
       pages: detectedPages,
       pdfCreationDate,
       pdfModDate,
       isImageOnlyPdf: true,
-      ocrUsed: true,
-      extractionMethod: 'ocr',
+      ocrUsed: false,
+      ocrConfidence: ocrResult.confidence,
+      ocrLanguages: ocrResult.languages,
+      ocrError: ocrResult.error || 'Source PDF appears scanned/image-only and OCR could not verify text',
+      extractionMethod: 'image_only_no_ocr',
     };
-  }
-
-  return {
-    sha256,
-    text: '',
-    pages: detectedPages,
-    pdfCreationDate,
-    pdfModDate,
-    isImageOnlyPdf: true,
-    ocrUsed: false,
-    extractionMethod: 'image_only_no_ocr',
-  };
+  });
 }
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
@@ -968,15 +1343,33 @@ export function classifyNoticeStageAndType(
 function extractLabeledDate(text: string, labelPattern: RegExp): string | undefined {
   const m = text.match(labelPattern);
   if (!m) return undefined;
-  return parseIndianDateString(m[1] || m[0]);
+  return parseIndianDateString(m[1] || m[0], true);
 }
 
-function extractStructuredFieldsFromText(
+function extractAllLabeledDates(text: string, labelPattern: RegExp): Array<{ date: string; snippet: string }> {
+  const flags = labelPattern.flags.includes('g') ? labelPattern.flags : `${labelPattern.flags}g`;
+  const re = new RegExp(labelPattern.source, flags);
+  const out: Array<{ date: string; snippet: string }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    const parsed = parseIndianDateString(m[1] || m[0], true);
+    if (parsed) {
+      out.push({
+        date: parsed,
+        snippet: m[0].replace(/\s+/g, ' ').trim().slice(0, 140),
+      });
+    }
+  }
+  return out;
+}
+
+export function extractStructuredFieldsFromText(
   title: string,
   bodyText: string
 ): {
   startDate?: string;
   lastDate?: string;
+  extendedLastDate?: string;
   eventDate?: string;
   feeDeadline?: string;
   correctionWindow?: string;
@@ -985,25 +1378,77 @@ function extractStructuredFieldsFromText(
   eligibility?: string;
   fees?: { genObc: string; scSt: string };
   howToApply?: string[];
+  evidenceSnippets: {
+    publicationDateSnippets: string[];
+    deadlineSnippets: string[];
+  };
 } {
   const combined = `${title}\n${bodyText}`;
 
-  const startDate = extractLabeledDate(
+  const startMatches = extractAllLabeledDates(
     combined,
-    /(?:opening\s+date|start(?:ing)?\s+date|commencement\s+of\s+(?:online\s+)?application|apply\s+from|online\s+registration\s+starts?)[\s:–-]{0,30}([^\n.;]{6,40})/i
+    /(?:(?:opening|start(?:ing)?)\s+date(?:\s+(?:for|of)\s+(?:submission|filling|applying|online\s+(?:application|registration)|registration)[^.;:\n]{0,40})?|commencement\s+of\s+(?:online\s+)?(?:application|registration)[^.;:\n]{0,30}|apply\s+from|online\s+registration\s+starts?|portal\s+opens\s+(?:on|from)|आवेदन\s+(?:की\s+)?प्रारंभ(?:िक)?\s+तिथि)[\s:–-]{0,35}([^\n.;]{6,55})/i
   );
-  const lastDate = extractLabeledDate(
+  const startDate = startMatches[0]?.date;
+
+  // Extended / revised closing dates ALWAYS supersede initial closing dates when present
+  const extendedMatches = extractAllLabeledDates(
     combined,
-    /(?:closing\s+date|last\s+date(?:\s+for\s+(?:submission|applying|online\s+application|receipt))?|extended\s+(?:up\s*to|till|until)|submit(?:ted)?\s+(?:on\s+or\s+)?(?:before|by|up\s*to))[\s:–-]{0,35}([^\n.;]{6,45})/i
+    /(?:last\s+date(?:\s+(?:for|of)\s+[^.;:\n]{0,40})?\s+(?:is\s+hereby\s+|has\s+been\s+)?extended\s+(?:up\s*to|till|until|to)|extended\s+(?:up\s*to|till|until)|revised\s+(?:last|closing)\s+date|closing\s+date\s+extended\s+(?:to|up\s*to|till)|re-?open(?:ed|ing)\s+up\s*to|अंतिम\s+तिथि\s+बढ़ाकर)[\s:–-]{0,35}([^\n.;]{6,50})/i
   );
+  const extendedLastDate =
+    extendedMatches.length > 0 ? extendedMatches[extendedMatches.length - 1].date : undefined;
+
+  const standardLastMatches = extractAllLabeledDates(
+    combined,
+    /(?:closing\s+date(?:\s+for\s+(?:receipt\s+of\s+)?(?:online\s+)?applications?)?|last\s+date(?:\s+(?:for|of)\s+(?:submission|applying|online\s+application|form\s+submission|receipt(?:\s+of\s+applications?)?))?|applications?\s+(?:are\s+)?invited\s+up\s*to|submit(?:ted)?\s+(?:on\s+or\s+)?(?:before|by|up\s*to)|deadline\s+for\s+(?:submission|applying)|अंतिम\s+तिथि|آخری\s+تاریخ)[\s:–-]{0,35}([^\n.;]{6,50})/i
+  );
+  const lastDate = extendedLastDate || standardLastMatches[0]?.date;
+
+  // Correction window (supports date ranges like "20/12/2026 to 22/12/2026" as well as single dates)
+  let correctionWindow: string | undefined;
+  const corrMatch = combined.match(
+    /(?:correction\s*window|edit\s*window|application\s+correction\s+(?:dates?|window|schedule)|dates?\s+of\s+correction)[\s:–-]{0,35}([^\n.;]{6,75})/i
+  );
+  if (corrMatch && corrMatch[1]) {
+    const seg = corrMatch[1];
+    const rangeParts = seg.split(/\b(?:to|till|up\s*to|and|–|—|-)\b/i);
+    const firstCorr = parseIndianDateString(seg, true);
+    let secondCorr: string | undefined;
+    if (firstCorr) {
+      for (let idx = rangeParts.length - 1; idx >= 1; idx--) {
+        const candidate = parseIndianDateString(rangeParts[idx], true);
+        if (candidate && candidate !== firstCorr) {
+          secondCorr = candidate;
+          break;
+        }
+      }
+      correctionWindow = secondCorr ? `${firstCorr} to ${secondCorr}` : firstCorr;
+    }
+  }
+
   const eventDate = extractLabeledDate(
     combined,
-    /(?:date\s+of\s+(?:examination|exam|cbt|interview|dv|document\s+verification)|exam(?:ination)?\s+(?:scheduled\s+on|date)|commencing\s+(?:from|on))[\s:–-]{0,30}([^\n.;]{6,45})/i
+    /(?:date\s+of\s+(?:examination|exam|cbt|interview|dv|document\s+verification)|exam(?:ination)?\s+(?:scheduled\s+on|date)|commencing\s+(?:from|on)|परीक्षा\s+(?:की\s+)?तिथि)[\s:–-]{0,30}([^\n.;]{6,45})/i
   );
   const feeDeadline = extractLabeledDate(
     combined,
-    /(?:last\s+date\s+for\s+(?:making\s+)?(?:online\s+)?fee\s+payment|fee\s+payment\s+deadline)[\s:–-]{0,30}([^\n.;]{6,40})/i
+    /(?:last\s+date\s+for\s+(?:making\s+)?(?:online\s+)?fee\s+payment|fee\s+payment\s+deadline|fee\s+submission\s+last\s+date)[\s:–-]{0,30}([^\n.;]{6,40})/i
   );
+
+  const pubSnippets: string[] = [];
+  const sanitizedPub = stripNonPublicationDatePhrases(`${title}\n${bodyText.slice(0, 2600)}`);
+  const pubSnippetMatch = sanitizedPub.match(
+    /(?:dated|date\s+of\s+(?:issue|publication|notification|notice|posting|upload)|published\s+on|issued\s+on|posted\s+on)\s*[:\-–.]?\s*[^\n.;]{6,40}/i
+  );
+  if (pubSnippetMatch) pubSnippets.push(pubSnippetMatch[0].replace(/\s+/g, ' ').trim());
+
+  const deadlineSnippets = [
+    ...startMatches.map((m) => m.snippet),
+    ...extendedMatches.map((m) => m.snippet),
+    ...standardLastMatches.map((m) => m.snippet),
+    ...(corrMatch ? [corrMatch[0].replace(/\s+/g, ' ').trim().slice(0, 140)] : []),
+  ].slice(0, 6);
 
   // Total vacancies
   let totalPosts: string | undefined;
@@ -1064,20 +1509,26 @@ function extractStructuredFieldsFromText(
   return {
     startDate,
     lastDate,
+    extendedLastDate,
     eventDate,
     feeDeadline,
+    correctionWindow,
     totalPosts,
     ageLimit,
     eligibility,
     fees,
     howToApply,
+    evidenceSnippets: {
+      publicationDateSnippets: pubSnippets,
+      deadlineSnippets,
+    },
   };
 }
 
 /**
  * Builds a structured candidate from a discovered notice + fetched HTML/PDF text.
  * Strictly enforces publication date priority over exam/deadline/file dates, preserves locked verified dates,
- * detects scanned image-only PDFs, and never fabricates data.
+ * detects scanned image-only PDFs + OCR confidence, and never fabricates data.
  */
 export function buildExtractedNoticeCandidate(params: {
   raw: RawDiscoveredNotice;
@@ -1086,6 +1537,9 @@ export function buildExtractedNoticeCandidate(params: {
   pdfCreationDate?: string;
   isImageOnlyPdf?: boolean;
   ocrUsed?: boolean;
+  ocrConfidence?: number;
+  ocrLanguages?: string[];
+  ocrError?: string;
   lockedVerifiedDate?: VerifiedPreservedDate;
   httpLastModified?: string;
   now?: Date;
@@ -1097,6 +1551,9 @@ export function buildExtractedNoticeCandidate(params: {
     pdfCreationDate,
     isImageOnlyPdf,
     ocrUsed,
+    ocrConfidence,
+    ocrLanguages,
+    ocrError,
     lockedVerifiedDate,
     httpLastModified,
   } = params;
@@ -1161,9 +1618,18 @@ export function buildExtractedNoticeCandidate(params: {
     uncertainReasons.push('No verified official publication date found in notice text, feed, or URL');
   }
 
-  if (isImageOnlyPdf && !ocrUsed) {
-    confidence -= 10;
-    uncertainReasons.push('Scanned/image-only PDF detected without OCR text layer — verify printed details manually');
+  if (isImageOnlyPdf) {
+    if (!ocrUsed || ocrError) {
+      confidence -= 15;
+      uncertainReasons.push(
+        ocrError
+          ? `Scanned/image-only PDF OCR did not produce verified text (${ocrError}) — manual review required`
+          : 'Scanned/image-only PDF detected without OCR text layer — verify printed details manually'
+      );
+    } else if (typeof ocrConfidence === 'number' && ocrConfidence < 65) {
+      confidence -= 12;
+      uncertainReasons.push(`Scanned PDF OCR confidence is low (${ocrConfidence}%) — verify dates and eligibility manually`);
+    }
   }
 
   if (raw.isPdfUrl && pdfSha256) confidence += 10;
@@ -1171,18 +1637,24 @@ export function buildExtractedNoticeCandidate(params: {
   else uncertainReasons.push('Official page/PDF returned limited extractable text (manual check recommended)');
 
   if (advertisementNo) confidence += 6;
+
+  // Differentiate deadline requirement cleanly by notice stage & canonical type
+  const stageRequiresDeadline =
+    (classification.stage === 'recruitment' ||
+      classification.stage === 'admission' ||
+      classification.stage === 'exam_form' ||
+      classification.stage === 'correction') &&
+    classification.canonicalType !== 'general_notice' &&
+    classification.canonicalType !== 'syllabus';
+
   if (
     fields.lastDate ||
+    fields.correctionWindow ||
     fields.eventDate ||
-    classification.stage === 'result' ||
-    classification.stage === 'answer_key' ||
-    classification.stage === 'admit_card' ||
-    classification.stage === 'date_sheet' ||
-    classification.stage === 'examination' ||
-    classification.stage === 'correction'
+    !stageRequiresDeadline
   ) {
     confidence += 6;
-  } else if (classification.stage === 'recruitment' || classification.stage === 'admission' || classification.stage === 'exam_form') {
+  } else {
     uncertainReasons.push('Closing/deadline date was not clearly extracted from the official document');
   }
 
@@ -1205,6 +1677,10 @@ export function buildExtractedNoticeCandidate(params: {
       classification.procurementReason ||
         'Non-recruitment procurement / tender / vendor notice excluded from automated publishing'
     );
+  }
+
+  if (isImageOnlyPdf && (!ocrUsed || Boolean(ocrError) || (typeof ocrConfidence === 'number' && ocrConfidence < 65))) {
+    confidence = Math.min(confidence, 74);
   }
 
   confidence = Math.max(15, Math.min(98, confidence));
@@ -1249,6 +1725,9 @@ export function buildExtractedNoticeCandidate(params: {
     publishedDateMs,
     isImageOnlyPdf,
     ocrUsed,
+    ocrConfidence,
+    ocrLanguages,
+    ocrError,
     startDate: fields.startDate,
     lastDate: fields.lastDate,
     eventDate: fields.eventDate,
