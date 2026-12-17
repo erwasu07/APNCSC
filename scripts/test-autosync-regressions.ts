@@ -117,6 +117,45 @@ function makeEmptyCorpus(): ExistingCorpusSnapshot {
   };
 }
 
+test('Separate Civil, Mechanical and Electrical JE answer keys, including a shared advertisement', () => {
+  const corpus = makeEmptyCorpus();
+  const org = 'University of Kashmir';
+  const title = 'Final Answer Key for the Post of Junior Engineer (Electrical); Dated: 17-12-2026';
+  const link = 'https://www.kashmiruniversity.net/events/11259.pdf';
+  const old = makeCandidate({title, org, stage:'answer_key', officialNotificationUrl:link, pdfSha256:'a'.repeat(64)});
+  const first = evaluateCandidateAgainstDatabase(old, corpus);
+  const post = {...old, id:first.proposedSlug, publicationStatus:'draft'} as any;
+  corpus.allPosts.push(post);
+  for (const k of first.compositeKeys) corpus.uniqueIndex.compositeKeys[k] = post.id;
+  for (const k of first.urlHashes) corpus.uniqueIndex.urlHashes[k] = post.id;
+  for (const branch of ['Civil','Mechanical']) {
+    const other = {...old, title:'Revised Answer Key or the Post of Junior Engineer ('+branch+'); Dated: 17-12-2026',
+      officialNotificationUrl:link.replace('11259','11258'),pdfSha256:'b'.repeat(64)};
+    for (const isAmendmentOrExtension of [true,false]) {
+      const r = evaluateCandidateAgainstDatabase({...other,isAmendmentOrExtension},corpus);
+      assert.equal(r.decision,'publish_new');
+      assert.notEqual(r.proposedSlug,post.id);
+      assert.equal(r.matchedPostId,undefined);
+    }
+    const clash = evaluateCandidateAgainstDatabase({...other,officialNotificationUrl:link}, corpus);
+    assert.equal(clash.manualDedupReviewFlag,true);
+    assert.notEqual(clash.decision,'update_existing');
+  }
+  const revised = evaluateCandidateAgainstDatabase({...old,pdfSha256:'c'.repeat(64)},corpus);
+  assert.equal(revised.decision,'update_existing');
+  assert.equal(revised.matchedPostId,post.id);
+});
+test('UPSC section links are excluded while specific notices remain eligible for extraction', () => {
+  const url = 'https://www.upsc.gov.in/recruitment-representation-on-question-papers/';
+  assert.ok(isFalsePositivePortalLink('Recruitment Representation on Question Papers',url).reject);
+  assert.equal(isFalsePositivePortalLink('UPSC Recruitment Representation on Question Papers 2026',url+'notice.pdf').reject,false);
+});
+test('University JE answer keys leave the exam forms bucket', () => {
+  for (const branch of ['Civil','Electrical']) {
+    const cls = classifySarkariNotice({title:'Revised Answer Key for the Post of Junior Engineer ('+branch+')',defaultCategory:'exam_forms'});
+    assert.equal(cls.recommendedCategory,'answer_keys');
+  }
+});
 console.log('\n=== 1. Procurement / Tender / Licence Renewal Exclusion (incl. IBPS Red Hat Case) ===');
 
 test('Exact IBPS Red Hat Enterprise Linux Server Licence Renewal tender is blocked at detector, classifier, link filter, and PDF stage', () => {

@@ -525,7 +525,7 @@ export function inferUpperBoundHistoricalDateMs(text: string): number | undefine
 const MAX_PDF_PARSE_PAGES = 15;
 const MAX_OCR_PAGES = 3;
 const PDF_PARSE_TIMEOUT_MS = 12_000;
-const OCR_TIMEOUT_MS = 22_000;
+const OCR_TIMEOUT_MS = 35_000;
 const MAX_CONCURRENT_PDF_PARSES = 2;
 
 let activePdfParses = 0;
@@ -1693,8 +1693,9 @@ export function buildExtractedNoticeCandidate(params: {
   if (fields.eligibility) factParts.push(`Eligibility noted: ${fields.eligibility.slice(0, 140)}.`);
   factParts.push('Verify complete official terms, eligibility, and updates directly from the linked official notification.');
 
-  const shortInfo = factParts.slice(0, 3).join(' ').slice(0, 340);
-  const summary = factParts.join(' ');
+  // Keep the lead out of the article body. Leave quality checks enabled for sparse notices.
+  const shortInfo = factParts[0].slice(0, 340);
+  const summary = factParts.slice(1).join(' ');
 
   return {
     sourceId: raw.sourceId,

@@ -764,7 +764,9 @@ export default function AdminAutoSyncPanel() {
   const sources: any[] = statusData?.sources || [];
   const notifications: any[] = statusData?.notifications || [];
   const unreadNotifications = notifications.filter((n) => !n.read);
-  const brokenLinks: any[] = latestRun?.brokenLinks || [];
+  const diagnostics: any[] = latestRun?.brokenLinks || [];
+  const brokenLinks = diagnostics.filter(b => b.errorCategory !== 'ocr_failed');
+  const ocrIssues: any[] = (latestRun as any)?.ocrIssues ?? diagnostics.filter(b => b.errorCategory === 'ocr_failed');
   const reachableEmptyList: any[] = latestRun?.reachableEmptySources || [];
   const centralFallbackList: any[] = latestRun?.centralFallbackSources || [];
   const failedAndRestrictedList: any[] = (() => {
@@ -1558,7 +1560,7 @@ export default function AdminAutoSyncPanel() {
               label: `Draft Reconciliation (${reconciliationReport?.records?.length ?? dbInfo?.draftPostsCount ?? 0})`,
             },
             { id: 'duplicates', label: `Duplicates (${latestRun?.duplicatesSkippedCount ?? 0})` },
-            { id: 'broken', label: `Broken Links (${brokenLinks.length})` },
+            { id: 'broken', label: `Broken Links (${brokenLinks.length}) · OCR (${ocrIssues.length})` },
             { id: 'history', label: `Run History (${statusData?.runs?.length ?? 0})` },
           ].map((tab) => (
             <button
@@ -2442,6 +2444,12 @@ export default function AdminAutoSyncPanel() {
 
           {activeTab === 'broken' && (
             <div className="space-y-2">
+              {ocrIssues.map((b: any, i: number) => (
+                <div key={'ocr-' + i} className="rounded-xl border border-amber-200 p-3 text-xs">
+                  <strong>OCR review required · {b.sourceName} · HTTP {b.statusCode}</strong>
+                  <p>{b.title}</p><p>{b.error}</p><p className="break-all">{b.url}</p>
+                </div>
+              ))}
               {brokenLinks.length === 0 ? (
                 <p className="text-xs text-slate-400 py-4 text-center">
                   No broken official notice or PDF links detected in the latest scan.

@@ -1194,6 +1194,11 @@ export function isFalsePositivePortalLink(
     return { reject: true, reason: 'Markup fragment or generic portal change — requires a specific notice' };
   }
   const cleanTitle = sanitizeExtractedNoticeTitle(title || '');
+  // Only the two undated navigation entries. Preserve actual PDFs and dated notices.
+  if (/^https?:\/\/(?:www\.)?upsc\.gov\.in\/(?:status-of-recruitment-cases-advertisement-wise\/recruitment-cases-kept-on-hold-on-account-of-pending-litigations|recruitment-representation-on-question-papers)\/?$/i.test(url) &&
+      /^(?:Recruitment Cases kept on hold on account of Pending Litigations|Recruitment Representation on Question Papers)$/i.test(cleanTitle)) {
+    return {reject:true, reason:'Undated UPSC section navigation'};
+  }
   if (!cleanTitle || cleanTitle.length < 14) {
     return { reject: true, reason: 'Title too short or generic' };
   }
@@ -2583,6 +2588,7 @@ export function evaluateSmartAutoPublishEligibility(params: {
     settings.publishMode || (settings.autoPublishEnabled ? 'smart_auto_publish' : 'draft_only');
   const failedChecks: string[] = [];
   const passedChecks: string[] = [];
+  if (candidate.isImageOnlyPdf && !candidate.ocrUsed) failedChecks.push('Scanned PDF needs manual text verification');
   failedChecks.push(...noticeReviewWarnings(candidate.title, candidate.sourceExcerpt || ''));
 
   if (mode !== 'smart_auto_publish') {
@@ -3918,7 +3924,8 @@ async function scanSinglePortal(params: {
             allowedHosts,
             maxBytes: raw.isPdfUrl ? maxPdfBytes : MAX_HTML_BYTES,
             expectBinary: raw.isPdfUrl,
-            conditionalCache: cachedHttpRecord,
+            // Re-fetch a failed scan on the next run instead of replaying empty text via HTTP 304.
+            conditionalCache: cachedHttpRecord?.ocrError && !cachedHttpRecord.ocrUsed ? undefined : cachedHttpRecord,
             maxAttempts: 2,
             timeoutMs: Math.min(runtimeCfg.timeoutMs, 15_000),
             fetchImpl,
@@ -4535,10 +4542,12 @@ async function finalizeAutoSyncRun(params: {
     reachableEmptySources,
     centralFallbackSources,
     loginOnlySources = [],
-    brokenLinks,
+    brokenLinks: diagnostics,
     extractedCandidates,
     sourceHealth,
   } = params;
+  const ocrIssues = diagnostics.filter(b => b.errorCategory === 'ocr_failed');
+  const brokenLinks = diagnostics.filter(b => b.errorCategory !== 'ocr_failed');
   const activePublishMode: AutoSyncPublishMode =
     settings.publishMode || (settings.autoPublishEnabled ? 'smart_auto_publish' : 'draft_only');
   const brokenLinkUrlSet = new Set(brokenLinks.map((b) => normalizeOfficialUrl(b.url)).filter(Boolean));
@@ -5021,7 +5030,7 @@ async function finalizeAutoSyncRun(params: {
     const qualityFlags = [...qualityGate.errors, ...qualityGate.warnings];
     const dedupReviewFlags = evalRes.manualDedupReviewFlag
       ? [
-          `Manual similarity review: ${Math.round((evalRes.suspectedSimilarityScore || 0) * 100)}% overlap with "${evalRes.suspectedSimilarPostId}" (different URL/PDF — preserved as draft)`,
+          evalRes.suspectedSimilarityScore == null ? evalRes.reason : `Manual similarity review: ${Math.round((evalRes.suspectedSimilarityScore || 0) * 100)}% overlap with "${evalRes.suspectedSimilarPostId}" (different URL/PDF — preserved as draft)`,
         ]
       : [];
     const combinedUncertainReasons = Array.from(
@@ -5233,7 +5242,7 @@ async function finalizeAutoSyncRun(params: {
       : nonRestrictedFailures.length > 0 ||
         reachableEmptySources.length > 0 ||
         sourcesCentralFallback > 0 ||
-        brokenLinks.length > 0
+        diagnostics.length > 0
       ? 'partial'
       : 'ok';
 
@@ -5243,6 +5252,7 @@ async function finalizeAutoSyncRun(params: {
   if (sourcesCentralFallback > 0) partialReasonParts.push(`${sourcesCentralFallback} served via central fallback`);
   if (reachableEmptySources.length > 0) partialReasonParts.push(`${reachableEmptySources.length} reachable-empty feed(s)`);
   if (sourcesRestricted > 0) partialReasonParts.push(`${sourcesRestricted} restricted`);
+  if (ocrIssues.length) partialReasonParts.push(ocrIssues.length + ' scanned PDF(s) need OCR review');
   if (brokenLinks.length > 0) partialReasonParts.push(`${brokenLinks.length} broken/timed-out link(s)`);
   if (sourcesLoginOnly > 0) partialReasonParts.push(`${sourcesLoginOnly} verified login-only portal(s) excluded from feeds`);
   const partialReason =
@@ -5304,6 +5314,7 @@ async function finalizeAutoSyncRun(params: {
     centralFallbackSources: centralFallbackSources.slice(0, 60),
     loginOnlySources: loginOnlySources.slice(0, 20),
     brokenLinks: brokenLinks.slice(0, 50),
+    ocrIssues: ocrIssues.slice(0, 50),
     backupPath: backupCreatedPath || undefined,
     storageMode: 'db.json',
   };

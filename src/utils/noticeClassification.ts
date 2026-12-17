@@ -608,7 +608,7 @@ export function classifySarkariNotice(input: NoticeClassificationInput): NoticeC
       noticeType: isObjectionOnly ? 'objection_window' : 'answer_key',
       structuredType: 'answer_key',
       recommendedCategory:
-        rawCat && VALID_CATEGORIES.has(rawCat as any) && rawCat !== 'results' && rawCat !== 'admit_cards'
+        rawCat && VALID_CATEGORIES.has(rawCat as any) && rawCat !== 'results' && rawCat !== 'admit_cards' && rawCat !== 'exam_forms'
           ? (rawCat as SarkariItem['category'])
           : 'answer_keys',
       noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Answer Keys',
