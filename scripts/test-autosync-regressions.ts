@@ -536,6 +536,25 @@ const baseEval: DedupEvaluationResult = {
   compositeKeys: [],
 };
 
+import { noticeReviewWarnings } from '../src/server/dailyAutoUpdater';
+import { extractAdvertisementNumber as readReference } from '../src/server/pdfExtractor';
+test('Hostel OCR does not invent an admissions transfer or a nonnumeric reference', () => {
+  const title = 'Implementation of Revised Hostel Accommodation Policy; Dated: 16-12-2026';
+  const result = classifySarkariNotice({ title, category:'exam_forms' });
+  assert.ok(result.isAmbiguous);
+  assert.notEqual(result.recommendedCategory,'admissions');
+  assert.equal(readReference('Notification tres/Units'),undefined);
+  assert.ok(noticeReviewWarnings(title,'Dated: 06-11-2026').length);
+});
+test('Advertisement extensions keep both submission methods separate despite stale correction stage', () => {
+  const title = 'Extension Notice-cum-Corrigendum regarding Advertisement Notices No. 19 & 20 of 2026';
+  const text = [19,20].map(n => 'For the posts advertised vide Advertisement Notice No. '+n+' of 2026: Last date of Submission of Online Forms: '+(n+4)+' rd December, 2026 Last date for Submission of Hard copy: '+(n+11)+' th December, 2026').join(' ');
+  const reasons = noticeReviewWarnings(title,text);
+  assert.equal(reasons.length,5);
+  assert.match(reasons[1],/19 of 2026.*23 December/);
+  assert.match(reasons[4],/20 of 2026.*31 December/);
+  assert.equal(classifySarkariNotice({title,stage:'correction',category:'exam_forms'}).noticeCategoryLabel,'Existing Article Update');
+});
 test('Student housing policy cannot default to exam forms', () => {
   const cls = classifySarkariNotice({title:'Implementation of Revised Hostel Accommodation Policy; Dated: 16-12-2026', category:'exam_forms'});
   assert.equal(cls.isAmbiguous,true);

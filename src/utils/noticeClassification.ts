@@ -425,14 +425,33 @@ export function classifySarkariNotice(input: NoticeClassificationInput): NoticeC
   if (/\bhostel\b/i.test(title) && /\b(accommodation|policy|allotment|allocation)\b/i.test(title)) {
     return {
       canonicalType: 'general_notice', stage: 'rc_update', noticeType: 'rc_update',
-      structuredType: 'upcoming', recommendedCategory: 'admissions',
+      structuredType: 'upcoming', recommendedCategory: VALID_CATEGORIES.has(rawCat as SarkariItem['category']) ? rawCat as SarkariItem['category'] : 'exam_forms',
       noticeCategoryLabel: 'Important Notice', postType: 'Notice',
       isGenuineAdmitCard: false, isGenuineResult: false, isGenuineAnswerKey: false,
-      isAmbiguous: true, ambiguityReason: 'Hostel policy requires student welfare review.',
+      isAmbiguous: true, ambiguityReason: 'Student Welfare / Hostel policy: manual routing required. Current category is a placeholder. Do not publish.',
       classificationReason: 'Housing notice requires manual routing.', isAmendmentOrExtension,
     };
   }
 
+  // An explicit extension for advertised posts takes precedence over stale correction tags.
+  if (/\bextension\b/i.test(title) && /\badvertisement\b/i.test(title) &&
+      !/\b(?:edit|correction)\s+window\b/i.test(title)) {
+    return {
+      canonicalType: 'correction',
+      stage: 'correction',
+      noticeType: 'correction',
+      structuredType: 'application',
+      recommendedCategory: resolveAuthorityCategory(input, 'exam_forms'),
+      noticeCategoryLabel: 'Existing Article Update',
+      postType: 'Notice',
+      isGenuineAdmitCard: false,
+      isGenuineResult: false,
+      isGenuineAnswerKey: false,
+      isAmbiguous: false,
+      classificationReason: 'Corrigendum or deadline extension notice.',
+      isAmendmentOrExtension: true,
+    };
+  }
   // Known static legacy ID overrides (zero URL changes)
   if (input.id === 'cus-ug-reevaluation-form-2026') {
     return {

@@ -1853,7 +1853,7 @@ export default function AdminAutoSyncPanel() {
                         <button
                           type="button"
                           onClick={applyDraftRepair}
-                          disabled={applyingRepair}
+                          disabled={applyingRepair || !repairPreview.changedFields?.length || !!repairPreview.unresolvedIssues?.length}
                           className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
                           {applyingRepair ? (
