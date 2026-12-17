@@ -97,7 +97,7 @@ export default function PdfCompressorTool() {
         }
 
         const compressedBytes = await newPdfDoc.save({ useObjectStreams: true });
-        const finalBlob = new Blob([compressedBytes], { type: 'application/pdf' });
+        const finalBlob = new Blob([new Uint8Array(compressedBytes).buffer], { type: 'application/pdf' });
         setResultBlob(finalBlob);
         setResultUrl(URL.createObjectURL(finalBlob));
 
@@ -125,7 +125,7 @@ export default function PdfCompressorTool() {
           objectsPerTick: 50,
         });
 
-        const finalBlob = new Blob([compressedBytes], { type: 'application/pdf' });
+        const finalBlob = new Blob([new Uint8Array(compressedBytes).buffer], { type: 'application/pdf' });
         setResultBlob(finalBlob);
         setResultUrl(URL.createObjectURL(finalBlob));
 

@@ -192,7 +192,7 @@ export default function ImageToPdfTool() {
       }
 
       const pdfBytes = await pdfDoc.save();
-      const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const blob = new Blob([new Uint8Array(pdfBytes).buffer], { type: 'application/pdf' });
       setGeneratedPdfBlob(blob);
       setGeneratedPdfUrl(URL.createObjectURL(blob));
     } catch (err: any) {

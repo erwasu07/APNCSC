@@ -122,7 +122,7 @@ export default function PdfMergeTool() {
       }
 
       const mergedBytes = await mergedDoc.save();
-      const blob = new Blob([mergedBytes], { type: 'application/pdf' });
+      const blob = new Blob([new Uint8Array(mergedBytes).buffer], { type: 'application/pdf' });
       setMergedPdfBlob(blob);
       setMergedPdfUrl(URL.createObjectURL(blob));
     } catch (err: any) {

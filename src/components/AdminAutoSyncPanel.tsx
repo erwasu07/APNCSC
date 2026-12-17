@@ -1155,7 +1155,7 @@ export default function AdminAutoSyncPanel() {
               ) : (
                 <ShieldCheck className="w-3.5 h-3.5" />
               )}
-              <span>Dry Run Test</span>
+              <span>Dry Run + Smart Preview</span>
             </button>
 
             <button
@@ -2245,6 +2245,12 @@ export default function AdminAutoSyncPanel() {
                               </div>
                               <div className="font-bold text-[#102A43]">{r.title}</div>
                               <div className="text-[11px] text-slate-700">{r.sourceNote}</div>
+                              {r.recordSource === 'review_queue' && r.reconciliationStatus === 'pending' && r.postId && r.officialUrl &&
+                                (reconciliationReport.records || []).some((other: any) =>
+                                  other.recordId !== r.recordId && other.recordSource === 'review_queue' &&
+                                  other.reconciliationStatus === 'pending' && other.postId === r.postId &&
+                                  other.officialUrl === r.officialUrl) &&
+                                <div className="text-xs font-bold text-amber-700">Multiple pending proposals for this post and URL. Compare PDF versions before approving.</div>}
                               <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] font-mono text-slate-500">
                                 {r.createdAt && <span>Created: {formatIst(r.createdAt)}</span>}
                                 {r.publishedAt && <span>Published: {formatIst(r.publishedAt)}</span>}

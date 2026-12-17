@@ -35,7 +35,11 @@
     "sharp": "0.35.6",
     "tailwindcss": "^4.1.14",
     "vite": "6.4.6",
-    "web-push": "^3.6.7"
+    "web-push": "^3.6.7",
+    "tesseract.js": "7.0.0",
+    "@tesseract.js-data/eng": "1.0.0",
+    "@tesseract.js-data/hin": "1.0.0",
+    "@tesseract.js-data/urd": "1.0.0"
   },
   "devDependencies": {
     "@types/express": "^4.17.21",

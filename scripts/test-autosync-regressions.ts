@@ -536,6 +536,27 @@ const baseEval: DedupEvaluationResult = {
   compositeKeys: [],
 };
 
+test('Student housing policy cannot default to exam forms', () => {
+  const cls = classifySarkariNotice({title:'Implementation of Revised Hostel Accommodation Policy; Dated: 16-12-2026', category:'exam_forms'});
+  assert.equal(cls.isAmbiguous,true);
+  assert.equal(cls.canonicalType,'general_notice');
+  assert.equal(cls.noticeCategoryLabel,'Important Notice');
+});
+test('Malformed navigation and portal changes never qualify as notice titles', () => {
+  for(const title of ['pan> Info & Formats | FAQ <script src="/', '> Advertisement | Info & Formats <spa',
+    'Portal Update Detected on Join Indian Army','Result@JKBOSE Check your exam results']){
+    assert.ok(isFalsePositivePortalLink(title,'https://jkssb.nic.in/example.pdf').reject);
+  }
+});
+test('An exam date cannot substitute for a closing deadline', () => {
+  const gate = evaluateSmartAutoPublishEligibility({
+    candidate:makeCandidate({lastDate:undefined,eventDate:'31/12/2026',stage:'recruitment'}),
+    qualityGate:passingQualityGate,evalRes:baseEval,brokenLinkUrls:new Set(),
+    settings:baseSettings,combinedUncertainReasons:[],articleWordCount:450
+  });
+  assert.ok(gate.failedChecks.some(c=>c.includes('Missing verified closing deadline')));
+  assert.equal(gate.eligible,false);
+});
 test('Smart Auto-Publish rejects PROCUREMENT notice even at confidence=100%', () => {
   const c = makeCandidate({
     title: 'Red Hat Enterprise Linux Server Licence Renewal Tender',
@@ -1010,7 +1031,7 @@ main().catch((err) => {
 });
 `;
     fs.writeFileSync(runnerFile, runnerCode, 'utf-8');
-    execFileSync('npx', ['tsx', runnerFile], {
+    execFileSync(process.execPath, ['--import', 'tsx', runnerFile], {
       cwd: repoRoot,
       env: { ...process.env, CSC_DATA_DIR: tmpDataDir },
       stdio: 'pipe',
@@ -1093,7 +1114,7 @@ main().catch((err) => {
 });
 `;
     fs.writeFileSync(legacyScanFile, legacyScanCode, 'utf-8');
-    execFileSync('npx', ['tsx', legacyScanFile], {
+    execFileSync(process.execPath, ['--import', 'tsx', legacyScanFile], {
       cwd: repoRoot,
       env: { ...process.env, CSC_DATA_DIR: tmpDataDir },
       stdio: 'pipe',
@@ -1216,6 +1237,8 @@ import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 const req = createRequire(${JSON.stringify(path.join(repoRoot, 'package.json'))});
+// Isolate DNS alongside the mocked HTTP responses in this disposable test process.
+req('node:dns/promises').lookup = async () => [{address:'93.184.216.34', family:4}];
 const { PDFDocument, StandardFonts } = req('pdf-lib');
 const sharp = req('sharp');
 import {
@@ -1436,7 +1459,7 @@ main().catch((err) => {
 });
 `;
     fs.writeFileSync(runnerFile, runnerCode, 'utf-8');
-    execFileSync('npx', ['tsx', runnerFile], {
+    execFileSync(process.execPath, ['--import', 'tsx', runnerFile], {
       cwd: repoRoot,
       env: { ...process.env, CSC_DATA_DIR: tmpDataDir },
       stdio: 'pipe',

@@ -421,6 +421,18 @@ export function classifySarkariNotice(input: NoticeClassificationInput): NoticeC
     };
   }
 
+  // No housing taxonomy exists yet. Keep these in manual review.
+  if (/\bhostel\b/i.test(title) && /\b(accommodation|policy|allotment|allocation)\b/i.test(title)) {
+    return {
+      canonicalType: 'general_notice', stage: 'rc_update', noticeType: 'rc_update',
+      structuredType: 'upcoming', recommendedCategory: 'admissions',
+      noticeCategoryLabel: 'Important Notice', postType: 'Notice',
+      isGenuineAdmitCard: false, isGenuineResult: false, isGenuineAnswerKey: false,
+      isAmbiguous: true, ambiguityReason: 'Hostel policy requires student welfare review.',
+      classificationReason: 'Housing notice requires manual routing.', isAmendmentOrExtension,
+    };
+  }
+
   // Known static legacy ID overrides (zero URL changes)
   if (input.id === 'cus-ug-reevaluation-form-2026') {
     return {

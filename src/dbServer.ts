@@ -248,7 +248,7 @@ export interface DraftLifecycleEvent {
   title: string;
   org?: string;
   category?: string;
-  action: 'published' | 'deleted' | 'archived' | 'merged' | 'dismissed' | 'restored' | 'metadata_repaired';
+  action: 'draft_created' | 'published' | 'deleted' | 'archived' | 'merged' | 'dismissed' | 'restored' | 'metadata_repaired';
   previousStatus?: string;
   newStatus?: string;
   timestamp: string;
@@ -3541,6 +3541,8 @@ export async function commitAutoSyncPostAtomic(params: {
     const idx = db.autoSyncUniqueIndex;
     const targetId = String(params.post?.id || '').trim();
     const targetSlugKey = targetId.toLowerCase();
+    const previousStatus = params.mode === 'update'
+      ? db.customPosts.find((row:any) => row.id === targetId)?.publicationStatus : undefined;
 
     if (params.mode === 'insert') {
       if (idx.slugs[targetSlugKey] || db.customPosts.some((p: any) => p && String(p.id).toLowerCase() === targetSlugKey)) {
@@ -3604,6 +3606,15 @@ export async function commitAutoSyncPostAtomic(params: {
       if (ck) idx.compositeKeys[ck] = targetId;
     }
 
+    const timestamp = new Date().toISOString();
+    const newStatus = params.post.publicationStatus || previousStatus || 'draft';
+    const event: DraftLifecycleEvent = {
+      id: 'sync-' + targetId + '-' + Date.now(), postId: targetId,
+      title: params.post.title, category: params.post.category, org: params.post.org,
+      timestamp, actor: 'auto-sync', previousStatus, newStatus,
+      action: params.mode === 'update' ? 'merged' : newStatus === 'published' ? 'published' : 'draft_created',
+    };
+    db.draftLifecycleLog = [event, ...(db.draftLifecycleLog || [])].slice(0,500);
     saveDb(db);
     return { committed: true, postId: targetId };
   });
@@ -4129,7 +4140,9 @@ export function buildReadOnlyDraftReconciliationReport(options?: {
   backupDirOverride?: string;
 }): DraftReconciliationReport {
   const generatedAt = new Date().toISOString();
-  const db = getDb();
+  const exists = fs.existsSync(DB_PATH);
+  if (!exists && !options?.backupDirOverride) throw new Error("Reconciliation unavailable until db.json exists");
+  const db: DatabaseSchema = exists ? JSON.parse(fs.readFileSync(DB_PATH, "utf8")) : structuredClone(DEFAULT_DB);
   const storage = getStorageDiagnostics();
 
   const customPosts: any[] = Array.isArray(db.customPosts) ? db.customPosts.filter((p) => p && p.id) : [];
