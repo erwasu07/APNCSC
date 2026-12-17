@@ -131,6 +131,16 @@ export function normalizeStageGroup(stage?: string): string {
   return 'recruitment';
 }
 
+// Job discipline belongs to the title, never infer it from the portal's boilerplate.
+export function engineeringBranch(title = ''): string {
+  if (!/\b(?:engineers?|engineering|je|ae|aee)\b/i.test(title)) return '';
+  const matches = new Set<string>();
+  for (const token of title.toLowerCase().match(/\b(?:civil|mechanical|electrical|electronics|telecommunications?|computer|chemical|automobile|instrumentation|environmental|biomedical|structural|aerospace|agricultural)\b/g) || []) {
+    matches.add(token.replace(/telecommunications$/, 'telecommunication'));
+  }
+  return [...matches].sort().join('-');
+}
+
 export function buildCompositeKeys(params: {
   org?: string;
   advtNo?: string;
@@ -166,9 +176,11 @@ export function buildCompositeKeys(params: {
       ? `rrb_${params.rrbRegionTag.toLowerCase()}`
       : baseOrgKey;
 
+  const field = engineeringBranch(params.title);
+  const scope = field ? '|discipline=' + field : '';
   const baseRecruitmentKey = `${baseOrgKey}|${advtKey}|${yearKey || 'any'}${sessionKey ? `|${sessionKey}` : ''}`;
   const exactStageKey = `${orgKey}|${advtKey}|${yearKey || 'any'}${sessionKey ? `|${sessionKey}` : ''}|${stageKey}`;
-  return { exactStageKey, baseRecruitmentKey };
+  return { exactStageKey: exactStageKey + scope, baseRecruitmentKey: baseRecruitmentKey + scope };
 }
 
 function tokenizeTitle(title: string): string[] {
@@ -241,7 +253,11 @@ export function generateCanonicalSlug(candidate: Pick<ExtractedNoticeCandidate, 
   ) {
     base = `${base}-${stageSuffix.replace('_', '-')}`;
   }
-  return base.replace(/-+/g, '-').replace(/^-+|-+$/g, '').slice(0, 96);
+  const slug = base.replace(/-+/g, '-').replace(/^-+|-+$/g, '').slice(0, 96);
+  const field = engineeringBranch(candidate.title);
+  if (!field || slug.split('-').includes(field)) return slug;
+  const suffix = field.length > 32 ? crypto.createHash('sha256').update(field).digest('hex').slice(0,16) : field;
+  return slug.slice(0,95-suffix.length).replace(/-+$/, '') + '-' + suffix;
 }
 
 export interface ReviewQueueFingerprintRecord {
@@ -573,6 +589,18 @@ export function evaluateCandidateAgainstDatabase(
 
   const candPdfHash = normalizePdfHash(candidate.pdfSha256);
 
+  const field = engineeringBranch(candidate.title);
+  // Missing/contradictory discipline cannot establish an amendment, even at a reused URL.
+  const incompatible = (p: SarkariItem) => field !== engineeringBranch(p.title);
+  const heldIdentity = (p: SarkariItem): DedupEvaluationResult => ({
+    decision: 'publish_new', manualDedupReviewFlag: true, suspectedSimilarPostId: p.id,
+    reason: 'Engineering discipline differs or is missing at a shared URL. Review separately.',
+    proposedSlug: proposedSlugKey === p.id.toLowerCase()
+      ? proposedSlug.slice(0,78) + '-' + crypto.createHash('sha256').update(candidate.title).digest('hex').slice(0,12)
+      : proposedSlug,
+    urlHashes: [], compositeKeys: [],
+  });
+
   // Unified gate before returning `update_existing`: compares the incoming PDF against BOTH
   // the original/target article (primary hash, amendmentPdfHashes, correctionHistory markers)
   // AND every pending/approved/dismissed revision in reviewQueue (for targetPost OR notifUrlHash).
@@ -581,6 +609,7 @@ export function evaluateCandidateAgainstDatabase(
     updateReason: string,
     pdfRevisionDetectedFlag?: boolean
   ): DedupEvaluationResult => {
+    if (incompatible(targetPost)) return heldIdentity(targetPost);
     const existingPrimaryHash = normalizePdfHash(
       (targetPost as any)?.pdfSha256 || (targetPost as any)?.autoSyncMeta?.pdfSha256
     );
@@ -894,6 +923,11 @@ export function evaluateCandidateAgainstDatabase(
   for (const post of corpus.allPosts) {
     if (!post?.id) continue;
 
+    if (incompatible(post)) {
+      if (post.id.toLowerCase() === proposedSlugKey) return heldIdentity(post);
+      continue;
+    }
+
     // 1. Exact slug check across ALL posts (including drafts & archived)
     if (post.id.toLowerCase() === proposedSlugKey) {
       if (isUpdateOrExtension) {
@@ -1007,6 +1041,10 @@ export function evaluateCandidateAgainstDatabase(
       const sameExactStageKey =
         Boolean(candidateKeys.exactStageKey) &&
         candidateKeys.exactStageKey === postKeys.exactStageKey;
+      if (candStage === 'answer_key' && postStage !== candStage) {
+        if (postStage === 'recruitment') relatedParentPost = post;
+        continue;
+      }
       if (isUpdateOrExtension && (postStage === candStage || postStage === 'recruitment' || postStage === 'admission')) {
         bestAmendmentTarget = {
           post,
@@ -1044,6 +1082,12 @@ export function evaluateCandidateAgainstDatabase(
     const conflictingAdvtNumbers =
       Boolean(candAdvtNorm) && Boolean(postAdvtNorm) && candAdvtNorm !== postAdvtNorm;
 
+    // Answer keys at different URLs cannot amend a different stage by title similarity alone.
+    if (candStage === 'answer_key' && isUpdateOrExtension && sim >= 0.55 && sameOrg &&
+        (postStage !== candStage || !candAdvtNorm || !field)) {
+      if (!suspectedSimilarMatch || sim > suspectedSimilarMatch.score) suspectedSimilarMatch = {post, score: sim};
+      continue;
+    }
     if (isUpdateOrExtension && sameOrg && sameYear && sameSession && !conflictingAdvtNumbers && sim >= 0.55) {
       if (!bestAmendmentTarget || sim > bestAmendmentTarget.score) {
         bestAmendmentTarget = {

@@ -3281,6 +3281,7 @@ export interface AutoSyncRunRecord {
   centralFallbackSources?: AutoSyncFailedSourceLog[];
   loginOnlySources?: AutoSyncFailedSourceLog[];
   brokenLinks?: AutoSyncBrokenLinkLog[];
+  ocrIssues?: AutoSyncBrokenLinkLog[];
   backupPath?: string;
   storageMode?: 'db.json';
   error?: string;
