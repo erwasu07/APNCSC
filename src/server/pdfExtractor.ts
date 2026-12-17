@@ -1649,8 +1649,7 @@ export function buildExtractedNoticeCandidate(params: {
 
   if (
     fields.lastDate ||
-    fields.correctionWindow ||
-    fields.eventDate ||
+    (classification.stage === 'correction' && fields.correctionWindow) ||
     !stageRequiresDeadline
   ) {
     confidence += 6;

@@ -93,7 +93,7 @@ export default function PdfWatermarkRotateTool() {
       }
 
       const pdfBytes = await pdfDoc.save();
-      const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const blob = new Blob([new Uint8Array(pdfBytes).buffer], { type: 'application/pdf' });
       setResultBlob(blob);
       setResultUrl(URL.createObjectURL(blob));
     } catch (err: any) {

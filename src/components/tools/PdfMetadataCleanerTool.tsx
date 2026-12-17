@@ -81,7 +81,7 @@ export default function PdfMetadataCleanerTool() {
       doc.setCreator('CSC DOST');
 
       const bytes = await doc.save({ useObjectStreams: true });
-      const blob = new Blob([bytes], { type: 'application/pdf' });
+      const blob = new Blob([new Uint8Array(bytes).buffer], { type: 'application/pdf' });
       setCleanedBlob(blob);
       setCleanedUrl(URL.createObjectURL(blob));
     } catch (err: any) {

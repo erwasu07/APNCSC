@@ -186,7 +186,7 @@ export async function subscribeToWebPush(
   }
 
   const publicKey = await resolvePublicVapidKey();
-  const applicationServerKey = urlBase64ToUint8Array(publicKey);
+  const applicationServerKey = new Uint8Array(urlBase64ToUint8Array(publicKey)).buffer;
 
   let subscription = await registration.pushManager.getSubscription();
   if (!subscription) {

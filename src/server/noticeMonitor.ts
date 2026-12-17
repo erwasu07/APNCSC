@@ -3,7 +3,7 @@ import { SARKARI_DATA, SarkariItem } from '../data/sarkariData';
 import {
   getMonitorSources,
   saveMonitorSources,
-  getReviewQueue,
+
   getCustomSarkariPosts,
   upsertReviewQueueItem,
   addMonitorRunRecord,
@@ -199,7 +199,7 @@ export async function runOfficialNoticeMonitor(options: RunMonitorOptions): Prom
     }
 
     const sources = getMonitorSources();
-    const existingQueue = getReviewQueue();
+
     const pendingLowConfItems: ReviewQueueItem[] = [];
     const pendingPublishedChangeItems: ReviewQueueItem[] = [];
     const tripledFailingSources: MonitorSourceRecord[] = [];
@@ -313,36 +313,8 @@ export async function runOfficialNoticeMonitor(options: RunMonitorOptions): Prom
           src.lastStatus = 'ok';
           src.lastError = undefined;
           if (src.lastContentHash && probe.contentHash && src.lastContentHash !== probe.contentHash) {
-            // Record lightweight change notice in Review Queue for staff inspection (without touching live posts)
-            const changeId = `srcchange_${src.id}_${new Date(now).toISOString().slice(0, 10)}`;
-            const alreadyQueued = existingQueue.some(q => q.id === changeId && q.status === 'pending');
-            if (!alreadyQueued) {
-              const duplicateMatches = findDuplicatePostMatches(src.name, changeId, src.url);
-              const flags = ['Portal content changed — manual review & original rewrite required before drafting'];
-              if (duplicateMatches.length > 0) {
-                flags.push(`Possible overlap with existing notice (${duplicateMatches[0]})`);
-              }
-              const item: ReviewQueueItem = {
-                id: changeId,
-                kind: 'new_draft',
-                title: `Portal Update Detected on ${src.name}`,
-                category: src.category,
-                sourceId: src.id,
-                sourceUrl: src.url,
-                officialNotificationUrl: src.url,
-                confidence: 85,
-                validationFlags: flags,
-                shortInfo: `${src.name} (${src.url}) content hash changed since previous monitor check.`,
-                sourceExcerpt: probe.excerpt,
-                duplicateMatches,
-                reviewStatus: 'unreviewed',
-                status: 'pending',
-                detectedAt: now.toISOString()
-              };
-              upsertReviewQueueItem(item);
-              newDraftsCount++;
-              carefulReviewCount++;
-            }
+            // A page hash alone cannot establish a new notice.
+            console.info('[notice-monitor] Portal changed (monitor only)', src.id);
           }
           if (probe.contentHash) {
             src.lastContentHash = probe.contentHash;

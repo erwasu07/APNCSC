@@ -1190,6 +1190,9 @@ export function isFalsePositivePortalLink(
   url: string,
   snippet?: string
 ): { reject: boolean; reason?: string; isProcurement?: boolean } {
+  if (/(?:<\/?(?:script|style|iframe|spa(?:n)?|div|img|a)(?:\s|>|$)|^\s*(?:pan>|>\s*Advertisement\s*\|)|^\s*Portal Update Detected on\b|Result@JKBOSE\s+Check your exam results)/i.test(title || '')) {
+    return { reject: true, reason: 'Markup fragment or generic portal change — requires a specific notice' };
+  }
   const cleanTitle = sanitizeExtractedNoticeTitle(title || '');
   if (!cleanTitle || cleanTitle.length < 14) {
     return { reject: true, reason: 'Title too short or generic' };
@@ -2538,6 +2541,12 @@ export interface SmartAutoPublishGateResult {
  * 8. Complete, original article (zero placeholders, >= 160 words, valid steps & FAQs)
  * 9. Zero unresolved review flags or un-OCR'd image-only PDFs
  */
+function smartPreview(gate: SmartAutoPublishGateResult, c: ExtractedNoticeCandidate): string {
+  const evidence = c.ocrUsed ? 'OCR used' : c.isImageOnlyPdf ? 'Scanned PDF, no OCR text' : '';
+  return [gate.eligible ? 'Smart preview: eligible' : 'Smart preview: hold', evidence,
+    ...gate.failedChecks].filter(Boolean).join(' • ');
+}
+
 export function evaluateSmartAutoPublishEligibility(params: {
   candidate: ExtractedNoticeCandidate;
   qualityGate: QualityGateResult;
@@ -2590,7 +2599,7 @@ export function evaluateSmartAutoPublishEligibility(params: {
   // 4. Validated official source & zero broken links
   const normUrl = normalizeOfficialUrl(candidate.officialNotificationUrl);
   const isBrokenUrl = Boolean(normUrl && brokenLinkUrls.has(normUrl));
-  if (!isBrokenUrl && /^https?:\/\//i.test(candidate.officialNotificationUrl || '')) {
+  if (!isBrokenUrl && /^https:\/\//i.test(candidate.officialNotificationUrl || '')) {
     passedChecks.push('Official notification link validated with zero broken-link errors');
   } else {
     failedChecks.push('Official notification URL failed live verification or is listed in broken links');
@@ -2680,14 +2689,19 @@ export function evaluateSmartAutoPublishEligibility(params: {
     candidate.stage === 'exam_form' ||
     candidate.stage === 'correction' ||
     candidate.stage === 're_registration';
-  if (!stageRequiresDeadline || Boolean(candidate.lastDate || candidate.correctionWindow || candidate.eventDate)) {
+  const closing = candidate.stage === 'correction' && candidate.correctionWindow
+    ? candidate.correctionWindow.split(/\s+to\s+/i)[1] : candidate.lastDate;
+  const closeMs = ddMmYyyyToIstMidnightMs(closing);
+  const validDate = closeMs !== undefined && getTodayIstDdMmYyyy(new Date(closeMs)) === closing &&
+    closeMs + 86400000 > Date.now();
+  if (!stageRequiresDeadline || validDate) {
     passedChecks.push(
       stageRequiresDeadline
-        ? `Verified deadline/window (${candidate.lastDate || candidate.correctionWindow || candidate.eventDate})`
+        ? `Verified deadline/window (${closing})`
         : 'Stage does not require an application closing deadline'
     );
   } else {
-    failedChecks.push(`Missing verified closing deadline for ${candidate.noticeCategoryLabel || candidate.stage} notice`);
+    failedChecks.push(`Missing verified closing deadline for ${candidate.noticeCategoryLabel || candidate.stage} (check date or expiry) notice`);
   }
 
   // 8. Complete, original article
@@ -2869,10 +2883,10 @@ export async function auditExistingAutoSyncDrafts(options?: {
       (classified.stage === 'recruitment' ||
         classified.stage === 'admission' ||
         classified.stage === 'exam_form' ||
-        classified.stage === 'correction') &&
+        classified.stage === 're_registration' || classified.stage === 'correction') &&
       auditRes.classification.canonicalType !== 'general_notice' &&
       auditRes.classification.canonicalType !== 'syllabus';
-    if (needsDeadline && !draft.lastDate && !draft.correctionWindow && !draft.eventDate) {
+    if (needsDeadline && !draft.lastDate && !(classified.stage === 'correction' && draft.correctionWindow)) {
       issues.push(`Missing verified closing deadline for ${classified.noticeCategoryLabel}`);
     }
 
@@ -4768,9 +4782,11 @@ async function finalizeAutoSyncRun(params: {
         qualityGate: updateQualityGate,
         evalRes,
         brokenLinkUrls: brokenLinkUrlSet,
-        settings,
+        settings: dryRun ? { ...settings, publishMode: 'smart_auto_publish', autoPublishEnabled: true } : settings,
         combinedUncertainReasons: candidate.uncertainReasons || [],
-        articleWordCount: `${merged.title} ${merged.shortInfo || ''} ${merged.summary || ''}`.split(/\s+/).filter(Boolean).length + 140,
+        articleWordCount: [merged.title, merged.shortInfo, merged.summary, ...(merged.howToApply || []),
+          ...(merged.documentsRequired || []), ...(merged.faq || []).map(f => f.question + ' ' + f.answer)]
+          .filter(Boolean).join(' ').split(/\s+/).filter(Boolean).length,
       });
 
       // Deterministic idempotency key per (postId + PDF SHA-256 or URL hash) so identical PDFs
@@ -4903,7 +4919,7 @@ async function finalizeAutoSyncRun(params: {
           dryRunSimulated: false,
         });
         continue;
-      } else if (!settings.autoPublishEnabled) {
+      } else if (activePublishMode !== 'smart_auto_publish' || !updateSmartGate.eligible) {
         // Dry Run with Auto-Publish OFF: report as simulated draft update proposal (not saved)
         draftItems.push({
           postId: merged.id,
@@ -4919,7 +4935,7 @@ async function finalizeAutoSyncRun(params: {
           officialUrl: candidate.officialNotificationUrl,
           pdfSha256: candidate.pdfSha256,
           confidence: candidate.confidence,
-          reason: `Simulated update proposal (Dry Run — not saved; ${changes.join('; ')})`,
+          reason: smartPreview(updateSmartGate, candidate),
           changes,
           action: 'draft',
           dryRunSimulated: true,
@@ -5006,12 +5022,12 @@ async function finalizeAutoSyncRun(params: {
       qualityGate,
       evalRes,
       brokenLinkUrls: brokenLinkUrlSet,
-      settings,
+      settings: dryRun ? { ...settings, publishMode: 'smart_auto_publish', autoPublishEnabled: true } : settings,
       combinedUncertainReasons,
       articleWordCount,
     });
 
-    const willAutoPublish = smartGate.eligible;
+    const willAutoPublish = smartGate.eligible && activePublishMode === 'smart_auto_publish';
     const publicationStatus: 'published' | 'draft' = willAutoPublish ? 'published' : 'draft';
 
     const draftGateSummary =
@@ -5167,11 +5183,7 @@ async function finalizeAutoSyncRun(params: {
       pdfSha256: candidate.pdfSha256,
       confidence: candidate.confidence,
       reason: dryRun
-        ? publicationStatus === 'draft'
-          ? draftGateSummary
-            ? `Simulated draft candidate (Dry Run — not saved; gate: ${draftGateSummary.slice(0, 140)})`
-            : 'Simulated draft candidate (Dry Run — not saved; Draft-Only mode active)'
-          : `Simulated Smart Auto-Publish candidate (Dry Run — passed all 9 checks; ${evalRes.reason})`
+        ? smartPreview(smartGate, candidate)
         : publicationStatus === 'draft'
         ? draftGateSummary
           ? `Saved as draft (review gate: ${draftGateSummary.slice(0, 140)})`
@@ -6681,11 +6693,11 @@ export async function previewDraftMetadataRepair(
     (strictCls.stage === 'recruitment' ||
       strictCls.stage === 'admission' ||
       strictCls.stage === 'exam_form' ||
-      strictCls.stage === 'correction') &&
+      strictCls.stage === 're_registration' || strictCls.stage === 'correction') &&
     strictCls.canonicalType !== 'general_notice' &&
     strictCls.canonicalType !== 'syllabus';
 
-  if (stageNeedsDeadline && !proposedMetadata.lastDate && !proposedMetadata.correctionWindow && !proposedMetadata.eventDate) {
+  if (stageNeedsDeadline && !proposedMetadata.lastDate && !(strictCls.stage === 'correction' && proposedMetadata.correctionWindow)) {
     unresolvedIssues.push(`Missing verified closing deadline for ${strictCls.noticeCategoryLabel}`);
   }
 
@@ -6711,7 +6723,7 @@ export async function previewDraftMetadataRepair(
   if (sanitizedTitle.length >= 18) confidence += 8;
   if (resolvedPubDate && resolvedPubMs !== undefined && pubDateInfo.source !== 'none') confidence += 14;
   if (analyzedText.length >= 250) confidence += 8;
-  if (!stageNeedsDeadline || Boolean(proposedMetadata.lastDate || proposedMetadata.correctionWindow || proposedMetadata.eventDate)) {
+  if (!stageNeedsDeadline || Boolean(proposedMetadata.lastDate || (strictCls.stage === 'correction' && proposedMetadata.correctionWindow))) {
     confidence += 6;
   }
   if (isImageOnlyPdf && (!ocrUsed || Boolean(ocrError))) confidence = Math.min(confidence, 68);
