@@ -1257,7 +1257,7 @@ export function extractAdvertisementNumber(text: string): string | undefined {
   ];
   for (const re of patterns) {
     const m = text.match(re);
-    if (m && m[1]) {
+    if (m && m[1] && /[0-9]/.test(m[1])) {
       return m[1].replace(/\s+/g, ' ').trim();
     }
   }

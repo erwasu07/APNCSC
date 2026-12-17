@@ -2547,6 +2547,28 @@ function smartPreview(gate: SmartAutoPublishGateResult, c: ExtractedNoticeCandid
     ...gate.failedChecks].filter(Boolean).join(' • ');
 }
 
+// Decision support only. Never flatten several advertised dates into one verified lastDate.
+export function noticeReviewWarnings(title: string, text: string): string[] {
+  const warnings: string[] = [];
+  const dates = new Set(Array.from((title + ' ' + text).matchAll(/\bdated\s*[:.-]?\s*(\d{1,2})[-/.](\d{1,2})[-/.](20\d\d)\b/gi),
+    m => [m[1].padStart(2,'0'),m[2].padStart(2,'0'),m[3]].join('/')));
+  if (dates.size > 1) warnings.push('Several dates labelled Dated: ' + [...dates].join(', ') + '. Verify the issue date against the signed notice and listing.');
+  if (!/\bextension\b/i.test(title)) return warnings;
+  const groups = text.split(/\bposts?\s+advertised\s+(?:vide|under)\s+advertisement\s+notice\s+no\.?\s*/i).slice(1);
+  const multi = /\b(?:notices?|nos?\.?)\s*(?:nos?\.?\s*)?\d+\s*(?:&|,|and)\s*\d+/i.test(title) || groups.length > 1;
+  if (multi || (/hard\s*cop/i.test(text) && /online\s+(?:application|forms?)/i.test(text))) {
+    warnings.push('Multiple submission deadlines. Check each advertisement and submission method manually. Single-date repair blocked.');
+    for (const g of groups.slice(0,12)) {
+      const id = g.match(/^(\d{1,5}\s+of\s+20\d\d)\b/i)?.[1];
+      if (!id) continue;
+      for (const m of g.matchAll(/last\s+date\s+(?:for|of)\s+submission\s+of\s+(online\s+(?:application\s+)?forms?|hard\s+cop(?:y|ies))\s*[:.-]?\s*(\d{1,2})\s*(?:st|nd|rd|th)?\s+([a-z]{3,9}),?\s+(20\d\d)\b/gi)) {
+        warnings.push('Check advertisement ' + id + ' — ' + m[1] + ': ' + [m[2],m[3],m[4]].join(' '));
+      }
+    }
+  }
+  return warnings;
+}
+
 export function evaluateSmartAutoPublishEligibility(params: {
   candidate: ExtractedNoticeCandidate;
   qualityGate: QualityGateResult;
@@ -2561,6 +2583,7 @@ export function evaluateSmartAutoPublishEligibility(params: {
     settings.publishMode || (settings.autoPublishEnabled ? 'smart_auto_publish' : 'draft_only');
   const failedChecks: string[] = [];
   const passedChecks: string[] = [];
+  failedChecks.push(...noticeReviewWarnings(candidate.title, candidate.sourceExcerpt || ''));
 
   if (mode !== 'smart_auto_publish') {
     failedChecks.push(`Publish mode is "${mode}" (Smart Auto-Publish disabled — Draft Only default)`);
@@ -2849,6 +2872,7 @@ export async function auditExistingAutoSyncDrafts(options?: {
     }
 
     // 3. Shared strict classification re-audit (Admit Cards, Results, Exam Schedule, City Slips, Correction Windows)
+    issues.push(...noticeReviewWarnings(draft.title || '', draft.sourceExcerpt || ''));
     const auditRes = auditAndNormalizePostCategory(draft);
     const classified = {
       stage: auditRes.classification.stage,
@@ -6618,6 +6642,7 @@ export async function previewDraftMetadataRepair(
   });
 
   const fields = extractStructuredFieldsFromText(sanitizedTitle, analyzedText);
+  const reviewWarnings = noticeReviewWarnings(sanitizedTitle, analyzedText);
   const advtNo = extractAdvertisementNumber(`${sanitizedTitle} ${analyzedText.slice(0, 2500)}`);
   const strictCls = classifySarkariNotice({
     title: sanitizedTitle,
@@ -6663,6 +6688,9 @@ export async function previewDraftMetadataRepair(
     isImageOnlyPdf,
   };
 
+  if (reviewWarnings.length || strictCls.isAmbiguous) {
+    Object.assign(proposedMetadata, currentMetadata);
+  }
   const changedFields: DraftMetadataFieldChange[] = [];
   for (const { key, label } of REPAIR_FIELD_LABELS) {
     const beforeVal = currentMetadata[key] === undefined ? '' : String(currentMetadata[key]);
@@ -6677,7 +6705,7 @@ export async function previewDraftMetadataRepair(
     }
   }
 
-  const unresolvedIssues: string[] = [];
+  const unresolvedIssues: string[] = [...reviewWarnings];
   const settings = getAutoSyncSettings();
   const initialCutoffMs = getInitialCutoffMs(settings);
   const resolvedPubDate = parseIndianDateString(proposedMetadata.postDate);
@@ -6729,6 +6757,8 @@ export async function previewDraftMetadataRepair(
   if (isImageOnlyPdf && (!ocrUsed || Boolean(ocrError))) confidence = Math.min(confidence, 68);
   if (procCheck.isProcurement || fpCheck.reject) confidence = Math.min(confidence, 25);
   confidence = Math.max(15, Math.min(98, confidence));
+  if (ocrUsed) confidence = Math.min(confidence, ocrConfidence ?? 60);
+  if (unresolvedIssues.length) confidence = Math.min(confidence, 90);
 
   const proposalToken = crypto
     .createHash('sha256')
