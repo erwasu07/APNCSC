@@ -183,6 +183,8 @@ export interface SarkariItem {
     | 'syllabus'
     | 'admissions'
     | 'exam_forms'
+    | 'university_notices'
+    | 'academic_calendar'
     | 'cluster_univ'
     | 'ignou'
     | 'nta'
@@ -288,6 +290,8 @@ export const SARKARI_CATEGORIES = {
   answer_keys: { label: 'Answer Keys', color: 'border-purple-500 text-purple-600 bg-purple-50 dark:bg-purple-950/30' },
   syllabus: { label: 'Syllabus', color: 'border-pink-500 text-pink-600 bg-pink-50 dark:bg-pink-950/30' },
   admissions: { label: 'KU Admissions', color: 'border-teal-600 text-teal-700 bg-teal-50 dark:bg-teal-950/40' },
+  university_notices: { label: 'University Notices', color: 'border-blue-600 text-blue-800 bg-blue-50 dark:bg-blue-950/40 dark:text-blue-200' },
+  academic_calendar: { label: 'Academic Calendar', color: 'border-teal-600 text-teal-800 bg-teal-50 dark:bg-teal-950/40 dark:text-teal-200' },
   exam_forms: { label: 'KU Exam Forms', color: 'border-amber-600 text-amber-800 bg-amber-50 dark:bg-amber-950/40' },
   cluster_univ: { label: 'Cluster Univ', color: 'border-cyan-600 text-cyan-700 bg-cyan-50 dark:bg-cyan-950/40' },
   ignou: { label: 'IGNOU', color: 'border-sky-600 text-sky-700 bg-sky-50 dark:bg-sky-950/40' },

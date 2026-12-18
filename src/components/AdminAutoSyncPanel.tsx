@@ -690,7 +690,7 @@ export default function AdminAutoSyncPanel() {
     setRepairPreviewingId(null);
   };
 
-  const applyDraftRepair = async () => {
+  const applyDraftRepair = async (routingOnly = false) => {
     if (!repairPreview?.postId || !repairPreview?.proposedMetadata) return;
     setApplyingRepair(true);
     setBanner(null);
@@ -700,7 +700,7 @@ export default function AdminAutoSyncPanel() {
         method: 'POST',
         headers: getStaffAuthHeaders(true),
         body: JSON.stringify({
-          approve: true,
+          approve: true, routingOnly,
           proposedMetadata: repairPreview.proposedMetadata,
           proposalToken: repairPreview.proposalToken,
         }),
@@ -1852,9 +1852,16 @@ export default function AdminAutoSyncPanel() {
                         >
                           Cancel
                         </button>
+                        {repairPreview.categoryOnly && (
+                          <button type="button" disabled={applyingRepair || !repairPreview.officialSupportingEvidence?.liveFetchOk}
+                            className="rounded-lg border border-blue-500 px-3 py-2 text-xs font-bold text-blue-700 disabled:opacity-50"
+                            onClick={() => { if (window.confirm('Save only category, stage and labels with a backup? Dates and verification remain unchanged. The post stays a draft.')) void applyDraftRepair(true); }}>
+                            Correct category only → {repairPreview.categoryOnly.category.replace(/_/g, ' ')} (keep draft)
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={applyDraftRepair}
+                          onClick={() => applyDraftRepair()}
                           disabled={applyingRepair || !repairPreview.changedFields?.length || !!repairPreview.unresolvedIssues?.length}
                           className="px-3.5 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >

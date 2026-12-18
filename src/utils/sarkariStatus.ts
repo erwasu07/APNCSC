@@ -323,7 +323,7 @@ function rawComputeSarkariStatus(
       computedStatus: isPast ? 'closed' : 'exam',
       stage: 'rc_update',
       verificationStatus,
-      badgeLabel: isPast ? 'Event Concluded' : 'RC Update',
+      badgeLabel: item.category === 'academic_calendar' ? 'Academic Calendar' : item.category === 'university_notices' ? 'University Notice' : isPast ? 'Event Concluded' : 'RC Update',
       badgeTone: isPast ? 'slate' : 'blue',
       canApplyOnline: false,
       isClosingSoon: false,

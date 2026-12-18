@@ -39,6 +39,7 @@ import {
 } from '../src/server/dedupEngine';
 import {
   isFalsePositivePortalLink,
+  isIbpsInteractivePage,
   evaluateSmartAutoPublishEligibility,
 } from '../src/server/dailyAutoUpdater';
 import {
@@ -117,6 +118,42 @@ function makeEmptyCorpus(): ExistingCorpusSnapshot {
   };
 }
 
+test('Apprentice engagement overrides stale exam form tags, including re-advertisements', () => {
+  const title='Re-Advertisement Notice for Engagement of Apprentices (2026–27); Dated: 18-12-2026';
+  const x=classifySarkariNotice({title,org:'University of Kashmir',category:'exam_forms',stage:'exam_form'});
+  assert.equal(x.recommendedCategory,'jobs');
+  assert.equal(x.stage,'recruitment');
+  assert.equal(x.isAmendmentOrExtension,false);
+  const c=buildExtractedNoticeCandidate({raw:{title, org:'University of Kashmir',defaultCategory:'exam_forms',sourceId:'kashmir-univ-main',sourceName:'KU',portalUrl:'https://www.kashmiruniversity.net/',noticeUrl:'https://www.kashmiruniversity.net/events/11260.pdf',isPdfUrl:true},pdfSha256:sha256(title),fetchedText:'Advertisement No 10/2026. '+ 'Applications are invited for apprentice posts. '.repeat(10)});
+  assert.ok(c.confidence < 95);
+  assert.ok(c.uncertainReasons.some(x=>x.includes('Closing/deadline')));
+});
+test('Winter vacation, housing and generic university circulars require editorial review',()=>{
+  for(const [title,cat] of [['Winter Vacations in Main Campus and Off-site Campuses; Dated: 18-12-2026','academic_calendar'],['Implementation of Revised Hostel Accommodation Policy','university_notices'],['University circular regarding campus transport','university_notices']]){
+    const cls=classifySarkariNotice({title,org:'University of Kashmir',defaultCategory:'exam_forms'});
+    assert.equal(cls.recommendedCategory,cat);
+    assert.equal(cls.isAmbiguous,true);
+    assert.equal(cls.canonicalType,'general_notice');
+  }
+});
+test('Apprentice result titles stay outside recruitment',()=>{
+  const cls=classifySarkariNotice({title:'Final Selection List for Engagement of Apprentices 2026',defaultCategory:'exam_forms'});
+  assert.equal(cls.isGenuineResult,true);
+});
+test('Nested IBPS sign-ins and obsolete Bengaluru navigation are distinguished from notices',()=>{
+  assert.ok(isIbpsInteractivePage('https://ibpsreg.ibps.in/csaxvijul26/opresta_decr26/login.php?appid=abc'));
+  assert.ok(!isIbpsInteractivePage('https://ibpsreg.ibps.in.example.org/login.php'));
+  assert.ok(isFalsePositivePortalLink('This Existing (old) website will be discontinued','https://rrbbnc.gov.in/index_org.html').reject);
+  assert.ok(!isFalsePositivePortalLink('RRB Recruitment Notification 2026 Junior Engineer','https://rrbbnc.gov.in/2026.pdf').reject);
+});
+test('Apprentice application deadlines accept ordinal and dotted dates but reject conflicts',()=>{
+  const read=(t:string)=>extractStructuredFieldsFromText('Engagement of Apprentices',t).lastDate;
+  assert.equal(read('Apply latest by 23 rd December, 2026'),'23/12/2026');
+  assert.equal(read('Closing date for receipt of online applications: 24.12.2026'),'24/12/2026');
+  assert.equal(read('Apply by 24/12/2026. Apply by 25/12/2026.'),undefined);
+  assert.equal(read('Apply by 31/02/2027'),undefined);
+  assert.equal(read('Exam Date 24/12/2026'),undefined);
+});
 test('Separate Civil, Mechanical and Electrical JE answer keys, including a shared advertisement', () => {
   const corpus = makeEmptyCorpus();
   const org = 'University of Kashmir';
@@ -1509,6 +1546,24 @@ async function main() {
     events.some((e) => e.postId === 'draft-618kb-ku' && e.action === 'metadata_repaired'),
     'Expected metadata_repaired lifecycle audit event'
   );
+  const circular = {id:'ku-winter',title:'Winter Vacations in Main Campus and Off-site Campuses; Dated: 18-12-2026',
+    org:'University of Kashmir', category:'exam_forms',stage:'exam_form',noticeType:'exam_form',
+    postDate:'18/12/2026',shortInfo:'Winter vacations', publicationStatus:'draft',
+    officialNotificationUrl:'https://www.kashmiruniversity.net/events/11261.pdf',autoSynced:true,
+    verification:{verificationStatus:'needs_review'}};
+  await commitAutoSyncPostAtomic({mode:'insert', post:circular as any,urlHashes:[],compositeKeys:[]});
+  const route = await previewDraftMetadataRepair(circular.id,{useLiveFetch:false});
+  assert.equal(route.categoryOnly?.category,'academic_calendar');
+  const saved = await applyApprovedDraftMetadataRepair({postId:circular.id,routingOnly:true,
+    expectedSnapshot:route.currentMetadata, approvedMetadata:{...route.categoryOnly,lastDate:'31/12/2026',postDate:'10/12/2026'}});
+  assert.equal(saved.post.category,'academic_calendar');
+  assert.equal(saved.post.publicationStatus,'draft');
+  assert.equal(saved.post.postDate,'18/12/2026');
+  assert.ok(!saved.post.lastDate);
+  assert.ok(!saved.post.verification?.lastVerified);
+  assert.ok(fs.existsSync(saved.backupPath));
+  await assert.rejects(applyApprovedDraftMetadataRepair({postId:circular.id,routingOnly:true,
+    expectedSnapshot:route.currentMetadata,approvedMetadata:route.categoryOnly!}),/changed during verification/);
 }
 
 main().catch((err) => {

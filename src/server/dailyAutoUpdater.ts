@@ -1185,6 +1185,14 @@ const BOILERPLATE_LINK_REGEX =
  * Checks whether a raw title/URL pair is a Phase 2 false positive (generic navigation button,
  * login shell, admission policy, result portal shortcut, or broken HTML attribute fragment).
  */
+export function isIbpsInteractivePage(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return /^https?:$/.test(u.protocol) && u.hostname === 'ibpsreg.ibps.in' &&
+      /\/(?:login|index)\.php$/i.test(u.pathname);
+  } catch { return false; }
+}
+
 export function isFalsePositivePortalLink(
   title: string,
   url: string,
@@ -1194,6 +1202,10 @@ export function isFalsePositivePortalLink(
     return { reject: true, reason: 'Markup fragment or generic portal change — requires a specific notice' };
   }
   const cleanTitle = sanitizeExtractedNoticeTitle(title || '');
+  if (/^https?:\/\/(?:www\.)?rrbbnc\.gov\.in\/index_org\.html(?:[?#].*)?$/i.test(url) &&
+      /\bold\b/i.test(cleanTitle) && /\bwebsite\b/i.test(cleanTitle)) {
+    return {reject:true,reason:'Legacy RRB website navigation'};
+  }
   // Only the two undated navigation entries. Preserve actual PDFs and dated notices.
   if (/^https?:\/\/(?:www\.)?upsc\.gov\.in\/(?:status-of-recruitment-cases-advertisement-wise\/recruitment-cases-kept-on-hold-on-account-of-pending-litigations|recruitment-representation-on-question-papers)\/?$/i.test(url) &&
       /^(?:Recruitment Cases kept on hold on account of Pending Litigations|Recruitment Representation on Question Papers)$/i.test(cleanTitle)) {
@@ -2236,6 +2248,7 @@ export function buildSarkariItemFromCandidate(params: {
   const postType: SarkariItem['postType'] = strictCls.postType;
 
   const section: SarkariItem['section'] =
+    resolvedCategory === 'academic_calendar' || resolvedCategory === 'university_notices' ||
     resolvedCategory === 'admissions' ||
     resolvedCategory === 'scholarships' ||
     resolvedCategory === 'exam_forms' ||
@@ -2588,6 +2601,7 @@ export function evaluateSmartAutoPublishEligibility(params: {
     settings.publishMode || (settings.autoPublishEnabled ? 'smart_auto_publish' : 'draft_only');
   const failedChecks: string[] = [];
   const passedChecks: string[] = [];
+  if (isIbpsInteractivePage(candidate.officialNotificationUrl || '')) failedChecks.push('IBPS interactive login needs manual official-source verification');
   if (candidate.isImageOnlyPdf && !candidate.ocrUsed) failedChecks.push('Scanned PDF needs manual text verification');
   failedChecks.push(...noticeReviewWarnings(candidate.title, candidate.sourceExcerpt || ''));
 
@@ -3906,8 +3920,7 @@ async function scanSinglePortal(params: {
 
       // Phase 4 (IBPS HTTP 500 login.php fix): Skip scraping interactive ibpsreg.ibps.in login forms
       // as detail notice pages (they return HTTP 500 to automated GETs while IBPS notices live on www.ibps.in)
-      const isInteractiveIbpsLoginForm =
-        /^https?:\/\/ibpsreg\.ibps\.in\/[^/]+\/(?:login|index)\.php/i.test(raw.noticeUrl);
+      const isInteractiveIbpsLoginForm = isIbpsInteractivePage(raw.noticeUrl);
 
       const shouldFetchDetail =
         !isInteractiveIbpsLoginForm &&
@@ -6474,6 +6487,7 @@ export interface DraftMetadataRepairPreview {
   draftTitle: string;
   generatedAt: string;
   proposalToken: string;
+  categoryOnly?: Partial<DraftRepairMetadataSnapshot>;
   currentMetadata: DraftRepairMetadataSnapshot;
   proposedMetadata: DraftRepairMetadataSnapshot;
   changedFields: DraftMetadataFieldChange[];
@@ -6654,6 +6668,8 @@ export async function previewDraftMetadataRepair(
 
   const fields = extractStructuredFieldsFromText(sanitizedTitle, analyzedText);
   const reviewWarnings = noticeReviewWarnings(sanitizedTitle, analyzedText);
+  if (isIbpsInteractivePage(officialUrl)) reviewWarnings.push('Verify a public IBPS notice before repair');
+  if (ocrUsed && (ocrConfidence ?? 0) < 85) reviewWarnings.push('Review low-confidence OCR against the original PDF before repair');
   const advtNo = extractAdvertisementNumber(`${sanitizedTitle} ${analyzedText.slice(0, 2500)}`);
   const strictCls = classifySarkariNotice({
     title: sanitizedTitle,
@@ -6699,7 +6715,7 @@ export async function previewDraftMetadataRepair(
     isImageOnlyPdf,
   };
 
-  if (reviewWarnings.length || strictCls.isAmbiguous) {
+  if (reviewWarnings.length) {
     Object.assign(proposedMetadata, currentMetadata);
   }
   const changedFields: DraftMetadataFieldChange[] = [];
@@ -6771,9 +6787,19 @@ export async function previewDraftMetadataRepair(
   if (ocrUsed) confidence = Math.min(confidence, ocrConfidence ?? 60);
   if (unresolvedIssues.length) confidence = Math.min(confidence, 90);
 
+  // A routing-only correction has no authority to change any factual fields.
+  const routing = classifySarkariNotice(draft);
+  const categoryOnly: Partial<DraftRepairMetadataSnapshot> | undefined =
+    !fpCheck.reject && !procCheck.isProcurement && !routing.isProcurementOrVendor &&
+    routing.recommendedCategory === strictCls.recommendedCategory && routing.stage === strictCls.stage &&
+    currentMetadata.category !== routing.recommendedCategory &&
+    (['university_notices','academic_calendar'].includes(routing.recommendedCategory) ||
+      (routing.recommendedCategory === 'jobs' && /\bapprentice/i.test(draft.title) && routing.stage === 'recruitment'))
+      ? {category:routing.recommendedCategory, stage:routing.stage, noticeType:routing.noticeType,
+          postType:routing.postType, noticeCategoryLabel:routing.noticeCategoryLabel} : undefined;
   const proposalToken = crypto
     .createHash('sha256')
-    .update(JSON.stringify({ postId, proposedMetadata }))
+    .update(JSON.stringify({ postId, currentMetadata, proposedMetadata, categoryOnly }))
     .digest('hex')
     .slice(0, 24);
 
@@ -6782,6 +6808,7 @@ export async function previewDraftMetadataRepair(
     draftTitle: currentMetadata.title,
     generatedAt: new Date().toISOString(),
     proposalToken,
+    categoryOnly,
     currentMetadata,
     proposedMetadata,
     changedFields,
@@ -6822,6 +6849,8 @@ export async function previewDraftMetadataRepair(
 export async function applyApprovedDraftMetadataRepair(params: {
   postId: string;
   approvedMetadata: Partial<DraftRepairMetadataSnapshot>;
+  expectedSnapshot?: DraftRepairMetadataSnapshot;
+  routingOnly?: boolean;
   actor?: string;
 }): Promise<{
   post: SarkariItem;
@@ -6840,8 +6869,16 @@ export async function applyApprovedDraftMetadataRepair(params: {
       throw new Error(`Post "${params.postId}" is "${existing.publicationStatus}" (repair applies only to drafts).`);
     }
 
+    if (params.expectedSnapshot && JSON.stringify(snapshotFromDraft(existing)) !== JSON.stringify(params.expectedSnapshot)) {
+      throw new Error('Draft changed during verification. Preview again.');
+    }
     const backupPath = createAutomaticDbBackup('pre-draft-repair');
-    const approved = params.approvedMetadata || {};
+    if (!backupPath) throw new Error('Backup unavailable. No repair applied.');
+    const supplied = params.approvedMetadata || {};
+    const approved: Partial<DraftRepairMetadataSnapshot> = params.routingOnly ? {
+      category:supplied.category, stage:supplied.stage, noticeType:supplied.noticeType,
+      postType:supplied.postType, noticeCategoryLabel:supplied.noticeCategoryLabel
+    } : supplied;
     const todayIst = getTodayIstDdMmYyyy(new Date());
     const updatedFields: string[] = [];
 
@@ -6867,6 +6904,7 @@ export async function applyApprovedDraftMetadataRepair(params: {
     if (typeof approved.category === 'string' && approved.category.trim()) {
       setField('category', approved.category.trim());
       patched.section =
+        approved.category === 'academic_calendar' || approved.category === 'university_notices' ||
         approved.category === 'admissions' ||
         approved.category === 'scholarships' ||
         approved.category === 'exam_forms' ||
@@ -6918,7 +6956,8 @@ export async function applyApprovedDraftMetadataRepair(params: {
       }).`
     );
 
-    patched.verification = {
+    if (params.routingOnly) patched.editorialReviewRequired = true;
+    patched.verification = params.routingOnly ? existing.verification : {
       ...prevVerification,
       lastVerified: todayIst,
       verifiedOpeningDate: patched.startDate,
@@ -6937,16 +6976,18 @@ export async function applyApprovedDraftMetadataRepair(params: {
       if (rqIdx !== -1) {
         db.reviewQueue[rqIdx] = {
           ...db.reviewQueue[rqIdx],
+          ...(params.routingOnly ? {category:patched.category} : {
           title: patched.title,
           category: patched.category,
           lastDate: patched.lastDate,
           eligibility: patched.eligibility,
           pdfSha256: patched.pdfSha256 || db.reviewQueue[rqIdx].pdfSha256,
+          }),
         };
       }
     }
 
-    if (patched.pdfSha256) {
+    if (!params.routingOnly && patched.pdfSha256) {
       db.autoSyncUniqueIndex = db.autoSyncUniqueIndex || { slugs: {}, urlHashes: {}, pdfHashes: {}, compositeKeys: {} };
       db.autoSyncUniqueIndex.pdfHashes[patched.pdfSha256.toLowerCase()] = patched.id;
     }
