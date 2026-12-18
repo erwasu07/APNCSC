@@ -275,6 +275,7 @@ export function sanitizeJobForApi(job: AutoSyncJobRecord): Omit<
   | 'partialFailedSources'
   | 'partialRestrictedSources'
   | 'partialReachableEmptySources'
+  | 'partialLoginOnlySources'
   | 'partialCentralFallbackSources'
   | 'partialBrokenLinks'
 > & {
@@ -285,6 +286,7 @@ export function sanitizeJobForApi(job: AutoSyncJobRecord): Omit<
     partialFailedSources: _pf,
     partialRestrictedSources: _pr,
     partialReachableEmptySources: _pe,
+    partialLoginOnlySources: _plo,
     partialCentralFallbackSources: _pcf,
     partialBrokenLinks: _pb,
     ...rest
@@ -2592,6 +2594,7 @@ export function evaluateSmartAutoPublishEligibility(params: {
   qualityGate: QualityGateResult;
   evalRes: DedupEvaluationResult;
   brokenLinkUrls: Set<string>;
+  oversizedUrls?: Set<string>;
   settings: AutoSyncSettings;
   combinedUncertainReasons: string[];
   articleWordCount: number;
@@ -2642,7 +2645,9 @@ export function evaluateSmartAutoPublishEligibility(params: {
   // 4. Validated official source & zero broken links
   const normUrl = normalizeOfficialUrl(candidate.officialNotificationUrl);
   const isBrokenUrl = Boolean(normUrl && brokenLinkUrls.has(normUrl));
-  if (!isBrokenUrl && /^https:\/\//i.test(candidate.officialNotificationUrl || '')) {
+  if (normUrl && params.oversizedUrls?.has(normUrl)) {
+    failedChecks.push('PDF exceeds processing limit. Verify the document manually before publication.');
+  } else if (!isBrokenUrl && /^https:\/\//i.test(candidate.officialNotificationUrl || '')) {
     passedChecks.push('Official notification link validated with zero broken-link errors');
   } else {
     failedChecks.push('Official notification URL failed live verification or is listed in broken links');
@@ -4499,6 +4504,30 @@ async function executeDailyContentAutoSyncInternal(
   });
 }
 
+// Only recover a missing checkpoint record from health stamped by this scan.
+export function reconcileLoginOnly(runId: string, health: Record<string, AutoSyncSourceHealth>, logs: AutoSyncFailedSourceLog[]) {
+  const entries = new Map(logs.map(log => [log.sourceId, log]));
+  for (const [id, h] of Object.entries(health)) {
+    if (h.lastRunId !== runId || h.lastStatus !== 'login_only' || entries.has(id)) continue;
+    entries.set(id, {sourceId:id, sourceName:h.name, url:h.url, attempts:1,
+      statusCode:h.lastHttpStatus, error:h.lastDiagnosticDetail || 'Login-only portal excluded from notice feeds'});
+  }
+  return [...entries.values()];
+}
+
+export function splitScanDiagnostics(diagnostics: AutoSyncBrokenLinkLog[]) {
+  const ocrIssues = diagnostics.filter(b => b.errorCategory === 'ocr_failed');
+  const sizeIssues = diagnostics.filter(b => b.errorCategory === 'pdf_size_limit');
+  const brokenLinks = diagnostics.filter(b => b.errorCategory !== 'ocr_failed' && b.errorCategory !== 'pdf_size_limit');
+  return {ocrIssues, sizeIssues, brokenLinks};
+}
+
+export function claimNoticeKey(seen: Set<string>, key: string) {
+  if (seen.has(key)) return false;
+  seen.add(key);
+  return true;
+}
+
 async function finalizeAutoSyncRun(params: {
   runId: string;
   trigger: AutoSyncTriggerType;
@@ -4545,7 +4574,7 @@ async function finalizeAutoSyncRun(params: {
     sourcesDirectExtracted,
     sourcesCentralFallback,
     sourcesReachableNoNotices,
-    sourcesLoginOnly = 0,
+    sourcesLoginOnly: reportedLoginCount = 0,
     sourcesRestricted,
     rawLinksDiscovered,
     rawLinksBeforeFallbackDedup,
@@ -4554,15 +4583,17 @@ async function finalizeAutoSyncRun(params: {
     restrictedSources,
     reachableEmptySources,
     centralFallbackSources,
-    loginOnlySources = [],
+    loginOnlySources: loginLogs = [],
     brokenLinks: diagnostics,
     extractedCandidates,
     sourceHealth,
   } = params;
-  const ocrIssues = diagnostics.filter(b => b.errorCategory === 'ocr_failed');
-  const brokenLinks = diagnostics.filter(b => b.errorCategory !== 'ocr_failed');
+  const loginOnlySources = reconcileLoginOnly(runId, sourceHealth ?? {}, loginLogs);
+  const sourcesLoginOnly = Math.max(reportedLoginCount, loginOnlySources.length);
+  const {ocrIssues, sizeIssues, brokenLinks} = splitScanDiagnostics(diagnostics);
   const activePublishMode: AutoSyncPublishMode =
     settings.publishMode || (settings.autoPublishEnabled ? 'smart_auto_publish' : 'draft_only');
+  const oversizedUrls = new Set(sizeIssues.map(b => normalizeOfficialUrl(b.url)).filter(Boolean));
   const brokenLinkUrlSet = new Set(brokenLinks.map((b) => normalizeOfficialUrl(b.url)).filter(Boolean));
 
   // Evaluate every candidate against the FULL database (published + drafts + archived + unique index)
@@ -4574,6 +4605,7 @@ async function finalizeAutoSyncRun(params: {
   // Defense-in-depth strict cutoff guard: NEVER allow undated or pre-11-Dec-2026 notices through!
   const initialCutoffFloorMs =
     ddMmYyyyToIstMidnightMs(settings.initialCutoffDateIst || '11/12/2026') ?? Date.UTC(2026, 11, 10, 18, 30, 0);
+  let repeatedInRunCount = 0;
   const uniqueVerifiedNoticeKeys = new Set<string>();
   let validWindowCandidatesCount = 0;
 
@@ -4725,10 +4757,14 @@ async function finalizeAutoSyncRun(params: {
       : normalizedNoticeUrl
       ? `url:${normalizedNoticeUrl}`
       : `meta:${(candidate.org || '').toLowerCase()}|${(candidate.advertisementNo || '').toLowerCase()}|${(candidate.stage || '').toLowerCase()}|${candidate.title.toLowerCase().slice(0, 80)}`;
-    uniqueVerifiedNoticeKeys.add(canonicalNoticeKey);
-
     if (committedMutationsThisRun >= (settings.maxPostsPerRun || 40)) {
       break;
+    }
+
+    // One outcome per identity, even when two feeds return the same PDF.
+    if (!claimNoticeKey(uniqueVerifiedNoticeKeys, canonicalNoticeKey)) {
+      repeatedInRunCount++;
+      continue;
     }
 
     // Defense-in-depth: permanently skip procurement / tender / vendor / licence renewal candidates
@@ -4827,7 +4863,7 @@ async function finalizeAutoSyncRun(params: {
         candidate,
         qualityGate: updateQualityGate,
         evalRes,
-        brokenLinkUrls: brokenLinkUrlSet,
+        brokenLinkUrls: brokenLinkUrlSet, oversizedUrls,
         settings: dryRun ? { ...settings, publishMode: 'smart_auto_publish', autoPublishEnabled: true } : settings,
         combinedUncertainReasons: candidate.uncertainReasons || [],
         articleWordCount: [merged.title, merged.shortInfo, merged.summary, ...(merged.howToApply || []),
@@ -5067,7 +5103,7 @@ async function finalizeAutoSyncRun(params: {
       candidate,
       qualityGate,
       evalRes,
-      brokenLinkUrls: brokenLinkUrlSet,
+      brokenLinkUrls: brokenLinkUrlSet, oversizedUrls,
       settings: dryRun ? { ...settings, publishMode: 'smart_auto_publish', autoPublishEnabled: true } : settings,
       combinedUncertainReasons,
       articleWordCount,
@@ -5265,6 +5301,7 @@ async function finalizeAutoSyncRun(params: {
   if (sourcesCentralFallback > 0) partialReasonParts.push(`${sourcesCentralFallback} served via central fallback`);
   if (reachableEmptySources.length > 0) partialReasonParts.push(`${reachableEmptySources.length} reachable-empty feed(s)`);
   if (sourcesRestricted > 0) partialReasonParts.push(`${sourcesRestricted} restricted`);
+  if (sizeIssues.length) partialReasonParts.push(sizeIssues.length + ' PDF(s) above size limit, manual review required');
   if (ocrIssues.length) partialReasonParts.push(ocrIssues.length + ' scanned PDF(s) need OCR review');
   if (brokenLinks.length > 0) partialReasonParts.push(`${brokenLinks.length} broken/timed-out link(s)`);
   if (sourcesLoginOnly > 0) partialReasonParts.push(`${sourcesLoginOnly} verified login-only portal(s) excluded from feeds`);
@@ -5327,6 +5364,8 @@ async function finalizeAutoSyncRun(params: {
     centralFallbackSources: centralFallbackSources.slice(0, 60),
     loginOnlySources: loginOnlySources.slice(0, 20),
     brokenLinks: brokenLinks.slice(0, 50),
+    repeatedInRunCount,
+    sizeIssues: sizeIssues.slice(0, 50),
     ocrIssues: ocrIssues.slice(0, 50),
     backupPath: backupCreatedPath || undefined,
     storageMode: 'db.json',
@@ -5928,6 +5967,7 @@ export function startBackgroundAutoSyncJob(options: {
     partialFailedSources: [],
     partialRestrictedSources: [],
     partialReachableEmptySources: [],
+    partialLoginOnlySources: [],
     partialCentralFallbackSources: [],
     partialBrokenLinks: [],
     partialCandidates: [],
@@ -6087,12 +6127,12 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
   const restrictedSources: AutoSyncFailedSourceLog[] = [...(job.partialRestrictedSources || [])];
   const reachableEmptySources: AutoSyncFailedSourceLog[] = [...(job.partialReachableEmptySources || [])];
   const centralFallbackSources: AutoSyncFailedSourceLog[] = [...(job.partialCentralFallbackSources || [])];
-  const loginOnlySources: AutoSyncFailedSourceLog[] = [];
+  const loginOnlySources: AutoSyncFailedSourceLog[] = [...(job.partialLoginOnlySources || [])];
   const brokenLinks: AutoSyncBrokenLinkLog[] = [...(job.partialBrokenLinks || [])];
   const extractedCandidates: ExtractedNoticeCandidate[] = [...((job.partialCandidates as ExtractedNoticeCandidate[]) || [])];
   const seenRawLinkUrls = new Set<string>();
   let rawLinksBeforeFallbackDedup = job.noticesDiscovered || 0;
-  let sourcesLoginOnly = 0;
+  let sourcesLoginOnly = loginOnlySources.length;
 
   const normalizeBatchLinkKey = (rawUrl: string): string => {
     try {
@@ -6146,6 +6186,7 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
       partialFailedSources: failedSources.slice(0, 60),
       partialRestrictedSources: restrictedSources.slice(0, 60),
       partialReachableEmptySources: reachableEmptySources.slice(0, 60),
+      partialLoginOnlySources: loginOnlySources.slice(),
       partialCentralFallbackSources: centralFallbackSources.slice(0, 60),
       partialBrokenLinks: brokenLinks.slice(0, 50),
       partialCandidates: extractedCandidates.slice(0, 120),
@@ -6361,6 +6402,7 @@ async function processBackgroundJobBatches(jobId: string, fetchImpl: typeof fetc
     partialFailedSources: undefined,
     partialRestrictedSources: undefined,
     partialReachableEmptySources: undefined,
+    partialLoginOnlySources: undefined,
     partialCentralFallbackSources: undefined,
     partialBrokenLinks: undefined,
     partialCandidates: undefined,
@@ -6792,8 +6834,9 @@ export async function previewDraftMetadataRepair(
   const categoryOnly: Partial<DraftRepairMetadataSnapshot> | undefined =
     !fpCheck.reject && !procCheck.isProcurement && !routing.isProcurementOrVendor &&
     routing.recommendedCategory === strictCls.recommendedCategory && routing.stage === strictCls.stage &&
-    currentMetadata.category !== routing.recommendedCategory &&
-    (['university_notices','academic_calendar'].includes(routing.recommendedCategory) ||
+    (currentMetadata.category !== routing.recommendedCategory || currentMetadata.stage !== routing.stage) &&
+    ((routing.canonicalType === 'exam_schedule' && strictCls.canonicalType === 'exam_schedule') ||
+      ['university_notices','academic_calendar'].includes(routing.recommendedCategory) ||
       (routing.recommendedCategory === 'jobs' && /\bapprentice/i.test(draft.title) && routing.stage === 'recruitment'))
       ? {category:routing.recommendedCategory, stage:routing.stage, noticeType:routing.noticeType,
           postType:routing.postType, noticeCategoryLabel:routing.noticeCategoryLabel} : undefined;

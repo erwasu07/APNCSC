@@ -416,7 +416,7 @@ export default function AdminAutoSyncPanel() {
           : `${run?.actualDraftsSavedCount ?? run?.draftsCount ?? job.draftsCount ?? 0} drafts saved`;
         setBanner({
           type: failed > 0 || restricted > 0 ? 'warning' : 'success',
-          text: `${job.triggerLabel || (job.dryRun ? 'Dry Run' : 'Scan')} completed (${directExtracted} direct, ${centralFallback} central fallback, ${empty} reachable/empty, ${restricted} restricted, ${failed} failed of ${checked} checked): ${run?.publishedCount ?? job.publishedCount ?? 0} published, ${run?.updatedCount ?? job.updatedCount ?? 0} updated, ${draftSummaryLabel}, ${run?.duplicatesSkippedCount ?? job.duplicatesSkippedCount ?? 0} duplicates skipped.`,
+          text: `${job.triggerLabel || (job.dryRun ? 'Dry Run' : 'Scan')} completed (${directExtracted} direct, ${centralFallback} central fallback, ${run?.sourcesLoginOnly ?? 0} login-only, ${empty} reachable/empty, ${restricted} restricted, ${failed} failed of ${checked} checked): ${run?.publishedCount ?? job.publishedCount ?? 0} published, ${run?.updatedCount ?? job.updatedCount ?? 0} updated, ${draftSummaryLabel}, ${run?.duplicatesSkippedCount ?? job.duplicatesSkippedCount ?? 0} duplicates skipped.`,
         });
         await loadStatus(true);
         return;
@@ -765,7 +765,8 @@ export default function AdminAutoSyncPanel() {
   const notifications: any[] = statusData?.notifications || [];
   const unreadNotifications = notifications.filter((n) => !n.read);
   const diagnostics: any[] = latestRun?.brokenLinks || [];
-  const brokenLinks = diagnostics.filter(b => b.errorCategory !== 'ocr_failed');
+  const brokenLinks = diagnostics.filter(b => b.errorCategory !== 'ocr_failed' && b.errorCategory !== 'pdf_size_limit');
+  const sizeIssues: any[] = (latestRun as any)?.sizeIssues ?? diagnostics.filter(b => b.errorCategory === 'pdf_size_limit');
   const ocrIssues: any[] = (latestRun as any)?.ocrIssues ?? diagnostics.filter(b => b.errorCategory === 'ocr_failed');
   const reachableEmptyList: any[] = latestRun?.reachableEmptySources || [];
   const centralFallbackList: any[] = latestRun?.centralFallbackSources || [];
@@ -1326,6 +1327,8 @@ export default function AdminAutoSyncPanel() {
                       <strong className="text-[#102A43]">{latestRunSummary.uniqueVerifiedNoticesCount ?? 0}</strong>{' '}
                       <span className="text-slate-500">
                         ({latestRunSummary.newlyDiscoveredCount ?? 0} new / {latestRunSummary.previouslyProcessedCount ?? 0} previously processed)
+                        {Boolean((latestRun as any)?.repeatedInRunCount) &&
+                          <span> · Same-scan repeats excluded: {(latestRun as any).repeatedInRunCount}</span>}
                       </span>
                     </span>
                     <span>
@@ -1560,7 +1563,7 @@ export default function AdminAutoSyncPanel() {
               label: `Draft Reconciliation (${reconciliationReport?.records?.length ?? dbInfo?.draftPostsCount ?? 0})`,
             },
             { id: 'duplicates', label: `Duplicates (${latestRun?.duplicatesSkippedCount ?? 0})` },
-            { id: 'broken', label: `Broken Links (${brokenLinks.length}) · OCR (${ocrIssues.length})` },
+            { id: 'broken', label: `Broken Links (${brokenLinks.length}) · OCR (${ocrIssues.length}) · Oversize (${sizeIssues.length})` },
             { id: 'history', label: `Run History (${statusData?.runs?.length ?? 0})` },
           ].map((tab) => (
             <button
@@ -2451,6 +2454,13 @@ export default function AdminAutoSyncPanel() {
 
           {activeTab === 'broken' && (
             <div className="space-y-2">
+              {sizeIssues.map((b, i) => (
+                <div key={'size-' + i} className="rounded-xl border border-amber-200 p-3 text-xs">
+                  <strong>PDF exceeds processing limit · {b.sourceName} · HTTP {b.statusCode}</strong>
+                  <p>{b.title}</p><p>{b.error}</p><p>Check the original manually before publication.</p>
+                  <p className="break-all">{b.url}</p>
+                </div>
+              ))}
               {ocrIssues.map((b: any, i: number) => (
                 <div key={'ocr-' + i} className="rounded-xl border border-amber-200 p-3 text-xs">
                   <strong>OCR review required · {b.sourceName} · HTTP {b.statusCode}</strong>

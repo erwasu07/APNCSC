@@ -118,6 +118,40 @@ function makeEmptyCorpus(): ExistingCorpusSnapshot {
   };
 }
 
+import { claimNoticeKey, reconcileLoginOnly, splitScanDiagnostics } from '../src/server/dailyAutoUpdater';
+
+test('Exam timing changes and UGC-NET schedules override stale admission routing', () => {
+  for (const [category, title] of [
+    ['cluster_univ', 'Notice for rescheduling of Examination Timing of the Paper “Development of Education System in India” – B.Ed. 2nd Semester'],
+    ['nta', 'Schedule of UGC-NET December 2026 Examination to be held on 21 December 2026-reg.'],
+  ] as const) {
+    const cls = classifySarkariNotice({title, category, stage:'admission'});
+    assert.equal(cls.stage, 'date_sheet');
+    assert.equal(cls.canonicalType, 'exam_schedule');
+    assert.equal(cls.isGenuineAdmitCard, false);
+  }
+});
+
+test('A second feed cannot count the same PDF again but a revised PDF still counts', () => {
+  const seen = new Set<string>();
+  assert.deepEqual(['pdf:one','pdf:one','pdf:revision'].map(k => claimNoticeKey(seen,k)), [true,false,true]);
+  assert.equal(seen.size,2);
+});
+
+test('Login-only checkpoint recovery ignores historical portals and counts each source once', () => {
+  const h = {name:'Candidate portal',url:'https://example.test/',lastRunId:'current',lastStatus:'login_only'};
+  const health = {nta:h, ignou:h, other:{...h,lastRunId:'old'}} as any;
+  const logs = reconcileLoginOnly('current',health,[]);
+  assert.equal(logs.length,2);
+  assert.equal(reconcileLoginOnly('current',health,logs).length,2);
+});
+
+test('PDF size limits, OCR issues and broken links are separate diagnostics', () => {
+  const d = splitScanDiagnostics(['pdf_size_limit','ocr_failed','network'].map(errorCategory => ({errorCategory})) as any);
+  assert.deepEqual([d.sizeIssues.length, d.ocrIssues.length, d.brokenLinks.length],[1,1,1]);
+  assert.equal(d.brokenLinks[0].errorCategory,'network');
+});
+
 test('Apprentice engagement overrides stale exam form tags, including re-advertisements', () => {
   const title='Re-Advertisement Notice for Engagement of Apprentices (2026–27); Dated: 18-12-2026';
   const x=classifySarkariNotice({title,org:'University of Kashmir',category:'exam_forms',stage:'exam_form'});
@@ -742,6 +776,22 @@ test('Smart Auto-Publish rejects BROKEN official link even at confidence=100%', 
   assert.equal(gate.eligible, false);
 });
 
+test('Smart Auto-Publish rejects an oversized PDF even at confidence=100%', () => {
+  const c = makeCandidate({ confidence: 100 });
+  const broken = new Set<string>([normalizeOfficialUrl(c.officialNotificationUrl)]);
+  const gate = evaluateSmartAutoPublishEligibility({
+    candidate: c,
+    qualityGate: passingQualityGate,
+    evalRes: baseEval,
+    brokenLinkUrls: new Set(), oversizedUrls: broken,
+    settings: baseSettings,
+    combinedUncertainReasons: [],
+    articleWordCount: 450,
+  });
+  assert.equal(gate.eligible, false);
+  assert.ok(gate.failedChecks.some(reason => reason.includes('processing limit')));
+});
+
 test('Default publishMode remains draft_only', () => {
   const settings = getAutoSyncSettings();
   assert.equal(settings.publishMode, 'draft_only');
@@ -1004,12 +1054,14 @@ async function main() {
     trigger: 'manual',
     dryRun: false,
     now: new Date('2026-12-15T14:30:00.000Z'), // 8:00 PM IST
-    injectedCandidates: [makeKuAmendmentCandidate(HASH_8PM, '25/12/2026')],
+    injectedCandidates: [makeKuAmendmentCandidate(HASH_8PM, '25/12/2026'), makeKuAmendmentCandidate(HASH_8PM, '25/12/2026')],
   });
   assert.equal(run1.draftsCount, 1, 'Run 1 should queue 1 pending update_proposal');
   assert.equal(run1.actualDraftsSavedCount, 1);
   assert.equal(run1.newlyDiscoveredCount, 1);
   assert.equal(run1.duplicatesSkippedCount, 0);
+  assert.equal(run1.repeatedInRunCount, 1);
+  assert.equal(run1.uniqueVerifiedNoticesCount, run1.newlyDiscoveredCount + run1.previouslyProcessedCount);
 
   const qAfter1 = getReviewQueue();
   assert.equal(qAfter1.length, 1);

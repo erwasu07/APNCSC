@@ -3281,6 +3281,8 @@ export interface AutoSyncRunRecord {
   centralFallbackSources?: AutoSyncFailedSourceLog[];
   loginOnlySources?: AutoSyncFailedSourceLog[];
   brokenLinks?: AutoSyncBrokenLinkLog[];
+  sizeIssues?: AutoSyncBrokenLinkLog[];
+  repeatedInRunCount?: number;
   ocrIssues?: AutoSyncBrokenLinkLog[];
   backupPath?: string;
   storageMode?: 'db.json';
@@ -3768,6 +3770,7 @@ export interface AutoSyncJobRecord {
   partialFailedSources?: AutoSyncFailedSourceLog[];
   partialRestrictedSources?: AutoSyncFailedSourceLog[];
   partialReachableEmptySources?: AutoSyncFailedSourceLog[];
+  partialLoginOnlySources?: AutoSyncFailedSourceLog[];
   partialCentralFallbackSources?: AutoSyncFailedSourceLog[];
   partialBrokenLinks?: AutoSyncBrokenLinkLog[];
   partialCandidates?: any[];
