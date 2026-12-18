@@ -874,6 +874,7 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
     }
 
     const { createWorker } = await import('tesseract.js');
+    const retryUntil = Date.now() + OCR_TIMEOUT_MS / 2;
     const ocrRun = withTimeoutGuard(
       (async () => {
         const worker = await createWorker(localData.langs, 1, {
@@ -886,12 +887,24 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
           const confidences: number[] = [];
           for (const imgBuf of imageBuffers) {
             const res = await worker.recognize(imgBuf);
-            const txt = String(res?.data?.text || '').trim();
-            const conf = Number(res?.data?.confidence ?? 0);
+            let txt = String(res?.data?.text || '').trim();
+            let conf = Number(res?.data?.confidence ?? 0);
+            // One alternate layout pass for sparse tables within the original time budget.
+            if (conf < 80 && Date.now() < retryUntil) {
+              try {
+                const alt = await worker.recognize(imgBuf, {tessedit_pageseg_mode: '11'} as any);
+                const altText = String(alt.data.text || '').trim();
+                const score = Number(alt.data.confidence);
+                if (score > conf && altText.length >= txt.length * 0.9 && isReadableExtractedText(altText)) {
+                  txt = altText;
+                  conf = score;
+                }
+              } catch { /* Keep the first reading and the normal review threshold. */ }
+            }
             if (txt) {
               pageTexts.push(txt);
-              if (Number.isFinite(conf) && conf > 0) confidences.push(conf);
             }
+            confidences.push(txt && Number.isFinite(conf) ? conf : 0);
           }
           const avgConf =
             confidences.length > 0
