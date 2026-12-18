@@ -5651,9 +5651,19 @@ app.post('/api/staff/auto-sync/draft-audit/:postId/repair-apply', authenticateAd
       typeof (req as any).adminUser === 'string' && (req as any).adminUser.trim()
         ? (req as any).adminUser.trim()
         : 'Staff Admin';
+    const verified = await previewDraftMetadataRepair(postId, { useLiveFetch: true });
+    const routingOnly = body.routingOnly === true;
+    if (!verified.officialSupportingEvidence.liveFetchOk ||
+        (routingOnly ? !verified.categoryOnly : (verified.unresolvedIssues.length || !verified.changedFields.length)) ||
+        body.proposalToken !== verified.proposalToken ||
+        JSON.stringify(body.proposedMetadata) !== JSON.stringify(verified.proposedMetadata)) {
+      return res.status(409).json({success:false,error:'Source changed, unavailable, or still needs review. Refresh the preview.'});
+    }
     const result = await applyApprovedDraftMetadataRepair({
       postId,
-      approvedMetadata: body.proposedMetadata as Partial<DraftRepairMetadataSnapshot>,
+      routingOnly,
+      approvedMetadata: routingOnly ? verified.categoryOnly! : verified.proposedMetadata,
+      expectedSnapshot: verified.currentMetadata,
       actor,
     });
     invalidatePublicCaches('draft-metadata-repair');

@@ -139,6 +139,8 @@ export function buildHomepageFeedData(
       admit_card.push(item);
     } else if (item.category === 'govt_schemes' || item.noticeType === 'scheme' || item.stage === 'scheme') {
       jobs.push(item);
+    } else if (cls.recommendedCategory === 'academic_calendar' || cls.recommendedCategory === 'university_notices') {
+      continue; // General notices must not fill the admissions tab.
     } else if (isEducationSarkariItem(item)) {
       admission.push(item);
     } else if (isRecruitmentSarkariItem(item)) {

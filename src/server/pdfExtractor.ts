@@ -144,6 +144,7 @@ export function formatDdMmYyyy(day: number, month: number, year: number): string
   if (year < 2024 || year > 2030 || month < 1 || month > 12 || day < 1 || day > 31) {
     return undefined;
   }
+  if (new Date(Date.UTC(year, month - 1, day)).getUTCDate() !== day) return undefined;
   const d = String(day).padStart(2, '0');
   const m = String(month).padStart(2, '0');
   return `${d}/${m}/${year}`;
@@ -174,7 +175,7 @@ export function getTodayIstDdMmYyyy(now: Date = new Date()): string {
  */
 export function parseIndianDateString(input?: string, allowTwoDigitYear = false): string | undefined {
   if (!input) return undefined;
-  const clean = input.replace(/\s+/g, ' ').trim();
+  const clean = input.replace(/(\d)\s+(st|nd|rd|th)\b/gi,'$1$2').replace(/\s+/g, ' ').trim();
 
   // ISO YYYY-MM-DD
   const iso = clean.match(/\b(202[4-9]|2030)[-\/.](0?[1-9]|1[0-2])[-\/.](0?[1-9]|[12]\d|3[01])\b/);
@@ -811,33 +812,51 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
       };
     }
 
+    // Limit decompressed inputs, improve contrast and retain the original on preprocessing failure.
+    for (let i = 0; i < imageBuffers.length; i++) {
+      try {
+        const sharp = (await import('sharp')).default;
+        imageBuffers[i] = await sharp(imageBuffers[i], {limitInputPixels: 18000000})
+          .rotate().resize({width:2000,height:2600,fit:'inside',withoutEnlargement:true})
+          .greyscale().normalize().sharpen({sigma:1}).png().toBuffer();
+      } catch { /* Original image remains available for OCR. */ }
+    }
     // Step 2A: Try native `tesseract` binary if installed on server
     const nativeLangs = getNativeTesseractLanguages();
     if (nativeLangs.length > 0) {
       const ocrTexts: string[] = [];
+      const scores: number[] = [];
       for (let idx = 0; idx < imageBuffers.length; idx++) {
         const imgFile = path.join(tmpDir, `ocr-in-${idx}.img`);
         fs.writeFileSync(imgFile, imageBuffers[idx]);
         try {
           const out = execFileSync(
             'tesseract',
-            [imgFile, 'stdout', '-l', nativeLangs.join('+'), '--psm', '6'],
+            [imgFile, 'stdout', '-l', nativeLangs.join('+'), '--psm', '6', 'tsv'],
             {
               encoding: 'utf8',
               timeout: 12_000,
               stdio: ['ignore', 'pipe', 'ignore'],
             }
           );
-          if (out && out.trim()) ocrTexts.push(out.trim());
+          for (const line of out.split(/\r?\n/)) {
+            const row=line.split('\t');
+            const score=Number(row[10]);
+            if (row[0] === '5' && row[11]?.trim() && Number.isFinite(score) && score >= 0) {
+              scores.push(score);
+              ocrTexts.push(row[11].trim());
+            }
+          }
         } catch {
           // Continue to next page or fallback to tesseract.js
         }
       }
-      const combinedNative = ocrTexts.join('\n').replace(/\s+/g, ' ').trim();
-      if (isReadableExtractedText(combinedNative)) {
+      const combinedNative = ocrTexts.join(' ').replace(/\s+/g, ' ').trim();
+      const nativeScore = Math.round(scores.reduce((a,b)=>a+b,0) / Math.max(1,scores.length));
+      if (nativeScore >= 80 && isReadableExtractedText(combinedNative)) {
         return {
           text: combinedNative.slice(0, 25_000),
-          confidence: 82,
+          confidence: nativeScore,
           languages: nativeLangs,
           used: true,
         };
@@ -891,7 +910,7 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
     );
 
     const jsRes = await ocrRun;
-    if (jsRes.text && isReadableExtractedText(jsRes.text)) {
+    if (jsRes.confidence >= 80 && jsRes.text && isReadableExtractedText(jsRes.text)) {
       return {
         text: jsRes.text.slice(0, 25_000),
         confidence: jsRes.confidence,
@@ -1403,7 +1422,13 @@ export function extractStructuredFieldsFromText(
     combined,
     /(?:closing\s+date(?:\s+for\s+(?:receipt\s+of\s+)?(?:online\s+)?applications?)?|last\s+date(?:\s+(?:for|of)\s+(?:submission|applying|online\s+application|form\s+submission|receipt(?:\s+of\s+applications?)?))?|applications?\s+(?:are\s+)?invited\s+up\s*to|submit(?:ted)?\s+(?:on\s+or\s+)?(?:before|by|up\s*to)|deadline\s+for\s+(?:submission|applying)|अंतिम\s+तिथि|آخری\s+تاریخ)[\s:–-]{0,35}([^\n.;]{6,50})/i
   );
-  const lastDate = extendedLastDate || standardLastMatches[0]?.date;
+  // Keep ambiguous dates out of a single application deadline field.
+  const isApprentice = /\bapprentice(?:s|ships?)?\b/i.test(title);
+  const targeted = isApprentice ? extractAllLabeledDates(combined,
+    /\b(?:(?:last date|closing date|deadline)\s+(?:for|of)\s+(?:(?:submission|receipt)\s+of\s+)?(?:the\s+)?(?:online\s+)?(?:application(?:\s+forms?)?s?|registration)|apply\s+(?:on\s+or\s+before|by|latest\s+by)|applications?\s+(?:must|should)\s+(?:reach|be submitted)\s+(?:on or before|by))\s*(?:is\s+)?[:–-]?\s*(\d{1,2}(?:\s*(?:st|nd|rd|th))?(?:[.\/-]\d{1,2}[.\/-]|\s+[a-z]{3,9},?\s+)20\d{2})\b/i
+  ) : [];
+  const distinct = new Set([...targeted,...standardLastMatches].map(x=>x.date));
+  const lastDate = extendedLastDate || (isApprentice && distinct.size > 1 ? undefined : targeted[0]?.date || standardLastMatches[0]?.date);
 
   // Correction window (supports date ranges like "20/12/2026 to 22/12/2026" as well as single dates)
   let correctionWindow: string | undefined;
@@ -1446,6 +1471,7 @@ export function extractStructuredFieldsFromText(
   const deadlineSnippets = [
     ...startMatches.map((m) => m.snippet),
     ...extendedMatches.map((m) => m.snippet),
+    ...targeted.map((m) => m.snippet),
     ...standardLastMatches.map((m) => m.snippet),
     ...(corrMatch ? [corrMatch[0].replace(/\s+/g, ' ').trim().slice(0, 140)] : []),
   ].slice(0, 6);
@@ -1682,7 +1708,9 @@ export function buildExtractedNoticeCandidate(params: {
     confidence = Math.min(confidence, 74);
   }
 
-  confidence = Math.max(15, Math.min(98, confidence));
+  if (isImageOnlyPdf) confidence = Math.min(confidence, ocrUsed ? (ocrConfidence ?? 70) : 60);
+  if (uncertainReasons.length) confidence = Math.min(confidence, 90);
+  confidence = Math.max(0, Math.min(98, confidence));
 
   const factParts: string[] = [];
   factParts.push(`${raw.org} has issued an official ${classification.noticeCategoryLabel.toLowerCase()} notice: "${cleanTitle}".`);

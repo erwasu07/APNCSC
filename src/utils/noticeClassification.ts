@@ -316,6 +316,8 @@ const VALID_CATEGORIES = new Set<SarkariItem['category']>([
   'syllabus',
   'admissions',
   'exam_forms',
+  'university_notices',
+  'academic_calendar',
   'cluster_univ',
   'ignou',
   'nta',
@@ -421,15 +423,30 @@ export function classifySarkariNotice(input: NoticeClassificationInput): NoticeC
     };
   }
 
-  // No housing taxonomy exists yet. Keep these in manual review.
-  if (/\bhostel\b/i.test(title) && /\b(accommodation|policy|allotment|allocation)\b/i.test(title)) {
+  // Explicit title evidence overrides stale feed categories. Never promote a selection list to a job.
+  const university = /\b(university|universities|college|campus|univ)\b|kashmiruniversity\.net/i.test(
+    [title,input.org,input.institution,input.officialNotificationUrl].join(' ')) ||
+    ['cluster_univ','ignou','academic_calendar','university_notices'].includes(rawCat);
+  const housing = /\bhostel\b/i.test(title) && /\b(accommodation|policy|allotment|allocation)\b/i.test(title);
+  const calendar = university && /\b(?:winter|summer|autumn|spring|semester)\s+(?:breaks?|vacations?|holidays?)\b|\bacademic\s+calendar\b|\b(?:list of holidays|holiday notification|declaration of holiday)\b/i.test(title);
+  const specificStage = /\b(?:selection|merit|shortlist(?:ed)?|results?|admit\s+cards?|hall\s+tickets?|answer\s+keys?|interviews?|document verification|date\s*sheet|exam(?:ination)?\s+(?:form|schedule|timetable)|objection|correction window|corrigendum|extension|cancell?ed|cancellation|postponed|eligible candidates)\b/i.test(title);
+  if ((housing || calendar) && !specificStage) {
+    const reason = housing ? 'Hostel policy requires student welfare review.' : 'Confirm campus scope and calendar dates manually.';
     return {
-      canonicalType: 'general_notice', stage: 'rc_update', noticeType: 'rc_update',
-      structuredType: 'upcoming', recommendedCategory: VALID_CATEGORIES.has(rawCat as SarkariItem['category']) ? rawCat as SarkariItem['category'] : 'exam_forms',
-      noticeCategoryLabel: 'Important Notice', postType: 'Notice',
-      isGenuineAdmitCard: false, isGenuineResult: false, isGenuineAnswerKey: false,
-      isAmbiguous: true, ambiguityReason: 'Student Welfare / Hostel policy: manual routing required. Current category is a placeholder. Do not publish.',
-      classificationReason: 'Housing notice requires manual routing.', isAmendmentOrExtension,
+      canonicalType:'general_notice', stage:'rc_update', noticeType:'rc_update', structuredType:'upcoming',
+      recommendedCategory: housing ? 'university_notices' : 'academic_calendar',
+      noticeCategoryLabel:'Important Notice', postType:'Notice', isGenuineAdmitCard:false, isGenuineResult:false,
+      isGenuineAnswerKey:false, isAmbiguous:true, ambiguityReason:reason, classificationReason:reason,
+      isAmendmentOrExtension:false,
+    };
+  }
+  if (/\bapprentices?(?:hips?)?\b/i.test(title) && /\b(?:engagement|recruitment|advertisement|applications? invited|apply online|vacancies)\b/i.test(title) && !specificStage) {
+    return {
+      canonicalType:'recruitment', stage:'recruitment', noticeType:'recruitment', structuredType:'application',
+      recommendedCategory: /^(?:banking_jobs|rrb_jobs|army_jobs|ssc_jobs|jkssb)$/.test(rawCat) ? rawCat as SarkariItem['category'] : 'jobs',
+      noticeCategoryLabel:'Jobs', postType:'Job', isGenuineAdmitCard:false, isGenuineResult:false,
+      isGenuineAnswerKey:false, isAmbiguous:false, classificationReason:'Explicit apprenticeship recruitment title.',
+      isAmendmentOrExtension:false,
     };
   }
 
@@ -1041,6 +1058,14 @@ export function classifySarkariNotice(input: NoticeClassificationInput): NoticeC
   // 16. FALLBACK — AMBIGUOUS / GENERAL NOTIFICATION (Routed to Manual Review!)
   // -------------------------------------------------------------------------
   const eduFallbackCats = new Set(['admissions', 'exam_forms', 'cluster_univ', 'ignou', 'nta']);
+  if (university && ['exam_forms','academic_calendar','university_notices'].includes(rawCat) &&
+      !/\b(?:exam(?:ination)?|registration|re-evaluation|assessment)\s+forms?\b/i.test(title)) {
+    return {canonicalType:'general_notice',stage:'rc_update',noticeType:'rc_update',structuredType:'upcoming',
+      recommendedCategory:'university_notices',noticeCategoryLabel:'Important Notice',postType:'Notice',
+      isGenuineAdmitCard:false,isGenuineResult:false,isGenuineAnswerKey:false,isAmbiguous:true,
+      ambiguityReason:'Unclassified university circular requires manual review.',
+      classificationReason:'No explicit application or examination form evidence.',isAmendmentOrExtension};
+  }
   if (eduFallbackCats.has(rawCat)) {
     const isUnclear =
       GENERIC_UNCLEAR_NOTIFICATION_RE.test(titleLower) ||
