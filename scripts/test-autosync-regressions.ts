@@ -1566,6 +1566,28 @@ async function main() {
     );
   }
 
+  // Split live checks preserve the full duplicate context without fetching other drafts.
+  const beforeAudit = fs.readFileSync(getResolvedDbPath());
+  const baseAudit = await auditExistingAutoSyncDrafts({liveCheckUrls:false});
+  let checks = 0;
+  const single = await auditExistingAutoSyncDrafts({
+    liveCheckUrls:true, liveIndex:1, expectedSnapshot:baseAudit.snapshot,
+    fetchImpl:async input => { checks++; return mockFetch(input); },
+  });
+  assert.equal(checks,1);
+  assert.equal(single.drafts.length,1);
+  assert.deepEqual(single.drafts[0],auditReport.drafts[1]);
+  await assert.rejects(auditExistingAutoSyncDrafts({
+    liveCheckUrls:true,liveIndex:0,expectedSnapshot:'old',fetchImpl:mockFetch,
+  }),/DRAFT_AUDIT_CHANGED/);
+  const restricted = await auditExistingAutoSyncDrafts({
+    liveCheckUrls:true,liveIndex:0,expectedSnapshot:baseAudit.snapshot,
+    fetchImpl:async () => new Response('Forbidden',{status:403}),
+  });
+  assert.notEqual(restricted.drafts[0].recommendation,'ready_to_publish');
+  assert.ok(restricted.drafts[0].issues.some(i=>i.includes('link check failed')));
+  assert.deepEqual(fs.readFileSync(getResolvedDbPath()),beforeAudit);
+
   // 7. Preview Metadata Repair (Strictly Read-Only: db.json SHA-256 unchanged!)
   const dbPath = getResolvedDbPath();
   const dbHashBeforePreview = crypto.createHash('sha256').update(fs.readFileSync(dbPath)).digest('hex');
