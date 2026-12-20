@@ -5601,10 +5601,21 @@ app.get('/api/staff/auto-sync/draft-audit', authenticateAdmin, async (req: Reque
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   try {
     const liveCheckUrls = String(req.query.live || '').trim() === '1' || String(req.query.live || '').trim().toLowerCase() === 'true';
-    const report = await auditExistingAutoSyncDrafts({ liveCheckUrls });
+    const liveIndex = req.query.index === undefined ? undefined : Number(req.query.index);
+    if (liveIndex !== undefined && (!liveCheckUrls || !Number.isSafeInteger(liveIndex) || liveIndex < 0)) {
+      return res.status(400).json({success:false,error:'Invalid draft index'});
+    }
+    const report = await auditExistingAutoSyncDrafts({
+      liveCheckUrls, liveIndex, expectedSnapshot: String(req.query.snapshot || ''),
+    });
+    if (liveIndex !== undefined) return res.status(200).json({success:true, finding:report.drafts[0]});
     return res.status(200).json({ success: true, report });
   } catch (err: any) {
-    return res.status(500).json({ success: false, error: err?.message || 'Failed to audit existing drafts' });
+    if (err?.message === 'DRAFT_AUDIT_CHANGED') {
+      return res.status(409).json({success:false,error:'Drafts changed. Please run the audit again.'});
+    }
+    console.error('[DraftAudit] request failed', err?.name, err?.stack?.split('\n').slice(1,4));
+    return res.status(500).json({success:false,error:'Draft audit failed. Check the server log for [DraftAudit].'});
   }
 });
 

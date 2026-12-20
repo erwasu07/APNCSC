@@ -322,6 +322,7 @@ export default function AdminAutoSyncPanel() {
   const [sourceGroupFilter, setSourceGroupFilter] = useState<SourceFilter>('all');
   const [historyFilter, setHistoryFilter] = useState<'all' | 'auto'>('all');
   const [draftAuditReport, setDraftAuditReport] = useState<any>(null);
+  const [auditProgress, setAuditProgress] = useState('');
   const [runningDraftAudit, setRunningDraftAudit] = useState(false);
   const [repairingCategories, setRepairingCategories] = useState(false);
   const [draftAuditLiveCheck, setDraftAuditLiveCheck] = useState(false);
@@ -570,11 +571,64 @@ export default function AdminAutoSyncPanel() {
   const runDraftReAudit = async (liveCheck = draftAuditLiveCheck) => {
     setRunningDraftAudit(true);
     setBanner(null);
-    const qs = liveCheck ? '?live=1' : '';
-    const result = await safeFetchApiJson(`/api/staff/auto-sync/draft-audit${qs}`, {
-      headers: getStaffAuthHeaders(),
-    });
+    setDraftAuditReport(null);
+    setActiveTab('draft_audit');
+    setAuditProgress('Checking saved metadata…');
+    const endpoint = '/api/staff/auto-sync/draft-audit';
+    const result = await safeFetchApiJson(endpoint, {headers:getStaffAuthHeaders()});
     if (result.ok && result.data?.success && result.data?.report) {
+      const report = result.data.report;
+      let unavailable = 0;
+      if (liveCheck) {
+        if (!report.snapshot) {
+          setBanner({type:'error',text:'Live audit needs the updated server. Check the deployment.'});
+          setRunningDraftAudit(false);
+          return;
+        }
+        let cursor = 0, completed = 0;
+        let stop = '';
+        const checkNext = async () => {
+          while (!stop && cursor < report.drafts.length) {
+            const index = cursor++;
+            const row = report.drafts[index];
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), 20000);
+            const checked = await safeFetchApiJson(
+              endpoint + '?live=1&index=' + index + '&snapshot=' + encodeURIComponent(report.snapshot),
+              {headers:getStaffAuthHeaders(), signal:controller.signal}
+            );
+            clearTimeout(timer);
+            if ([401,403,409].includes(checked.status)) {
+              stop = checked.error || 'Audit interrupted. Refresh and try again.';
+              return;
+            }
+            const item = checked.data?.finding;
+            if (checked.ok && item && item.postId === row.postId && item.liveLinkStatus !== undefined) {
+              report.drafts[index] = item;
+            } else {
+              unavailable++;
+              row.liveLinkStatus = 'unverified';
+              row.issues.push('Live verification interrupted. Retry before publishing.');
+              if (row.recommendation === 'ready_to_publish') row.recommendation = 'fix_metadata_then_publish';
+            }
+            setAuditProgress('Checking official links ' + (++completed) + '/' + report.drafts.length);
+          }
+        };
+        await Promise.all([checkNext(), checkNext()]);
+        if (stop) {
+          setBanner({type:'error',text:stop});
+          setRunningDraftAudit(false);
+          return;
+        }
+        const count = (value:string) => report.drafts.filter((d:any) => d.recommendation === value).length;
+        Object.assign(report.summary, {
+          readyToPublish:count('ready_to_publish'), fixMetadataThenPublish:count('fix_metadata_then_publish'),
+          mergeIntoExisting:count('merge_into_existing'), discardFalsePositive:count('discard_false_positive'),
+          discardOutdatedOrDuplicate:count('discard_outdated_or_duplicate'),
+          brokenOrInvalidLinks:report.drafts.filter((d:any) => typeof d.liveLinkStatus !== 'number' ||
+            d.liveLinkStatus < 200 || d.liveLinkStatus >= 300).length,
+        });
+      }
       setDraftAuditReport(result.data.report);
       setActiveTab('draft_audit');
       const s = result.data.report.summary;
@@ -583,8 +637,8 @@ export default function AdminAutoSyncPanel() {
           ? `, ${s.procurementNoticesCount} procurement/tender warning(s) flagged for manual dismissal`
           : '';
       setBanner({
-        type: (s.procurementNoticesCount ?? 0) > 0 ? 'warning' : 'success',
-        text: `Non-destructive Draft Re-Audit completed for ${result.data.report.totalDraftsAudited} draft(s): ${s.readyToPublish} ready to publish, ${s.fixMetadataThenPublish} need metadata fix, ${s.mergeIntoExisting} merge candidates, ${s.discardFalsePositive + s.discardOutdatedOrDuplicate} recommended discards${procNote}. Zero drafts were modified or deleted.`,
+        type: unavailable || (s.procurementNoticesCount ?? 0) > 0 ? 'warning' : 'success',
+        text: (unavailable ? unavailable + ' interrupted live checks held for review. ' : '') + `Non-destructive Draft Re-Audit completed for ${result.data.report.totalDraftsAudited} draft(s): ${s.readyToPublish} ready to publish, ${s.fixMetadataThenPublish} need metadata fix, ${s.mergeIntoExisting} merge candidates, ${s.discardFalsePositive + s.discardOutdatedOrDuplicate} recommended discards${procNote}. Zero drafts were modified or deleted.`,
       });
     } else {
       setBanner({ type: 'error', text: result.error || 'Failed to run existing draft re-audit.' });
@@ -1657,6 +1711,7 @@ export default function AdminAutoSyncPanel() {
                 </div>
               </div>
 
+              {runningDraftAudit && <div role="status" className="text-sm text-blue-800">{auditProgress}</div>}
               {draftAuditReport ? (
                 <>
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">

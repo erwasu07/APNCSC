@@ -2784,8 +2784,8 @@ export interface DraftAuditFinding {
   org: string;
   currentCategory: string;
   currentNoticeCategoryLabel?: string;
-  suggestedCategory: string;
-  suggestedNoticeCategoryLabel: OfficialNoticeCategoryLabel;
+  suggestedCategory?: string;
+  suggestedNoticeCategoryLabel?: OfficialNoticeCategoryLabel;
   categoryMismatch: boolean;
   postDate?: string;
   lastDate?: string;
@@ -2807,6 +2807,7 @@ export interface DraftAuditFinding {
 }
 
 export interface DraftAuditReport {
+  snapshot: string;
   auditedAt: string;
   totalDraftsAudited: number;
   summary: {
@@ -2831,12 +2832,19 @@ export interface DraftAuditReport {
  */
 export async function auditExistingAutoSyncDrafts(options?: {
   liveCheckUrls?: boolean;
+  liveIndex?: number;
+  expectedSnapshot?: string;
   fetchImpl?: typeof fetch;
 }): Promise<DraftAuditReport> {
   const settings = getAutoSyncSettings();
   const initialCutoffFloorMs = getInitialCutoffMs(settings);
   const customPosts = (getCustomSarkariPosts() as SarkariItem[]) || [];
+  const snapshot = crypto.createHash('sha256').update(JSON.stringify(customPosts)).digest('hex');
   const drafts = customPosts.filter((p) => p && p.publicationStatus === 'draft');
+  if (options?.liveIndex !== undefined && (options.expectedSnapshot !== snapshot ||
+      !Number.isSafeInteger(options.liveIndex) || !drafts[options.liveIndex])) {
+    throw new Error('DRAFT_AUDIT_CHANGED');
+  }
   const publishedPosts: SarkariItem[] = [
     ...customPosts.filter((p) => p && p.publicationStatus !== 'draft'),
     ...SARKARI_DATA,
@@ -2848,11 +2856,20 @@ export async function auditExistingAutoSyncDrafts(options?: {
   const seenDraftUrls = new Map<string, string>();
   const seenDraftPdfHashes = new Map<string, string>();
 
-  for (const draft of drafts) {
+  for (const [index, draft] of drafts.entries()) {
+    if (options?.liveIndex !== undefined && index > options.liveIndex) break;
+    try {
     const issues: string[] = [];
     const officialUrl = draft.officialNotificationUrl || draft.notificationPdfUrl || draft.officialLink || '';
     const normUrl = normalizeOfficialUrl(officialUrl);
     const pdfHash = (draft as any).pdfSha256 as string | undefined;
+
+    // For an individual check, index earlier identities without re-auditing their content.
+    if (options?.liveIndex !== undefined && index < options.liveIndex) {
+      if (normUrl && !seenDraftUrls.has(normUrl)) seenDraftUrls.set(normUrl, draft.id);
+      if (pdfHash && !seenDraftPdfHashes.has(pdfHash)) seenDraftPdfHashes.set(pdfHash, draft.id);
+      continue;
+    }
 
     // 1. Procurement / tender / false positive / corrupted HTML check (READ-ONLY advisory warning badge)
     const procurementCheck = detectProcurementOrVendorNotice({
@@ -3001,7 +3018,7 @@ export async function auditExistingAutoSyncDrafts(options?: {
           linkBroken = true;
           liveLinkStatus = 'outside_allowlist';
           issues.push(`Official URL host (${u.hostname}) is outside verified official allowlist`);
-        } else if (options?.liveCheckUrls) {
+        } else if (options?.liveCheckUrls && (options.liveIndex === undefined || options.liveIndex === index)) {
           const expectPdf = /\.pdf(?:$|\?)|\/pdf\/|\/viewfile\/|\/attachment\//i.test(officialUrl);
           const res = await safeFetchOfficialResource({
             url: officialUrl,
@@ -3013,7 +3030,8 @@ export async function auditExistingAutoSyncDrafts(options?: {
             fetchImpl: options.fetchImpl,
           });
           liveLinkStatus = res.status || (res.ok ? 200 : res.errorCategory || 'error');
-          if (!res.ok && !res.restricted) {
+          if (!res.ok || res.restricted) {
+            liveLinkStatus = res.restricted ? 'restricted' : res.errorCategory || res.status || 'unverified';
             linkBroken = true;
             issues.push(`Official link check failed (${res.errorCategory || 'error'}): ${res.error || `HTTP ${res.status || 'error'}`}`);
           }
@@ -3067,9 +3085,21 @@ export async function auditExistingAutoSyncDrafts(options?: {
       isPreCutoffOrUndated,
       recommendation,
     });
+    } catch (error) {
+      if (options?.liveIndex !== undefined && index < options.liveIndex) continue;
+      console.error('[DraftAudit] review failed', index, error instanceof Error ? error.name : 'unknown');
+      findings.push({
+        postId: String(draft.id || ''), title: String(draft.title || 'Draft requires review'),
+        org: String(draft.org || ''), currentCategory: String(draft.category || ''),
+        categoryMismatch:false, officialUrl:'', liveLinkStatus:'audit_error',
+        issues:['Draft could not be evaluated. Check the saved metadata manually.'],
+        isFalsePositive:false, isPreCutoffOrUndated:false, recommendation:'fix_metadata_then_publish',
+      });
+    }
   }
 
   return {
+    snapshot,
     auditedAt: new Date().toISOString(),
     totalDraftsAudited: findings.length,
     summary: {
