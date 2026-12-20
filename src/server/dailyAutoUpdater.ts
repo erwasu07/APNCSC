@@ -47,7 +47,7 @@ import {
 import { SARKARI_DATA } from '../data/sarkariData';
 import type { SarkariItem, PostStructuredType, TimelineStep, PostFaqItem } from '../data/sarkariMeta';
 import {
-  classifySarkariNotice,
+  classifySarkariNotice, isVacancyStatement,
   auditAndNormalizePostCategory,
   detectProcurementOrVendorNotice,
 } from '../utils/noticeClassification';
@@ -670,7 +670,14 @@ async function safeFetchOfficialResource(params: {
     let attemptRetryable = true;
 
     try {
+      const visited = new Set<string>();
       for (let hop = 0; hop <= 3; hop++) {
+        const key = currentUrl.split('#')[0];
+        if (visited.has(key)) {
+          return {ok:false, finalUrl:currentUrl, attempts:attempt, errorCategory:'http_error',
+            error:'Redirect loop detected. Check the official source URL.'};
+        }
+        visited.add(key);
         lastFinalUrl = currentUrl;
         const check = await validateOutboundOfficialUrl(currentUrl, params.allowedHosts);
         if (!check.ok || !check.url) {
@@ -6711,9 +6718,8 @@ export async function previewDraftMetadataRepair(
         ocrConfidence = parsed.ocrConfidence;
         ocrLanguages = parsed.ocrLanguages;
         ocrError = parsed.ocrError;
-        if (parsed.text) {
-          analyzedText = parsed.text;
-        }
+        // Never present a saved editorial summary as text extracted from an unreadable PDF.
+        analyzedText = parsed.text || '';
       } else if (res.text) {
         extractionMethod = 'html';
         const cleaned = stripHtmlToCleanText(res.text).slice(0, 25_000);
@@ -6865,7 +6871,8 @@ export async function previewDraftMetadataRepair(
     !fpCheck.reject && !procCheck.isProcurement && !routing.isProcurementOrVendor &&
     routing.recommendedCategory === strictCls.recommendedCategory && routing.stage === strictCls.stage &&
     (currentMetadata.category !== routing.recommendedCategory || currentMetadata.stage !== routing.stage) &&
-    ((routing.canonicalType === 'exam_schedule' && strictCls.canonicalType === 'exam_schedule') ||
+    ((routing.stage === 'rc_update' && routing.recommendedCategory === 'ssc_jobs' && isVacancyStatement(draft.title)) ||
+      (routing.canonicalType === 'exam_schedule' && strictCls.canonicalType === 'exam_schedule') ||
       ['university_notices','academic_calendar'].includes(routing.recommendedCategory) ||
       (routing.recommendedCategory === 'jobs' && /\bapprentice/i.test(draft.title) && routing.stage === 'recruitment'))
       ? {category:routing.recommendedCategory, stage:routing.stage, noticeType:routing.noticeType,

@@ -178,6 +178,12 @@ const ADMISSION_RE =
 
 const SCHEME_RE = /\b(schemes?|ration\s*card|pension|yojana|cbdc)\b/i;
 
+// Vacancy totals for an existing examination are informational, not a call for applications.
+export function isVacancyStatement(title: string): boolean {
+  return /\b(?:(?:updated|revised|final|tentative)\s+(?:final\s+)?vacanc(?:y|ies)|vacancy\s+(?:position|statement|breakdown|break[\s-]?up))\b/i.test(title) &&
+    !/\b(?:apply|applications?|registration|last\s+date|closing\s+date|deadline|recruitment\s+(?:notice|advertisement)|invites?|invited|corrigendum|extension|admit\s*card|answer\s*key|results?|selection\s+list|merit\s+list|re-?advertisement)\b/i.test(title);
+}
+
 const RECRUITMENT_RE =
   /\b(recruitment|vacanc(?:y|ies)|employment\s*notice|post\s+of|walk-?in\s*interview|advt\.?\s*no|advertisement\s+no|hiring|apprentice|cen\s*\d|rally|agniveer)\b/i;
 
@@ -815,6 +821,16 @@ export function classifySarkariNotice(input: NoticeClassificationInput): NoticeC
   // -------------------------------------------------------------------------
   // 10. REGIONAL CENTRE UPDATE / ASSIGNMENT / RE-REGISTRATION / EXAM FORMS
   // -------------------------------------------------------------------------
+  if (isVacancyStatement(titleLower) && resolveAuthorityCategory(input) === 'ssc_jobs') {
+    return {
+      canonicalType:'general_notice', stage:'rc_update', noticeType:'rc_update', structuredType:'exam',
+      recommendedCategory:'ssc_jobs', noticeCategoryLabel:'Important Notice', postType:'Notice',
+      isGenuineAdmitCard:false, isGenuineResult:false, isGenuineAnswerKey:false,
+      isAmbiguous:true, ambiguityReason:'Verify the vacancy totals and the issue date against the official SSC document.',
+      classificationReason:'SSC vacancy statement for an existing exam. No application deadline inferred.',
+      isAmendmentOrExtension:false,
+    };
+  }
   if (rawStage === 'rc_update' || rawNoticeType === 'rc_update') {
     return {
       canonicalType: 'general_notice',

@@ -629,7 +629,9 @@ export default function AdminAutoSyncPanel() {
             d.liveLinkStatus < 200 || d.liveLinkStatus >= 300).length,
         });
       }
-      setDraftAuditReport(result.data.report);
+      report.liveVerificationRequested = liveCheck;
+      report.interruptedLiveChecks = unavailable;
+      setDraftAuditReport(report);
       setActiveTab('draft_audit');
       const s = result.data.report.summary;
       const procNote =
@@ -1711,7 +1713,21 @@ export default function AdminAutoSyncPanel() {
                 </div>
               </div>
 
-              {runningDraftAudit && <div role="status" className="text-sm text-blue-800">{auditProgress}</div>}
+              {draftAuditReport && !runningDraftAudit && (
+                <button type="button" className="rounded-lg border bg-white px-3 py-2 text-xs font-bold"
+                  onClick={() => {
+                    const {snapshot, ...report} = draftAuditReport;
+                    const file = new Blob([JSON.stringify(report,null,2)], {type:'application/json'});
+                    const link = document.createElement('a');
+                    link.href = URL.createObjectURL(file);
+                    link.download = 'cscdost-draft-audit-' + report.auditedAt.slice(0,10) + '.json';
+                    document.body.appendChild(link);
+                    link.click();
+                    link.remove();
+                    setTimeout(() => URL.revokeObjectURL(link.href),1000);
+                  }}>Export Draft Audit JSON</button>
+              )}
+              {runningDraftAudit && <div role="status"  className="text-sm text-blue-800">{auditProgress}</div>}
               {draftAuditReport ? (
                 <>
                   <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
@@ -1914,7 +1930,7 @@ export default function AdminAutoSyncPanel() {
                           <button type="button" disabled={applyingRepair || !repairPreview.officialSupportingEvidence?.liveFetchOk}
                             className="rounded-lg border border-blue-500 px-3 py-2 text-xs font-bold text-blue-700 disabled:opacity-50"
                             onClick={() => { if (window.confirm('Save only category, stage and labels with a backup? Dates and verification remain unchanged. The post stays a draft.')) void applyDraftRepair(true); }}>
-                            Correct category only → {repairPreview.categoryOnly.category.replace(/_/g, ' ')} (keep draft)
+                            Correct category / stage → {repairPreview.categoryOnly.category.replace(/_/g, ' ')} (keep draft)
                           </button>
                         )}
                         <button

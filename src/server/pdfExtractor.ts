@@ -875,6 +875,8 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
 
     const { createWorker } = await import('tesseract.js');
     const retryUntil = Date.now() + OCR_TIMEOUT_MS / 2;
+    let expired = false;
+    let activeWorker: { terminate: () => Promise<unknown> } | undefined;
     const ocrRun = withTimeoutGuard(
       (async () => {
         const worker = await createWorker(localData.langs, 1, {
@@ -883,9 +885,12 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
           logger: () => {},
         });
         try {
+          activeWorker = worker;
+          if (expired) throw new Error('OCR budget elapsed');
           const pageTexts: string[] = [];
           const confidences: number[] = [];
           for (const imgBuf of imageBuffers) {
+            if (expired) throw new Error('OCR budget elapsed');
             const res = await worker.recognize(imgBuf);
             let txt = String(res?.data?.text || '').trim();
             let conf = Number(res?.data?.confidence ?? 0);
@@ -915,6 +920,7 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
             confidence: avgConf,
           };
         } finally {
+          activeWorker = undefined;
           await worker.terminate().catch(() => {});
         }
       })(),
@@ -922,7 +928,11 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
       'Multi-language OCR'
     );
 
-    const jsRes = await ocrRun;
+    const jsRes = await ocrRun.catch(err => {
+      expired = true;
+      void activeWorker?.terminate().catch(() => {});
+      throw err;
+    });
     if (jsRes.confidence >= 80 && jsRes.text && isReadableExtractedText(jsRes.text)) {
       return {
         text: jsRes.text.slice(0, 25_000),
@@ -1477,7 +1487,7 @@ export function extractStructuredFieldsFromText(
   const pubSnippets: string[] = [];
   const sanitizedPub = stripNonPublicationDatePhrases(`${title}\n${bodyText.slice(0, 2600)}`);
   const pubSnippetMatch = sanitizedPub.match(
-    /(?:dated|date\s+of\s+(?:issue|publication|notification|notice|posting|upload)|published\s+on|issued\s+on|posted\s+on)\s*[:\-–.]?\s*[^\n.;]{6,40}/i
+    /\b(?:dated|date\s+of\s+(?:issue|publication|notification|notice|posting|upload)|published\s+on|issued\s+on|posted\s+on)\b\s*[:\-–.]?\s*\d{1,4}(?:st|nd|rd|th)?[ ./,\-]+(?:\d{1,2}|[a-z]{3,9})[ ./,\-]+\d{1,4}\b/i
   );
   if (pubSnippetMatch) pubSnippets.push(pubSnippetMatch[0].replace(/\s+/g, ' ').trim());
 
