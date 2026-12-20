@@ -120,6 +120,22 @@ function makeEmptyCorpus(): ExistingCorpusSnapshot {
 
 import { claimNoticeKey, reconcileLoginOnly, splitScanDiagnostics } from '../src/server/dailyAutoUpdater';
 
+test('SSC final vacancy statement stays under SSC without an application deadline', () => {
+  const title = 'Updated Final Vacancy for Multi-Tasking(Non-Technical) and Havaldar (CBIC & CBN) Examination 2025 (As on 14.12.2026)';
+  const cls = classifySarkariNotice({title,category:'ssc_jobs',stage:'recruitment',noticeType:'recruitment'});
+  assert.equal(cls.recommendedCategory,'ssc_jobs');
+  assert.equal(cls.stage,'rc_update');
+  assert.equal(cls.isAmbiguous,true);
+  const fields = extractStructuredFieldsFromText(title,'');
+  assert.equal(fields.evidenceSnippets.publicationDateSnippets.length,0);
+  assert.equal(fields.lastDate,undefined);
+  assert.ok(extractStructuredFieldsFromText(title,'Dated: 18-12-2026').evidenceSnippets.publicationDateSnippets[0].includes('18-12-2026'));
+});
+test('Real SSC vacancy applications keep their deadline requirement',()=>{
+  const cls = classifySarkariNotice({title:'Revised vacancies for SSC recruitment – apply online by 28 December 2026',category:'ssc_jobs'});
+  assert.equal(cls.stage,'recruitment');
+});
+
 test('Exam timing changes and UGC-NET schedules override stale admission routing', () => {
   for (const [category, title] of [
     ['cluster_univ', 'Notice for rescheduling of Examination Timing of the Paper “Development of Education System in India” – B.Ed. 2nd Semester'],
@@ -1553,6 +1569,14 @@ async function main() {
     urlHashes: [],
     compositeKeys: [],
   });
+
+  let redirectCalls = 0;
+  const loop = await safeFetchOfficialResource({
+    url:'https://www.kashmiruniversity.net/loop',allowedHosts,maxBytes:10240,maxAttempts:1,
+    fetchImpl:async input => {if (String(input).includes('robots.txt')) return mockFetch(input); redirectCalls++; return new Response(null,{status:302,headers:{location:'/loop'}});}
+  });
+  assert.equal(redirectCalls,1);
+  assert.match(loop.error || '',/Redirect loop/);
 
   // 6. Run live Draft Re-Audit — 269KB & 618KB MUST pass with zero safety-cap errors!
   const auditReport = await auditExistingAutoSyncDrafts({ liveCheckUrls: true, fetchImpl: mockFetch });
