@@ -122,6 +122,7 @@ interface ContentHealthLogEntry {
 }
 
 interface AdminContentHealthTabProps {
+  initialPostId?: string;
   adminToken?: string;
 }
 
@@ -130,14 +131,14 @@ const FLAG_VERIFY_HINT = (val?: string) => {
   return !s || /\[VERIFY\]/i.test(s) || /^ask us$/i.test(s) || /^as per official/i.test(s) || /^refer official/i.test(s);
 };
 
-export default function AdminContentHealthTab({ adminToken }: AdminContentHealthTabProps) {
+export default function AdminContentHealthTab({ adminToken, initialPostId }: AdminContentHealthTabProps) {
   const [items, setItems] = useState<ContentHealthItem[]>([]);
   const [mergeClusters, setMergeClusters] = useState<MergeClusterSuggestion[]>([]);
   const [proposedMerges, setProposedMerges] = useState<ProposedMergeItem[]>([]);
   const [logs, setLogs] = useState<ContentHealthLogEntry[]>([]);
   const [loading, setLoading] = useState(true);
-  const [classFilter, setClassFilter] = useState<'BCD' | 'READY' | 'ALL' | 'A' | 'B' | 'C' | 'D'>('BCD');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [classFilter, setClassFilter] = useState<'BCD' | 'READY' | 'ALL' | 'A' | 'B' | 'C' | 'D'>(initialPostId ? 'ALL' : 'BCD');
+  const [searchQuery, setSearchQuery] = useState(initialPostId || '');
   const [statusMessage, setStatusMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -310,6 +311,16 @@ export default function AdminContentHealthTab({ adminToken }: AdminContentHealth
     setFormFaq(Array.isArray(p?.faq) ? [...p.faq] : []);
     setFormNotes(p?.notes || '');
   };
+
+  const openedFromAudit = React.useRef(false);
+  useEffect(() => {
+    if (!initialPostId || openedFromAudit.current || !items.length) return;
+    const post = items.find(i => i.id === initialPostId && i.rawPost);
+    if (post) {
+      openedFromAudit.current = true;
+      openEnrichModal(post);
+    }
+  }, [items, initialPostId]);
 
   const liveEnrichMetrics = useMemo(() => {
     const combined = [

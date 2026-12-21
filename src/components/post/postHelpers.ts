@@ -1,3 +1,4 @@
+import { noticePortal } from '../../data/noticePortals';
 import type {
   PostFaqItem,
   PostStructuredType,
@@ -162,6 +163,8 @@ export function resolvePostPortalUrl(item: SarkariItem): string {
     item.officialApplicationUrl ||
     item.officialLink;
   if (candidate && candidate.trim()) return candidate.trim();
+  const directory = noticePortal(item.id);
+  if (directory) return directory;
   if (isIgnouItem(item)) return 'https://www.ignou.ac.in';
   if (item.category === 'banking_jobs') return 'https://jkb.bank.in/';
   if (item.category === 'army_jobs') return 'https://joinindianarmy.nic.in';

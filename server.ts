@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { auditNotice, activePortalFailure } from './src/utils/noticeAdAudit';
 import express, { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -6495,6 +6496,7 @@ function getAllMergedSarkariPosts(): SarkariItem[] {
   const healthOverrides = getPostHealthOverrides();
   const formOverrides = getFormArticleOverrides();
   const adsenseControls = getAdsensePageControls();
+  const protectAds = getDb().protectNoticeAds === true;
   const mergedMap = new Map<string, SarkariItem>();
 
   for (const item of SARKARI_DATA) {
@@ -6576,6 +6578,9 @@ function getAllMergedSarkariPosts(): SarkariItem[] {
           ...(adCtrl.seoDescription && adCtrl.seoDescription.trim() ? { seoDescription: adCtrl.seoDescription.trim() } : {}),
           ...(adCtrl.excludeAds !== undefined ? { excludeAds: Boolean(adCtrl.excludeAds) } : {}),
         };
+      }
+      if (protectAds && auditNotice(next, adCtrl?.reviewed).holds.length) {
+        next = {...next, excludeAds:true};
       }
       return next;
     })
@@ -7061,6 +7066,15 @@ app.get('/api/sarkari-posts', (req: Request, res: Response, next: NextFunction) 
 });
 
 // Staff Operations: AdSense & SEO Screening Summary (0-100 documented readiness score, Technical SEO, page controls)
+app.post('/api/staff/adsense-seo/protection', authenticateAdmin, (req: Request, res: Response) => {
+  if (typeof req.body?.enabled !== 'boolean') return res.status(400).json({error:'Choose on or off.'});
+  const db = getDb();
+  db.protectNoticeAds = req.body.enabled;
+  saveDb(db);
+  invalidatePublicCaches('notice_ad_protection');
+  return res.json({success:true,enabled:db.protectNoticeAds});
+});
+
 app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Response) => {
   try {
     const merged = getAllMergedSarkariPosts();
@@ -7076,14 +7090,14 @@ app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Respon
     } catch {}
 
     const sourceWarnings = Object.values(healthMap || {})
-      .filter((h: any) => Boolean(h?.lastError) || (h?.consecutiveFailures || 0) > 0 || h?.status === 'degraded' || h?.status === 'failing')
+      .filter((h: any) => Boolean(h?.lastError) || (h?.consecutiveFailures || 0) > 0 || h?.status === 'degraded' || h?.status === 'failing' || h?.lastStatus === 'failing')
       .map((h: any) => ({
         sourceId: h.sourceId,
-        sourceName: h.sourceName || h.sourceId,
-        status: h.status || 'warning',
+        sourceName: h.name || h.sourceName || h.sourceId,
+        status: h.lastStatus || h.status || 'warning',
         consecutiveFailures: h.consecutiveFailures || 0,
         lastError: h.lastError || '',
-        lastAttemptAt: h.lastAttemptAt || h.lastFailureAt || '',
+        lastAttemptAt: h.lastCheckedAt || h.lastAttemptAt || h.lastFailureAt || '',
       }));
 
     for (const run of recentRuns) {
@@ -7113,18 +7127,15 @@ app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Respon
       const ctrl = controlsMap[post.id];
       const seoTitlePreview = formatPostSeoTitle(post);
       const seoDescriptionPreview = formatPostSeoDescription(post);
-      const copyCheck = evaluatePostCopyAndWords(
-        [post.shortInfo, post.summary, post.eligibility, ...(post.howToApply || [])].filter(Boolean).join(' '),
-        post.sourceExcerpt
-      );
-      const copiedWarning = Boolean(copyCheck.copiedCheck?.hasExcessiveCopy);
-      const hasOfficialSource = Boolean(post.officialNotificationUrl || post.officialLink);
+      const copyCheck = auditNotice(post,ctrl?.reviewed);
+      const copiedWarning = copyCheck.copied;
+      const hasOfficialSource = Boolean(copyCheck.source);
       const isDuplicateTitle =
         isPublishedSarkariItem(post) &&
         !post.duplicateOfId &&
         (titleCounts.get(seoTitlePreview.trim().toLowerCase()) || 0) > 1;
       const isNoindex = Boolean(
-        post.robotsNoindex || post.duplicateOfId || KNOWN_DUPLICATE_MAP[post.id] || isStaleOver90Days(post)
+        !isPublishedSarkariItem(post) || post.robotsNoindex || post.duplicateOfId || KNOWN_DUPLICATE_MAP[post.id] || isStaleOver90Days(post)
       );
 
       const warnings: string[] = [];
@@ -7142,7 +7153,8 @@ app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Respon
         warnings.push('Flagged for editorial review');
       }
 
-      const excludeAds = Boolean(ctrl?.excludeAds ?? post.excludeAds);
+      if (copyCheck.directory) warnings.push('Authority portal only. Verify the exact notice before enabling ads.');
+      const excludeAds = Boolean(post.excludeAds);
       const reviewed = Boolean(ctrl?.reviewed);
       const reviewRequired = Boolean((post.editorialReviewRequired && !reviewed) || copiedWarning);
 
@@ -7163,6 +7175,9 @@ app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Respon
         category: post.category,
         publicationStatus: post.publicationStatus || 'published',
         wordCount: copyCheck.wordCount,
+        sourceUrl: copyCheck.source,
+        directoryOnly: !!copyCheck.directory,
+        holds: copyCheck.holds,
         copiedWarning,
         seoTitlePreview,
         seoDescriptionPreview,
@@ -7185,14 +7200,15 @@ app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Respon
 
     const publishedItems = items.filter((i) => i.publicationStatus === 'published');
     const pubTotal = Math.max(1, publishedItems.length);
-    const thinPublished = publishedItems.filter((i) => i.wordCount < 250 && !i.excludeAds);
-    const unreviewedPublished = publishedItems.filter((i) => i.reviewRequired && !i.excludeAds);
-    const copiedPublished = publishedItems.filter((i) => i.copiedWarning && !i.excludeAds);
+    // Report outstanding content work even when ad protection is enabled.
+    const thinPublished = publishedItems.filter((i) => i.wordCount < 250);
+    const unreviewedPublished = publishedItems.filter((i) => i.reviewRequired);
+    const copiedPublished = publishedItems.filter((i) => i.copiedWarning);
     const missingSourcePublished = publishedItems.filter((i) => !i.hasOfficialSource);
     const metaIssuePublished = publishedItems.filter(
       (i) => i.isDuplicateTitle || i.seoDescriptionPreview.length < 70 || i.seoDescriptionPreview.length > 165
     );
-    const activeSourceErrors = sourceWarnings.filter((s) => (s.consecutiveFailures || 0) >= 2 || s.status === 'failing');
+    const activeSourceErrors = sourceWarnings.filter((s) => activePortalFailure(s.status,s.consecutiveFailures));
 
     // Documented transparent 0-100 scoring deductions (never presented as Google guarantee)
     const thinDeduction = Math.min(25, Math.round((thinPublished.length / pubTotal) * 45));
@@ -7217,7 +7233,7 @@ app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Respon
         maxDeduction: 25,
         affectedCount: thinPublished.length,
         sampleIds: thinPublished.slice(0, 5).map((i) => i.id),
-        recommendation: 'Expand short notices with original CSC filing guidance, eligibility context, or exclude thin pages from ads.',
+        recommendation: 'Add notice-specific eligibility, steps and answers. Turning off ads keeps short posts on this list.',
       },
       {
         id: 'editorial_review',
@@ -7247,7 +7263,7 @@ app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Respon
         maxDeduction: 15,
         affectedCount: missingSourcePublished.length,
         sampleIds: missingSourcePublished.slice(0, 5).map((i) => i.id),
-        recommendation: 'Attach direct official portal/PDF links on every published notice.',
+        recommendation: 'Add a relevant official portal or PDF. The Sources filter also lists portal-only notices for verification.',
       },
       {
         id: 'meta_hygiene',
@@ -7282,7 +7298,7 @@ app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Respon
       overlongTitleCount: publishedItems.filter((i) => i.seoTitlePreview.length > 68).length,
       missingOfficialLinkCount: missingSourcePublished.length,
       structuredDataCoverageCount: publishedItems.filter((i) => i.hasJsonLd).length,
-      excludedFromAdsCount: items.filter((i) => i.excludeAds).length,
+      excludedFromAdsCount: publishedItems.filter((i) => i.excludeAds).length,
       reviewedCount: items.filter((i) => i.reviewed).length,
       robotsTxtPresent,
       sitemapConfigured: true,
@@ -7291,6 +7307,7 @@ app.get('/api/staff/adsense-seo', authenticateAdmin, (_req: Request, res: Respon
     return res.json({
       success: true,
       dbJsonBytes,
+      protectionEnabled: getDb().protectNoticeAds === true,
       sourceWarnings: sourceWarnings.slice(0, 30),
       totalPosts: items.length,
       flaggedCount: items.filter((i) => i.warnings.length > 0).length,
@@ -11120,7 +11137,7 @@ function renderDynamicMetaHtml(
   }
 
   // Inject csc-ad-eligible meta before the AdSense bootstrap script when a post is excluded from ads
-  if (matchedJobPost?.excludeAds) {
+  if (matchedJobPost?.excludeAds || (targetPostId && !matchedJobPost)) {
     html = html.replace(
       /(<meta\s+name=["']google-adsense-account["'][^>]*>)/i,
       '$1\n    <meta name="csc-ad-eligible" content="false" />'

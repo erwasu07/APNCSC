@@ -191,6 +191,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
   };
 
   // Navigation & Layout State
+  const [auditEditId, setAuditEditId] = useState('');
   const [activeNav, setActiveNav] = useState<NavSectionId>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
@@ -392,6 +393,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
 
   // Synchronize sidebar status nav items with filterStatus
   const handleSelectNav = (navId: NavSectionId) => {
+    setAuditEditId('');
     setActiveNav(navId);
     setMobileSidebarOpen(false);
     setCurrentPage(1);
@@ -4803,7 +4805,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
           {/* ================================================================ */}
           {activeNav === 'content_health' && (
             <section aria-label="Content Health and Thin-Page Hygiene" className="space-y-4">
-              <AdminContentHealthTab adminToken={getSafeSession('csc_admin_token')} />
+              <AdminContentHealthTab initialPostId={auditEditId} adminToken={getSafeSession('csc_admin_token')} />
             </section>
           )}
 
@@ -4857,7 +4859,10 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
           {/* ================================================================ */}
           {activeNav === 'adsense_seo' && (
             <section aria-label="AdSense Content Screening and SEO Audit" className="space-y-4">
-              <AdminAdsenseSeoTab adminToken={getSafeSession('csc_admin_token')} />
+              <AdminAdsenseSeoTab onEditPost={(id) => {
+                handleSelectNav('content_health');
+                setAuditEditId(id);
+              }} adminToken={getSafeSession('csc_admin_token')} />
             </section>
           )}
 

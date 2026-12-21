@@ -1,3 +1,4 @@
+import { noticePortal } from '../data/noticePortals';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bookmark,
@@ -526,7 +527,7 @@ function SarkariLakePostView({
         ? `Official ${shortOrg} Notification`
         : `Apply on ${shortOrg} Portal`;
 
-    addAction(primaryLabel, portalUrl);
+    addAction(noticePortal(item.id) === portalUrl ? 'Visit official portal' : primaryLabel, portalUrl);
     if (pdfUrl) {
       addAction(
         effectiveType === 'admit_card'

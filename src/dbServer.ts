@@ -185,6 +185,7 @@ export function getStorageDiagnostics(): StorageDiagnosticsReport {
 }
 
 interface DatabaseSchema {
+  protectNoticeAds?: boolean;
   settings: WebsiteSettings;
   announcements: Announcement[];
   gallery: GalleryItem[];
