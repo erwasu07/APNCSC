@@ -47,15 +47,16 @@ export interface LakeProps {
   related: LakeAction[];
   stages?: [string, string, 'done' | 'current' | 'other'][];
   checks?: string[];
+  checklistTitle?: string;
   onNavigate?: (href: string) => void;
   demo?: boolean;
 }
 
-function Checklist({ items }: { items: string[] }) {
+function Checklist({ items, title }: { items: string[]; title?: string }) {
   const [done, set] = useState<number[]>([]);
   return (
     <section className="la-night" aria-label="Before you leave checklist">
-      <h2>Before you leave</h2>
+      <h2>{title || 'Document checklist'}</h2>
       {items.map((item, idx) => (
         <label key={idx}>
           <input
@@ -80,6 +81,14 @@ function isAllowedActionHref(href: string, demo?: boolean): boolean {
 }
 
 export function LakeArticle(p: LakeProps) {
+  const articleRef = React.useRef<HTMLElement>(null);
+  const jumpTo = (selector: string) => {
+    const target = articleRef.current?.querySelector<HTMLElement>(selector);
+    if (!target) return;
+    target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({block: 'start'});
+  };
   const icons = [CalendarDays, Landmark, ClipboardList, MapPin];
   const actions = p.actions.filter((a) => isAllowedActionHref(a.href, p.demo));
 
@@ -113,7 +122,7 @@ export function LakeArticle(p: LakeProps) {
 
   return (
     <div className="la-page">
-      <article className="la" aria-labelledby="post-page-h1">
+      <article ref={articleRef} className="la" aria-labelledby="post-page-h1">
         <nav aria-label="Breadcrumb">
           {p.trail}
           {p.demo && <b>Design demo</b>}
@@ -144,6 +153,15 @@ export function LakeArticle(p: LakeProps) {
         </div>
 
         {p.warning}
+        {!p.demo && (
+          <div className="cd-jump la-no-print" role="group" aria-label="Jump to section">
+            {!!p.facts.length && <button onClick={() => jumpTo('.la-facts')}>Key facts</button>}
+            {!!p.body && <button onClick={() => jumpTo('.la-body')}>Notice details</button>}
+            {!!p.steps.length && <button onClick={() => jumpTo('.la-step')}>Steps</button>}
+            {!!p.checks?.length && <button onClick={() => jumpTo('.la-night')}>Documents</button>}
+            {!!(actions.length || p.source) && <button onClick={() => jumpTo('[aria-label="Official links"]')}>Official links ↓</button>}
+          </div>
+        )}
 
         <div className="la-grid">
           <div>
@@ -285,7 +303,7 @@ export function LakeArticle(p: LakeProps) {
               </section>
             )}
 
-            {!!p.checks?.length && <Checklist key={p.id} items={p.checks} />}
+            {!!p.checks?.length && <Checklist key={p.id} items={p.checks} title={p.checklistTitle} />}
 
             <section className="la-about" id="la-about-guide">
               <h2>
