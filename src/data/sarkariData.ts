@@ -4,6 +4,612 @@ import type { SarkariItem } from './sarkariMeta';
 export * from './sarkariMeta';
 
 const RAW_SARKARI_DATA: SarkariItem[] = [
+  // ✅ VERIFIED OFFICIAL PORTAL UPDATES — 21 DECEMBER 2026 IST (CUS, JKSSB, SSC NWR)
+  {
+    id: 'cus-fyug-3rd-7th-sem-exam-forms-dec-2026',
+    title: 'CUS FYUG 3rd & 7th Sem (NEP) Online Exam Forms 2026',
+    category: 'cluster_univ',
+    org: 'Cluster University Srinagar',
+    institution: 'Cluster University Srinagar',
+    department: 'Office of the Controller of Examinations, Cluster University Srinagar',
+    postType: 'Admission',
+    noticeType: 'exam_form',
+    stage: 'exam_form',
+    status: 'Open',
+    publicationStatus: 'published',
+    isNew: true,
+    jkDomicile: true,
+    postDate: '30/11/2026',
+    documentDate: '30/11/2026',
+    startDate: '21/12/2026',
+    lastDate: '28/12/2026',
+    advertisementNo: 'No. CUS/Exam/26/1960-70 (Dated: 30-11-2026)',
+    recruitmentYear: '2026',
+    shortInfo: 'Online examination forms for CUS FYUG 3rd Semester (NEP Batch 2022-25) and FYUG 7th Semester (NEP Batch 2022-23) are open from 21/12/2026 to 28/12/2026 via student login at cusrinagar.edu.in. Earlier cohorts (5th Sem NEP, Integrated 9th Sem, and 1st Sem NEP) closed on 07/12/2026 and 10/12/2026.',
+    ageLimit: 'Not stated in the notice',
+    eligibility: 'Enrolled students of FYUG 3rd Semester (NEP Batch 2022-25) and FYUG 7th Semester (NEP Batch 2022-23) who have successfully cleared their internal assessments.',
+    totalPosts: 'Not stated in the notice',
+    officialLink: 'https://www.cusrinagar.edu.in/',
+    officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/e93f6d0c2fcf44a099f897097ba3c6e4.pdf',
+    officialApplicationUrl: 'https://www.cusrinagar.edu.in/',
+    fees: {
+      genObc: 'Prescribed fee via student login (amount not stated in notice)',
+      scSt: 'Prescribed fee via student login (amount not stated in notice)',
+    },
+    howToApply: [
+      'Log in via Student Login at https://www.cusrinagar.edu.in between 21/12/2026 and 28/12/2026.',
+      'Select FYUG 3rd Semester (NEP 2022-25) or FYUG 7th Semester (NEP 2022-23) examination form and pay the prescribed fee online.',
+      'Save the submitted form receipt. No form will be accepted after 28/12/2026.',
+    ],
+    timelineSteps: [
+      { label: 'Notice Issued', date: '30/11/2026', status: 'done' },
+      { label: '5th Sem NEP & IG 9th Sem Closed', date: '02/12/2026 – 07/12/2026', status: 'done' },
+      { label: '1st Sem NEP Closed', date: '07/12/2026 – 10/12/2026', status: 'done' },
+      { label: '3rd & 7th Sem NEP Window Open', date: '21/12/2026 – 28/12/2026', status: 'active' },
+    ],
+    updatedAt: '21/12/2026',
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '21/12/2026',
+      lastVerified: '21/12/2026',
+      officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/e93f6d0c2fcf44a099f897097ba3c6e4.pdf',
+      officialApplicationUrl: 'https://www.cusrinagar.edu.in/',
+      advertisementNo: 'No. CUS/Exam/26/1960-70',
+      recruitmentYear: '2026',
+      verifiedOpeningDate: '21/12/2026',
+      verifiedClosingDate: '28/12/2026',
+      sourceHistory: [
+        'Verified verbatim from official PDF e93f6d0c2fcf44a099f897097ba3c6e4.pdf (No. CUS/Exam/26/1960-70 dated 30-11-2026) on 21/12/2026: FYUG 3rd Sem (2022-25) & 7th Sem (2022-23) open 21-12-2026 to 28-12-2026.',
+      ],
+    },
+  },
+  {
+    id: 'cus-ug-2nd-sem-xerox-reeval-dec-2026',
+    title: 'CUS UG 2nd Sem (Batch 2025) Xerox & Re-evaluation Notice',
+    category: 'cluster_univ',
+    org: 'Cluster University Srinagar',
+    institution: 'Cluster University Srinagar',
+    department: 'Office of the Controller of Examinations, Cluster University Srinagar',
+    postType: 'Admission',
+    noticeType: 'exam_form',
+    stage: 'exam_form',
+    status: 'Upcoming',
+    publicationStatus: 'published',
+    isNew: true,
+    jkDomicile: true,
+    postDate: '21/12/2026',
+    documentDate: '21/12/2026',
+    startDate: '22/12/2026',
+    lastDate: '25/12/2026',
+    advertisementNo: 'No. CUS/Exam/RS/425-34/26 (Dated: 21-12-2026)',
+    recruitmentYear: '2026',
+    shortInfo: 'Online registration for Xerox copies of answer scripts for CUS UG 2nd Semester (NEP Regular Batch 2025, result declared 11/11/2026) opens 22/12/2026 to 25/12/2026. Collection runs 04–07 Jan 2027 (after 2 PM) and Re-evaluation registration runs 11–14 Jan 2027.',
+    ageLimit: 'Not stated in the notice',
+    eligibility: 'UG 2nd Semester under FYUP of NEP-2020 Regular Batch 2025 candidates whose result was declared on 11/11/2026.',
+    totalPosts: 'Not stated in the notice',
+    officialLink: 'https://www.cusrinagar.edu.in/',
+    officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/d1b4855a547d49d7a3d9ca8c63f4aa45.pdf',
+    officialApplicationUrl: 'https://www.cusrinagar.edu.in/',
+    fees: {
+      genObc: 'Not stated in the notice',
+      scSt: 'Not stated in the notice',
+    },
+    timelineSteps: [
+      { label: 'Notice Issued', date: '21/12/2026', status: 'done' },
+      { label: 'Online Registration for Xerox Copy', date: '22/12/2026 – 25/12/2026', status: 'upcoming' },
+      { label: 'Collection of Xerox (Humanities Block, after 2 PM)', date: '04/01/2027 – 07/01/2027', status: 'upcoming' },
+      { label: 'Online Registration for Re-evaluation', date: '11/01/2027 – 14/01/2027', status: 'upcoming' },
+    ],
+    updatedAt: '21/12/2026',
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '21/12/2026',
+      lastVerified: '21/12/2026',
+      officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/d1b4855a547d49d7a3d9ca8c63f4aa45.pdf',
+      officialApplicationUrl: 'https://www.cusrinagar.edu.in/',
+      advertisementNo: 'No. CUS/Exam/RS/425-34/26',
+      recruitmentYear: '2026',
+      verifiedOpeningDate: '22/12/2026',
+      verifiedClosingDate: '25/12/2026',
+      sourceHistory: [
+        'Verified verbatim from official PDF d1b4855a547d49d7a3d9ca8c63f4aa45.pdf (dated 21-12-2026) on 21/12/2026.',
+      ],
+    },
+  },
+  {
+    id: 'cus-bed-3rd-sem-xerox-reeval-dec-2026',
+    title: 'CUS B.Ed 3rd Sem Xerox & Re-evaluation Notice 2026',
+    category: 'cluster_univ',
+    org: 'Cluster University Srinagar',
+    institution: 'Cluster University Srinagar',
+    department: 'Office of the Controller of Examinations, Cluster University Srinagar',
+    postType: 'Admission',
+    noticeType: 'exam_form',
+    stage: 'exam_form',
+    status: 'Upcoming',
+    publicationStatus: 'published',
+    isNew: true,
+    jkDomicile: true,
+    postDate: '21/12/2026',
+    documentDate: '21/12/2026',
+    startDate: '22/12/2026',
+    lastDate: '25/12/2026',
+    advertisementNo: 'No. CUS/Exam/RS/421-24/26 (Dated: 21-12-2026)',
+    recruitmentYear: '2026',
+    shortInfo: 'Online registration for Xerox copies of answer scripts for B.Ed. 3rd Semester Regular Batch 2025 & Backlog Previous Batches (result declared 19/11/2026) runs 22/12/2026 to 25/12/2026. Re-evaluation registration runs 11–14 Jan 2027.',
+    ageLimit: 'Not stated in the notice',
+    eligibility: 'B.Ed. 3rd Semester Regular Batch 2025 & Backlog Previous Batches students whose results were declared on 19/11/2026.',
+    totalPosts: 'Not stated in the notice',
+    officialLink: 'https://www.cusrinagar.edu.in/',
+    officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/5a207e1f401c415d988d391fd113a2b3.pdf',
+    officialApplicationUrl: 'https://www.cusrinagar.edu.in/',
+    fees: {
+      genObc: 'Not stated in the notice',
+      scSt: 'Not stated in the notice',
+    },
+    timelineSteps: [
+      { label: 'Notice Issued', date: '21/12/2026', status: 'done' },
+      { label: 'Online Registration for Xerox Copy', date: '22/12/2026 – 25/12/2026', status: 'upcoming' },
+      { label: 'Collection of Xerox (Humanities Block, after 2 PM)', date: '04/01/2027 – 07/01/2027', status: 'upcoming' },
+      { label: 'Online Registration for Re-evaluation', date: '11/01/2027 – 14/01/2027', status: 'upcoming' },
+    ],
+    updatedAt: '21/12/2026',
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '21/12/2026',
+      lastVerified: '21/12/2026',
+      officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/5a207e1f401c415d988d391fd113a2b3.pdf',
+      officialApplicationUrl: 'https://www.cusrinagar.edu.in/',
+      advertisementNo: 'No. CUS/Exam/RS/421-24/26',
+      recruitmentYear: '2026',
+      verifiedOpeningDate: '22/12/2026',
+      verifiedClosingDate: '25/12/2026',
+      sourceHistory: [
+        'Verified verbatim from official PDF 5a207e1f401c415d988d391fd113a2b3.pdf (dated 21-12-2026) on 21/12/2026.',
+      ],
+    },
+  },
+  {
+    id: 'cus-reeval-result-494-ug-3rd-sem-2026',
+    title: 'CUS Re-evaluation Result 494: UG 3rd Sem Batch 2024',
+    category: 'cluster_univ',
+    org: 'Cluster University Srinagar',
+    institution: 'Cluster University Srinagar',
+    department: 'Office of the Controller of Examinations, Cluster University Srinagar',
+    postType: 'Result',
+    noticeType: 'result',
+    stage: 'result',
+    status: 'Result',
+    publicationStatus: 'published',
+    isNew: true,
+    jkDomicile: true,
+    postDate: '17/12/2026',
+    documentDate: '17/12/2026',
+    startDate: '17/12/2026',
+    lastDate: 'Informational',
+    advertisementNo: 'No. CUS/Result/Re/1/III/26/494 (Dated: 17-12-2026)',
+    recruitmentYear: '2026',
+    shortInfo: 'Cluster University Srinagar declared Re-evaluation Result Notification No. 494 for U.G. 3rd Semester Regular Batch 2024 under FYUP of NEP-2020 on 17/12/2026.',
+    ageLimit: 'Not stated in the notice',
+    eligibility: 'U.G. 3rd Semester Regular Batch 2024 candidates who applied for re-evaluation.',
+    totalPosts: 'Not stated in the notice',
+    officialLink: 'https://www.cusrinagar.edu.in/',
+    officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/54820e42f62e4b099d7cf9acf81ba602.pdf',
+    fees: {
+      genObc: 'Not stated in the notice',
+      scSt: 'Not stated in the notice',
+    },
+    updatedAt: '21/12/2026',
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '21/12/2026',
+      lastVerified: '21/12/2026',
+      officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/54820e42f62e4b099d7cf9acf81ba602.pdf',
+      advertisementNo: 'No. CUS/Result/Re/1/III/26/494',
+      recruitmentYear: '2026',
+      sourceHistory: [
+        'Verified verbatim from official PDF 54820e42f62e4b099d7cf9acf81ba602.pdf (dated 17-12-2026) on 21/12/2026.',
+      ],
+    },
+  },
+  {
+    id: 'cus-btech-1st-sem-revised-datesheet-dec-2026',
+    title: 'CUS B.Tech 1st Sem Revised Date Sheet Dec 2026',
+    category: 'cluster_univ',
+    org: 'Cluster University Srinagar',
+    institution: 'Cluster University Srinagar',
+    department: 'Office of the Controller of Examinations, Cluster University Srinagar',
+    postType: 'Admission',
+    noticeType: 'date_sheet',
+    stage: 'date_sheet',
+    status: 'Open',
+    publicationStatus: 'published',
+    isNew: true,
+    jkDomicile: true,
+    postDate: '15/12/2026',
+    documentDate: '15/12/2026',
+    startDate: '16/12/2026',
+    lastDate: '28/12/2026',
+    eventDate: '16/12/2026 – 28/12/2026 (10:30 AM)',
+    eventLabel: 'B.Tech 1st Semester Revised Examinations (10:30 AM)',
+    advertisementNo: 'No. CUS/Exam/RDS/B.Tech/1st/26/3017-22 (Dated: 15-12-2026)',
+    recruitmentYear: '2026',
+    shortInfo: 'Revised Date Sheet for B.Tech 1st Semester (Regular Batch 2026 & Previous Backlog Batches) issued on 15/12/2026. Exams run 16, 19, 22, 24 & 28 Dec 2026 at 10:30 AM; download Admit Cards via student login.',
+    ageLimit: 'Not stated in the notice',
+    eligibility: 'B.Tech. 1st Semester Regular Batch 2026 & Previous Backlog Batches students (GCET Safapora, Ganderbal / CUS).',
+    totalPosts: 'Not stated in the notice',
+    officialLink: 'https://www.cusrinagar.edu.in/',
+    officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/0c5b4c6bfff848b1bcb0301db77e5efa.pdf',
+    fees: {
+      genObc: 'Not stated in the notice',
+      scSt: 'Not stated in the notice',
+    },
+    updatedAt: '21/12/2026',
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '21/12/2026',
+      lastVerified: '21/12/2026',
+      officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/0c5b4c6bfff848b1bcb0301db77e5efa.pdf',
+      advertisementNo: 'No. CUS/Exam/RDS/B.Tech/1st/26/3017-22',
+      recruitmentYear: '2026',
+      sourceHistory: [
+        'Verified verbatim from official PDF 0c5b4c6bfff848b1bcb0301db77e5efa.pdf (dated 15-12-2026) on 21/12/2026.',
+      ],
+    },
+  },
+  {
+    id: 'cus-btech-6th-sem-datesheet-dec-2026',
+    title: 'CUS B.Tech 6th Sem Date Sheet Dec 2026',
+    category: 'cluster_univ',
+    org: 'Cluster University Srinagar',
+    institution: 'Cluster University Srinagar',
+    department: 'Office of the Controller of Examinations, Cluster University Srinagar',
+    postType: 'Admission',
+    noticeType: 'date_sheet',
+    stage: 'date_sheet',
+    status: 'Open',
+    publicationStatus: 'published',
+    isNew: true,
+    jkDomicile: true,
+    postDate: '14/12/2026',
+    documentDate: '14/12/2026',
+    startDate: '17/12/2026',
+    lastDate: '31/12/2026',
+    eventDate: '17/12/2026 – 31/12/2026 (11:00 AM)',
+    eventLabel: 'B.Tech 6th Semester Examinations (11:00 AM)',
+    advertisementNo: 'CUS B.Tech 6th Sem Date Sheet (Session 2026)',
+    recruitmentYear: '2026',
+    shortInfo: 'Date Sheet for B.Tech 6th Semester Regular Batch 2023 & Backlog Batches (2018–2022) covering Biomedical, Civil, CSE, Electrical & Mechanical Engineering. Exams run 17/12/2026 to 31/12/2026 at 11:00 AM.',
+    ageLimit: 'Not stated in the notice',
+    eligibility: 'B.Tech. 6th Semester Regular Batch 2023 & Backlog Batches 2018–2022 students.',
+    totalPosts: 'Not stated in the notice',
+    officialLink: 'https://www.cusrinagar.edu.in/',
+    officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/0aee49be51ce4d4ca806c8e909aa959a.pdf',
+    fees: {
+      genObc: 'Not stated in the notice',
+      scSt: 'Not stated in the notice',
+    },
+    updatedAt: '21/12/2026',
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '21/12/2026',
+      lastVerified: '21/12/2026',
+      officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/0aee49be51ce4d4ca806c8e909aa959a.pdf',
+      recruitmentYear: '2026',
+      sourceHistory: [
+        'Verified verbatim from official PDF 0aee49be51ce4d4ca806c8e909aa959a.pdf (posted 14-12-2026) on 21/12/2026.',
+      ],
+    },
+  },
+  {
+    id: 'cus-aiml-data-science-24credit-fee-2026',
+    title: 'CUS 24-Credit AIML & Data Science Fee Structure 2026-27',
+    category: 'cluster_univ',
+    org: 'Cluster University Srinagar',
+    institution: 'Cluster University Srinagar',
+    department: 'Office of the Admissions, Cluster University Srinagar',
+    postType: 'Admission',
+    noticeType: 'admission',
+    stage: 'admission',
+    status: 'Informational',
+    publicationStatus: 'published',
+    isNew: true,
+    jkDomicile: true,
+    postDate: '15/12/2026',
+    documentDate: '14/12/2026',
+    startDate: '14/12/2026',
+    lastDate: 'Informational',
+    advertisementNo: 'Notification No. 16-CUS & 17-CUS of 2026 (Dated: 14-12-2026)',
+    recruitmentYear: '2026',
+    shortInfo: 'CUS notified the official fee structure for admission to the 24-Credit Additional Academic Programme in AI/ML & Data Science (2026-27): University component ₹1,500/- plus College component ₹2,000/- (Total ₹3,500/- per academic year).',
+    ageLimit: 'Not stated in the notice',
+    eligibility: 'UG students of Cluster University Srinagar enrolling in the 24-Credit Additional Academic Programme in AI & ML and Data Science (2026-27).',
+    totalPosts: 'Not stated in the notice',
+    officialLink: 'https://www.cusrinagar.edu.in/',
+    officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/685dd6af9c3a46cbbee20ffb27d97261.pdf',
+    fees: {
+      genObc: '₹3,500/- per academic year (University ₹1,500/- + College ₹2,000/-)',
+      scSt: '₹3,500/- per academic year (University ₹1,500/- + College ₹2,000/-)',
+    },
+    updatedAt: '21/12/2026',
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '21/12/2026',
+      lastVerified: '21/12/2026',
+      officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/685dd6af9c3a46cbbee20ffb27d97261.pdf',
+      amendmentUrls: [
+        'https://www.cusrinagar.edu.in/foldermanager/notification/24dca1f91c194a60a68cfb0692182e67.pdf',
+      ],
+      advertisementNo: 'Notification No. 16-CUS & 17-CUS of 2026',
+      recruitmentYear: '2026',
+      sourceHistory: [
+        'Verified verbatim from official PDFs 685dd6af9c3a46cbbee20ffb27d97261.pdf (University component ₹1,500/-) and 24dca1f91c194a60a68cfb0692182e67.pdf (College component ₹2,000/-) on 21/12/2026.',
+      ],
+    },
+  },
+  {
+    id: 'cus-ncc-special-exam-datesheet-dec-2026',
+    title: 'CUS Special Exam Date Sheet for NCC Candidates Dec 2026',
+    category: 'cluster_univ',
+    org: 'Cluster University Srinagar',
+    institution: 'Cluster University Srinagar',
+    department: 'Office of the Controller of Examinations, Cluster University Srinagar',
+    postType: 'Admission',
+    noticeType: 'date_sheet',
+    stage: 'date_sheet',
+    status: 'Open',
+    publicationStatus: 'published',
+    isNew: true,
+    jkDomicile: true,
+    postDate: '14/12/2026',
+    documentDate: '14/12/2026',
+    startDate: '17/12/2026',
+    lastDate: '23/12/2026',
+    eventDate: '17/12/2026 – 23/12/2026 (11:00 AM)',
+    eventLabel: 'UG 6th Sem (NEP) NCC Special Exam (11:00 AM)',
+    advertisementNo: 'No. CUS/Exam/DS/SPL-Exm/26/2080-83 (Dated: 14-12-2026)',
+    recruitmentYear: '2026',
+    shortInfo: 'Special Examination Date Sheet for UG 6th Semester (NEP) Batch 2023 candidates who participated in NCC Events during scheduled exams. Papers run 17, 19, 21 & 23 Dec 2026 at 11:00 AM.',
+    ageLimit: 'Not stated in the notice',
+    eligibility: 'UG 6th Semester (NEP) Batch 2023 students who participated in NCC Events and submitted reports to the Controller of Examinations.',
+    totalPosts: 'Not stated in the notice',
+    officialLink: 'https://www.cusrinagar.edu.in/',
+    officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/12608ebff5a946efb63bf62d5c1edc74.pdf',
+    fees: {
+      genObc: 'Not stated in the notice',
+      scSt: 'Not stated in the notice',
+    },
+    updatedAt: '21/12/2026',
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '21/12/2026',
+      lastVerified: '21/12/2026',
+      officialNotificationUrl: 'https://www.cusrinagar.edu.in/foldermanager/notification/12608ebff5a946efb63bf62d5c1edc74.pdf',
+      advertisementNo: 'No. CUS/Exam/DS/SPL-Exm/26/2080-83',
+      recruitmentYear: '2026',
+      sourceHistory: [
+        'Verified verbatim from official PDF 12608ebff5a946efb63bf62d5c1edc74.pdf (dated 14-12-2026) on 21/12/2026.',
+      ],
+    },
+  },
+  {
+    id: 'jkssb-si-constable-telecom-photographer-admit-card-dec-2026',
+    title: 'JKSSB SI (Telecom), Constable (Telecom & Photographer) Admit Card 2026',
+    category: 'jkssb',
+    org: 'JKSSB',
+    institution: 'Jammu & Kashmir Services Selection Board (JKSSB)',
+    department: 'Home Department (J&K Police)',
+    postType: 'Admit Card',
+    noticeType: 'admit_card',
+    stage: 'admit_card',
+    status: 'Open',
+    publicationStatus: 'published',
+    isNew: true,
+    jkDomicile: true,
+    postDate: '18/12/2026',
+    documentDate: '18/12/2026',
+    startDate: '20/12/2026',
+    lastDate: '30/12/2026',
+    eventDate: '23/12/2026, 27/12/2026 & 30/12/2026',
+    eventLabel: 'OMR Written Exams (SI Telecom / Constable Telecom / Photographer)',
+    advertisementNo: 'Advt 11 of 2025 (Item 272) & Advt 15 of 2025 (Items 325, 326)',
+    recruitmentYear: '2026',
+    shortInfo: 'JKSSB issued E-Admit Card schedule for Home Dept OMR Written Exams: Sub-Inspector (Telecom) exam 23/12/2026 (Admit Card w.e.f. 20/12), Constable (Telecom) exam 27/12/2026 (w.e.f. 24/12), and Constable (Photographer) exam 30/12/2026 (w.e.f. 27/12).',
+    ageLimit: 'Not stated in the notice',
+    eligibility: 'Registered applicants of Advt 11 of 2025 (Item 272) and Advt 15 of 2025 (Items 325–326).',
+    totalPosts: 'Not stated in the notice',
+    officialLink: 'https://jkssb.nic.in/',
+    officialNotificationUrl: 'https://jkssb.nic.in/Pdf/ADMIT_CARD_NOTICE_18122026.pdf',
+    officialApplicationUrl: 'https://jkssb.nic.in/',
+    fees: {
+      genObc: '₹0/- (Admit Card Download)',
+      scSt: '₹0/- (Admit Card Download)',
+    },
+    howToApply: [
+      'Visit https://jkssb.nic.in and click the E-Admit Card download link.',
+      'Sign in with your Username, Password, and OTP sent to registered Email ID and Mobile No.',
+      'Print a clear copy of the E-Admit Card. For mismatches/errors, email ssbjk-grievance@jk.gov.in.',
+    ],
+    timelineSteps: [
+      { label: 'SI (Telecom) Exam — Item 272 (Advt 11/2025)', date: '23/12/2026 (Card w.e.f. 20/12)', status: 'active' },
+      { label: 'Constable (Telecom) Exam — Item 325 (Advt 15/2025)', date: '27/12/2026 (Card w.e.f. 24/12)', status: 'upcoming' },
+      { label: 'Constable (Photographer) Exam — Item 326 (Advt 15/2025)', date: '30/12/2026 (Card w.e.f. 27/12)', status: 'upcoming' },
+    ],
+    updatedAt: '21/12/2026',
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '21/12/2026',
+      lastVerified: '21/12/2026',
+      officialNotificationUrl: 'https://jkssb.nic.in/Pdf/ADMIT_CARD_NOTICE_18122026.pdf',
+      officialApplicationUrl: 'https://jkssb.nic.in/',
+      advertisementNo: 'Advt 11/2025 (Item 272) & Advt 15/2025 (Items 325–326)',
+      recruitmentYear: '2026',
+      sourceHistory: [
+        'Verified verbatim from official PDF ADMIT_CARD_NOTICE_18122026.pdf on 21/12/2026.',
+      ],
+    },
+  },
+  {
+    id: 'jkssb-constable-armed-irp-sdrf-admit-card-dec-2026',
+    title: 'JKSSB Constable (Armed/IRP/SDRF) Admit Card & Exam Notice 2026',
+    category: 'jkssb',
+    org: 'JKSSB',
+    institution: 'Jammu & Kashmir Services Selection Board (JKSSB)',
+    department: 'Home Department (J&K Police)',
+    postType: 'Admit Card',
+    noticeType: 'admit_card',
+    stage: 'admit_card',
+    status: 'Closed',
+    publicationStatus: 'published',
+    isNew: true,
+    jkDomicile: true,
+    postDate: '15/12/2026',
+    documentDate: '15/12/2026',
+    startDate: '17/12/2026',
+    lastDate: '20/12/2026',
+    eventDate: '20/12/2026',
+    eventLabel: 'OMR Written Exam Concluded (20/12/2026)',
+    advertisementNo: 'Advt No. 14 of 2025 (Items 323–324)',
+    recruitmentYear: '2026',
+    shortInfo: 'JKSSB issued E-Admit Cards from 17/12/2026 for the Constable (Armed/IRP/SDRF) OMR Written Exam held on 20/12/2026 (Advt 14 of 2025, Items 323–324). A scanned Provisional Answer Key PDF (PROV_ANSKEY_20122026.pdf) has also been posted on jkssb.nic.in.',
+    ageLimit: 'Not stated in the notice',
+    eligibility: 'Registered applicants of Advt No. 14 of 2025 (Items 323–324).',
+    totalPosts: 'Not stated in the notice',
+    officialLink: 'https://jkssb.nic.in/',
+    officialNotificationUrl: 'https://jkssb.nic.in/Pdf/ADMIT_CARD_NOTICE_15122026.pdf',
+    fees: {
+      genObc: '₹0/- (Admit Card Download)',
+      scSt: '₹0/- (Admit Card Download)',
+    },
+    updatedAt: '21/12/2026',
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '21/12/2026',
+      lastVerified: '21/12/2026',
+      officialNotificationUrl: 'https://jkssb.nic.in/Pdf/ADMIT_CARD_NOTICE_15122026.pdf',
+      amendmentUrls: ['https://jkssb.nic.in/Pdf/PROV_ANSKEY_20122026.pdf'],
+      advertisementNo: 'Advt No. 14 of 2025 (Items 323–324)',
+      recruitmentYear: '2026',
+      sourceHistory: [
+        'Verified verbatim from official PDF ADMIT_CARD_NOTICE_15122026.pdf on 21/12/2026. Scanned Provisional Answer Key PROV_ANSKEY_20122026.pdf confirmed listed on Whatsnew.html (OCR needed for objection deadline).',
+      ],
+    },
+  },
+  {
+    id: 'jkssb-health-posts-dv-corrigendum-dec-2026',
+    title: 'JKSSB Health & Medical Posts DV Schedule (21–22 Dec 2026)',
+    category: 'jkssb',
+    org: 'JKSSB',
+    institution: 'Jammu & Kashmir Services Selection Board (JKSSB)',
+    department: 'Health & Medical Education Department (J&K)',
+    postType: 'Job',
+    noticeType: 'document_verification',
+    stage: 'document_verification',
+    status: 'Open',
+    publicationStatus: 'published',
+    isNew: true,
+    jkDomicile: true,
+    postDate: '17/12/2026',
+    documentDate: '17/12/2026',
+    startDate: '21/12/2026',
+    lastDate: '22/12/2026',
+    eventDate: '21/12/2026 – 22/12/2026',
+    eventLabel: 'Kashmir-Based Candidates Document Verification',
+    advertisementNo: 'No. JKSSB-COEOEXAM(UT)/3/2026-03 (7909564)',
+    recruitmentYear: '2026',
+    shortInfo: 'Corrigendum confirming Document Verification on 21/12/2026 and 22/12/2026 (for Kashmir-based candidates only) across 7 Health posts including Junior Health Inspector, Technician G-II/G-III, Jr. Lab Technician, AGC G-II/Barber G-III, Jr. Theatre Technician, Health Educator, and CSSD Attendant.',
+    ageLimit: 'Not stated in the notice',
+    eligibility: 'Shortlisted Kashmir-based candidates falling under the consideration zone listed in Annexures A–G of the corrigendum.',
+    totalPosts: 'Not stated in the notice',
+    officialLink: 'https://jkssb.nic.in/',
+    officialNotificationUrl: 'https://jkssb.nic.in/Pdf/corrigendum_DV_Notice_17122026.pdf',
+    fees: {
+      genObc: 'Not stated in the notice',
+      scSt: 'Not stated in the notice',
+    },
+    updatedAt: '21/12/2026',
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '21/12/2026',
+      lastVerified: '21/12/2026',
+      officialNotificationUrl: 'https://jkssb.nic.in/Pdf/corrigendum_DV_Notice_17122026.pdf',
+      amendmentUrls: ['https://jkssb.nic.in/Pdf/DV_Health_07OF2025_16122026.pdf'],
+      advertisementNo: 'JKSSB-COEOEXAM(UT)/3/2026-03 (7909564)',
+      recruitmentYear: '2026',
+      sourceHistory: [
+        'Verified directly from official PDF corrigendum_DV_Notice_17122026.pdf on 21/12/2026.',
+      ],
+    },
+  },
+  {
+    id: 'ssc-nwr-jta-nw10125-dv-schedule-dec-2026',
+    title: 'SSC NWR Junior Technical Assistant (NW10125) DV Schedule',
+    category: 'ssc_jobs',
+    org: 'SSC NWR',
+    institution: 'Staff Selection Commission (North West Region, Chandigarh)',
+    department: 'Forest Survey of India, Regional Office (Northern), Shimla',
+    postType: 'Job',
+    noticeType: 'document_verification',
+    stage: 'document_verification',
+    status: 'Upcoming',
+    publicationStatus: 'published',
+    isNew: true,
+    jkDomicile: true,
+    postDate: '17/12/2026',
+    documentDate: '17/12/2026',
+    startDate: '05/01/2027',
+    lastDate: '07/01/2027',
+    eventDate: '05/01/2027 – 07/01/2027',
+    eventLabel: 'Document Verification at FSI Shimla',
+    advertisementNo: 'File No. S.30020/2/2024-SELECTION POST_NWR (E-10823) | Phase-XIII/2025 (NW10125)',
+    recruitmentYear: '2025',
+    shortInfo: 'SSC (NWR) called provisionally eligible candidates for Document Verification for Junior Technical Assistant (Post Code NW10125, Phase-XIII/2025 Selection Posts) from 05/01/2027 to 07/01/2027 at Forest Survey of India, Longwood, Shimla-171001.',
+    ageLimit: 'Not stated in the notice',
+    eligibility: 'Provisionally eligible candidates shortlisted for Post Code NW10125 (as listed in Annexure-I of the PDF).',
+    totalPosts: 'Not stated in the notice',
+    officialLink: 'https://www.sscnwr.org/',
+    officialNotificationUrl: 'https://www.sscnwr.org/notice_down_file/DV%20schedule%20NW10125_17122026.pdf',
+    fees: {
+      genObc: 'Not stated in the notice',
+      scSt: 'Not stated in the notice',
+    },
+    updatedAt: '21/12/2026',
+    verificationStatus: 'verified',
+    verification: {
+      status: 'verified',
+      verificationStatus: 'verified',
+      verifiedAt: '21/12/2026',
+      lastVerified: '21/12/2026',
+      officialNotificationUrl: 'https://www.sscnwr.org/notice_down_file/DV%20schedule%20NW10125_17122026.pdf',
+      advertisementNo: 'File No. S.30020/2/2024-SELECTION POST_NWR (E-10823)',
+      recruitmentYear: '2025',
+      sourceHistory: [
+        'Verified verbatim from official SSC NWR PDF DV schedule NW10125_17122026.pdf (dated 17.12.2026) on 21/12/2026.',
+      ],
+    },
+  },
   // 🏛️ GOVERNMENT SCHEMES — J&K RATION CARD CBDC FORM 2026 (AAY & PHH BENEFICIARY COLLECTION FORM PDF)
   {
     id: 'jk-ration-card-cbdc-form-2026-pdf-download',
@@ -1115,21 +1721,25 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
         "answer": "Candidates can download their Admit Cards directly from www.cusrinagar.edu.in through student login."
       }
     ],
-    "updatedAt": "11/12/2026",
+    "updatedAt": "21/12/2026",
     "verificationStatus": "verified",
     "verification": {
       "status": "verified",
       "verificationStatus": "verified",
       "verifiedAt": "11/12/2026",
-      "lastVerified": "11/12/2026",
+      "lastVerified": "21/12/2026",
       "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/4aafe2e6bfdb479ca7577a4445eee8fa.pdf",
-      "advertisementNo": "No.: CUS/Exam/DS/26/2047-50",
+      "amendmentUrls": [
+        "https://www.cusrinagar.edu.in/foldermanager/notification/73df82eabaef4e8aa929413db38fbcee.pdf"
+      ],
+      "advertisementNo": "No.: CUS/Exam/DS/26/2047-50 | Rescheduling No. CUS/Exam/26/3043-46",
       "recruitmentYear": "2026",
       "sourceHistory": [
-        "Page 1/1: \"Date Sheet for B.Ed. Semester 2nd Regular Batch 2026 & Previous Backlog Batches Session: December-2026 Examination Time: 11:00 AM... 17-12-2026 to 26-12-2026... No : CUS/Exam/DS/26/2047-50 Dated : 10-12-2026\""
+        "Page 1/1: \"Date Sheet for B.Ed. Semester 2nd Regular Batch 2026 & Previous Backlog Batches Session: December-2026 Examination Time: 11:00 AM... 17-12-2026 to 26-12-2026... No : CUS/Exam/DS/26/2047-50 Dated : 10-12-2026\"",
+        "Verified timing rescheduling notice CUS/Exam/26/3043-46 (dated 18-12-2026, PDF 73df82eabaef4e8aa929413db38fbcee.pdf) on 21/12/2026: 21-12-2026 paper 'Development of Education System in India' shifted from 11:00 AM to 01:00 PM due to UGC-NET clash; all other papers remain 11:00 AM."
       ]
     },
-    "editorialNotes": "Verified Page 1/1 verbatim from official CUS PDF. High confidence."
+    "editorialNotes": "Amended 18/12/2026: Paper on 21/12/2026 ('Development of Education System in India') rescheduled from 11:00 AM to 01:00 PM due to UGC-NET clash. Verified live on 21/12/2026."
   },
   {
     "id": "cus-bed-4th-sem-backlog-datesheet-dec-2026",
@@ -1237,9 +1847,9 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     "postType": "Admission",
     "noticeType": "exam_form",
     "stage": "exam_form",
-    "status": "Open",
+    "status": "Closed",
     "publicationStatus": "published",
-    "isNew": true,
+    "isNew": false,
     "postDate": "10/12/2026",
     "documentDate": "10/12/2026",
     "startDate": "11/12/2026",
@@ -1310,24 +1920,29 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
         "answer": "No. The notice explicitly states that students who have not successfully cleared their internal assessments shall be deemed ineligible for external examinations."
       }
     ],
-    "updatedAt": "11/12/2026",
+    "updatedAt": "21/12/2026",
     "verificationStatus": "verified",
     "verification": {
       "status": "verified",
       "verificationStatus": "verified",
       "verifiedAt": "11/12/2026",
-      "lastVerified": "11/12/2026",
+      "lastVerified": "21/12/2026",
       "officialNotificationUrl": "https://www.cusrinagar.edu.in/foldermanager/notification/2c9a70a080544e6dbce3c28389c6d45b.pdf",
+      "amendmentUrls": [
+        "https://www.cusrinagar.edu.in/foldermanager/notification/0c5b4c6bfff848b1bcb0301db77e5efa.pdf",
+        "https://www.cusrinagar.edu.in/foldermanager/notification/0aee49be51ce4d4ca806c8e909aa959a.pdf"
+      ],
       "officialApplicationUrl": "https://www.cusrinagar.edu.in/",
       "advertisementNo": "No. CUS/Exam/26/2056-60",
       "recruitmentYear": "2026",
       "verifiedOpeningDate": "11/12/2026",
       "verifiedClosingDate": "15/12/2026",
       "sourceHistory": [
-        "Page 1/1: \"1 B.Tech. 1st Semester 2026 & Backlog 11-12-2026 14-12-2026 | 2 B.Tech. 6th Semester 2023 & Backlog 11-12-2026 15-12-2026... No. CUS/Exam/26/2056-60 Dated: 10-12-2026\""
+        "Page 1/1: \"1 B.Tech. 1st Semester 2026 & Backlog 11-12-2026 14-12-2026 | 2 B.Tech. 6th Semester 2023 & Backlog 11-12-2026 15-12-2026... No. CUS/Exam/26/2056-60 Dated: 10-12-2026\"",
+        "Confirmed closed on 21/12/2026 (forms closed 14/12/2026 for 1st Sem and 15/12/2026 for 6th Sem). Subsequent exam date sheets issued 14–15 Dec 2026 (linked as amendments; exam forms remain closed)."
       ]
     },
-    "editorialNotes": "Verified Page 1/1 verbatim from official CUS PDF. High confidence."
+    "editorialNotes": "Closed on 15/12/2026 (1st Sem closed 14/12/2026). Subsequent date sheets linked; applications remain closed."
   },
   {
     "id": "cus-bed-1st-sem-xerox-reeval-dec-2026",
@@ -1728,13 +2343,13 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
         "status": "upcoming"
       }
     ],
-    "updatedAt": "04/12/2026",
+    "updatedAt": "21/12/2026",
     "verificationStatus": "verified",
     "verification": {
       "status": "verified",
       "verificationStatus": "verified",
       "verifiedAt": "04/12/2026",
-      "lastVerified": "04/12/2026",
+      "lastVerified": "21/12/2026",
       "officialNotificationUrl": "https://jkssb.nic.in/Pdf/ADVT_12OF2026_02122026.pdf",
       "officialApplicationUrl": "https://www.jkssb.nic.in",
       "advertisementNo": "Advertisement Notification No. 12 of 2026 | No. JKSSB-PLAN/17/2025-06 (E-7817791)",
@@ -1742,10 +2357,10 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       "verifiedOpeningDate": "19/01/2027",
       "verifiedClosingDate": "17/02/2027",
       "sourceHistory": [
-        "Official JKSSB 39-page PDF ADVT_12OF2026_02122026.pdf (dated 02.12.2026) verified directly on 04/12/2026."
+        "Official JKSSB 39-page PDF ADVT_12OF2026_02122026.pdf (dated 02.12.2026) verified directly on 04/12/2026 and re-verified on 21/12/2026 (178 posts, 19.01.2027–17.02.2027, fees Rs. 600/500, age limits confirmed)."
       ]
     },
-    "editorialNotes": "Verified 39-page PDF (Pages 1-14, 15-38). Exam date: Not stated in the notice (to be notified separately)."
+    "editorialNotes": "Verified 39-page PDF (Pages 1-14, 15-38). Re-verified live 21/12/2026: no extension or corrigendum listed on Whatsnew.html."
   },
   {
     "id": "upsc-cds-i-examination-2027",
@@ -2246,13 +2861,13 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
         "status": "upcoming"
       }
     ],
-    "updatedAt": "04/12/2026",
+    "updatedAt": "21/12/2026",
     "verificationStatus": "verified",
     "verification": {
       "status": "verified",
       "verificationStatus": "verified",
       "verifiedAt": "04/12/2026",
-      "lastVerified": "04/12/2026",
+      "lastVerified": "21/12/2026",
       "officialNotificationUrl": "https://sscnwr.org/notice_down_file/Notice%20ADTT%202026_03122026_new.pdf",
       "officialApplicationUrl": "https://sscnwr.org/notice_down_file/Application%20Form%20ADTT%202026_03122026.pdf",
       "advertisementNo": "F. No. E.E.12019/4/2026-SKILL TEST(E-16723)",
@@ -2261,7 +2876,8 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       "verifiedClosingDate": "31/12/2026",
       "closingTime": "18:00 IST",
       "sourceHistory": [
-        "Official SSC HQ notice board (02/12/2026) & SSC NWR 1-page PDF Notice ADTT 2026_03122026_new.pdf (dated 03.12.2026) verified directly on 04/12/2026."
+        "Official SSC HQ notice board (02/12/2026) & SSC NWR 1-page PDF Notice ADTT 2026_03122026_new.pdf (dated 03.12.2026) verified directly on 04/12/2026.",
+        "Re-verified directly from live sscnwr.org PDF on 21/12/2026: last date confirmed 31.12.2026 (6:00 PM), exam tentatively 1st week of March 2027."
       ]
     },
     "editorialNotes": "Verified 1-page PDF from sscnwr.org and matching 02 Dec 2026 headline on ssc.gov.in Notice Board API."
@@ -3272,22 +3888,22 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     postType: 'Job',
     noticeType: 'recruitment',
     stage: 'recruitment',
-    status: 'Upcoming',
+    status: 'Open',
     publicationStatus: 'published',
     isNew: true,
     postDate: '19/11/2026',
-    documentDate: '19/11/2026',
+    documentDate: '15/12/2026',
     startDate: '16/12/2026',
     lastDate: '14/01/2027',
     closingTime: '23:59 IST',
     feeDeadline: '14/01/2027 (23:59 IST)',
     advertisementNo: 'No. JKSSB-PLAN/17/2025-06 (E-7817791) | Advertisement Notification No. 04 of 2026 (Dated: 25.05.2026)',
     recruitmentYear: '2026',
-    shortInfo: 'JKSSB announced fresh online application and fee submission dates for Advertisement Notification No. 04 of 2026 (dated 25/05/2026): online forms open from 16/12/2026 (12:00 AM) to 14/01/2027 (11:59 PM).',
+    shortInfo: 'JKSSB online application and fee submission for 130 posts under Advertisement Notification No. 04 of 2026 (dated 25/05/2026) are open from 16/12/2026 (12:00 AM) to 14/01/2027 (11:59 PM), per Instructions Notice dated 15/12/2026.',
     ageLimit: 'Not stated in the notice',
-    eligibility: 'Not stated in the notice (refer to original JKSSB Advertisement Notification No. 04 of 2026 dated 25/05/2026 for post-wise eligibility).',
-    totalPosts: 'Not stated in the notice',
-    officialLink: 'https://jkssb.nic.in/Pdf/Notice_04OF2026_19112026.pdf',
+    eligibility: 'Valid J&K UT Domicile Certificate and post-wise eligibility as per original JKSSB Advertisement Notification No. 04 of 2026 dated 25/05/2026.',
+    totalPosts: '130 Posts',
+    officialLink: 'https://jkssb.nic.in/Pdf/Instructions_Notice_04OF2026_15122026.pdf',
     officialNotificationUrl: 'https://jkssb.nic.in/Pdf/Notice_04OF2026_19112026.pdf',
     officialApplicationUrl: 'https://www.jkssb.nic.in',
     fees: {
@@ -3296,10 +3912,10 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     },
     howToApply: [
       'Visit the official JKSSB online application portal at www.jkssb.nic.in between 16/12/2026 (12:00 AM) and 14/01/2027 (11:59 PM).',
-      'Submit the online application form and pay the applicable fee online before 14/01/2027 (11:59 PM) per Notice No. JKSSB-PLAN/17/2025-06 (E-7817791).'
+      'Submit the online application form and pay the applicable fee online before 14/01/2027 (11:59 PM) per Notice No. JKSSB-PLAN/17/2025-06 (E-7817791) and Instructions Notice dated 15/12/2026.'
     ],
     documentsRequired: [
-      'Not stated in the notice (refer to original Advertisement Notification No. 04 of 2026 dated 25/05/2026)'
+      'Valid J&K UT Domicile Certificate and documents per original Advertisement Notification No. 04 of 2026 dated 25/05/2026'
     ],
     selectionProcess: [
       'Not stated in the notice (issued in continuation of Office Notice No. JKSSB-PLAN/6/2026-06 (E-7906336) dated 19/06/2026).'
@@ -3307,17 +3923,20 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     faq: [
       {
         question: 'What are the fresh online application dates for JKSSB Advt No. 04 of 2026?',
-        answer: 'Online application forms and online fee submission for JKSSB Advertisement Notification No. 04 of 2026 run from 16/12/2026 (12:00 AM) to 14/01/2027 (11:59 PM).'
+        answer: 'Online application forms and online fee submission for the 130 advertised posts under JKSSB Advertisement Notification No. 04 of 2026 run from 16/12/2026 (12:00 AM) to 14/01/2027 (11:59 PM).'
       }
     ],
-    updatedAt: '21/11/2026',
+    updatedAt: '21/12/2026',
     verificationStatus: 'verified',
     verification: {
       status: 'verified',
       verificationStatus: 'verified',
-      verifiedAt: '21/11/2026',
-      lastVerified: '21/11/2026',
+      verifiedAt: '21/12/2026',
+      lastVerified: '21/12/2026',
       officialNotificationUrl: 'https://jkssb.nic.in/Pdf/Notice_04OF2026_19112026.pdf',
+      amendmentUrls: [
+        'https://jkssb.nic.in/Pdf/Instructions_Notice_04OF2026_15122026.pdf'
+      ],
       officialApplicationUrl: 'https://www.jkssb.nic.in',
       advertisementNo: 'No. JKSSB-PLAN/17/2025-06 (E-7817791) | Advt 04/2026',
       recruitmentYear: '2026',
@@ -3325,7 +3944,8 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       verifiedClosingDate: '14/01/2027',
       closingTime: '23:59 IST',
       sourceHistory: [
-        'Official JKSSB 2-page PDF Notice_04OF2026_19112026.pdf (dated 19/11/2026) verified directly on 21/11/2026.'
+        'Official JKSSB 2-page PDF Notice_04OF2026_19112026.pdf (dated 19/11/2026) verified directly on 21/11/2026.',
+        'Official JKSSB PDF Instructions_Notice_04OF2026_15122026.pdf (dated 15/12/2026) verified directly on 21/12/2026: confirmed 130 posts open 16.12.2026 (12:00 AM) to 14.01.2027 (11:59 PM).'
       ]
     }
   },
@@ -5254,9 +5874,9 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       verifiedOpeningDate: '12/11/2026',
       verifiedClosingDate: '30/11/2026',
       closingTime: '16:00 IST',
-      verificationReason: 'kashmiruniversity.net timed out (403/connection timeout) during the 14/11/2026 official portal check; requires live portal verification before re-listing in active open postings.',
+      verificationReason: 'Needs verification: kashmiruniversity.net timed out during the 14/11/2026 and 21/12/2026 checks. Scheduled closing deadline (30/11/2026 16:00 IST) has elapsed; excluded from active listings pending direct official verification.',
       sourceHistory: [
-        'Prior record dated 10-11-2026; live check on 14/11/2026 could not reach kashmiruniversity.net directly.'
+        'Prior record dated 10-11-2026; live check on 14/11/2026 and 21/12/2026 could not reach kashmiruniversity.net directly.'
       ]
     },
     isNew: false
@@ -5353,9 +5973,9 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       verifiedOpeningDate: '27/10/2026',
       verifiedClosingDate: '25/11/2026',
       closingTime: '23:59 IST',
-      verificationReason: 'rrbapply.gov.in returned 404 SPA bundle errors and regional RRB portals timed out during the 14/11/2026 check; excluded from active listings pending direct official verification.',
+      verificationReason: 'Needs verification: rrbapply.gov.in returned HTTP 404 SPA shell and rrb.indianrailways.gov.in timed out on 14/11/2026 and 21/12/2026. Scheduled closing deadline (25/11/2026 23:59 IST) has elapsed; excluded from active listings pending direct official verification.',
       sourceHistory: [
-        'Prior record CEN 08/2026; portal unverified on 14/11/2026 check.'
+        'Prior record CEN 08/2026; portal unreachable on 14/11/2026 and 21/12/2026 checks.'
       ]
     },
     isNew: false
@@ -5402,9 +6022,9 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       verifiedOpeningDate: '05/11/2026',
       verifiedClosingDate: '04/12/2026',
       closingTime: '23:59 IST',
-      verificationReason: 'rrbapply.gov.in returned 404 SPA bundle errors and regional RRB portals timed out during the 14/11/2026 check; excluded from active listings pending direct official verification.',
+      verificationReason: 'Needs verification: rrbapply.gov.in returned HTTP 404 SPA shell and rrb.indianrailways.gov.in timed out on 14/11/2026 and 21/12/2026. Scheduled closing deadline (04/12/2026 23:59 IST) has elapsed; excluded from active listings pending direct official verification.',
       sourceHistory: [
-        'Prior record CEN 09/2026; portal unverified on 14/11/2026 check.'
+        'Prior record CEN 09/2026; portal unreachable on 14/11/2026 and 21/12/2026 checks.'
       ]
     },
     isNew: false
@@ -5450,9 +6070,9 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       verifiedOpeningDate: '10/11/2026',
       verifiedClosingDate: '25/11/2026',
       closingTime: '16:00 IST',
-      verificationReason: 'kashmiruniversity.net timed out (403/connection timeout) during the 14/11/2026 check; requires live portal verification before active display.',
+      verificationReason: 'Needs verification: kashmiruniversity.net timed out during the 14/11/2026 and 21/12/2026 checks. Scheduled closing deadline (25/11/2026 16:00 IST) has elapsed; excluded from active listings pending direct official verification.',
       sourceHistory: [
-        'Prior record dated 09-11-2026; University of Kashmir portal unreachable during 14/11/2026 check.'
+        'Prior record dated 09-11-2026; University of Kashmir portal unreachable during 14/11/2026 and 21/12/2026 checks.'
       ]
     },
     isNew: false
@@ -5849,9 +6469,9 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       verifiedOpeningDate: '07/11/2026',
       verifiedClosingDate: '15/11/2026',
       closingTime: '17:00 IST',
-      verificationReason: 'kashmiruniversity.net was unreachable (403/connection timeout) on 14/11/2026; retained for historical link access and flagged for re-verification.',
+      verificationReason: 'Needs verification: kashmiruniversity.net timed out during the 14/11/2026 and 21/12/2026 checks. Scheduled closing deadline (15/11/2026 17:00 IST) has elapsed; retained for historical link access and excluded from active listings.',
       sourceHistory: [
-        'Prior record released 07/11/2026; kashmiruniversity.net unreachable during 14/11/2026 audit.'
+        'Prior record released 07/11/2026; kashmiruniversity.net unreachable during 14/11/2026 and 21/12/2026 audits.'
       ]
     },
     isNew: false
@@ -5961,6 +6581,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       verificationStatus: 'needs_verification',
       verifiedAt: '08/11/2026',
       lastVerified: '14/11/2026',
+      verificationReason: 'Needs verification: scheduled closing deadline (14/11/2026 23:59 IST) has elapsed; no matching 04/11/2026 exam form PDF found on live cusrinagar.edu.in NotificationListPartial pages 1–2 on 21/12/2026 (dcbd095b92104bba84f67c4fc083891e.pdf on 04/11/2026 was Result Notification No. 469 B.Tech 2nd Sem; Result Notification No. 491 for B.Tech 8th Sem was declared on 11/12/2026). Marked needs_verification and excluded from active listings.',
       officialNotificationUrl: 'https://www.cusrinagar.edu.in',
       officialApplicationUrl: 'https://www.cusrinagar.edu.in',
       advertisementNo: 'CUS/Exam-Form/BTech-8thSem/2026',
@@ -5968,7 +6589,6 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       verifiedOpeningDate: '04/11/2026',
       verifiedClosingDate: '14/11/2026',
       closingTime: '23:59 IST',
-      verificationReason: 'No 04/11/2026 B.Tech 8th Sem Exam Form notice exists in the live cusrinagar.edu.in notification feeds inspected on 14/11/2026 (dcbd095b92104bba84f67c4fc083891e.pdf on 04/11/2026 was Result Notification No. 469 B.Tech 2nd Sem). Marked needs_verification and excluded from active listings.',
       sourceHistory: [
         'Flagged needs_verification on 14/11/2026 after direct inspection of live CUS JSON/HTML notification archives.'
       ]
@@ -6451,13 +7071,13 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       scSt: '₹1,500/- (For Reserved Category Candidates)'
     },
     stage: 'recruitment',
-    updatedAt: '21/11/2026',
+    updatedAt: '21/12/2026',
     verificationStatus: 'verified',
     verification: {
       status: 'verified',
       verificationStatus: 'verified',
       verifiedAt: '21/11/2026',
-      lastVerified: '21/11/2026',
+      lastVerified: '21/12/2026',
       officialNotificationUrl: 'https://www.cusrinagar.edu.in/FolderManager/Notification/c57984ba332c426cb8226e8af66bb39d.pdf',
       amendmentUrls: [
         'https://www.cusrinagar.edu.in/FolderManager/Notification/8d2a4c0d9ad04042b6cdf0a46964132b.pdf'
@@ -6470,10 +7090,11 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       closingTime: '23:55 IST',
       correctionHistory: [
         'Verified directly from official PDF c57984ba332c426cb8226e8af66bb39d.pdf on 14/11/2026: fees corrected to ₹2,000 (General/UR) and ₹1,500 (Reserved), closing time 23:55 IST on 21/11/2026, hard copy due 27/11/2026.',
-        'Verified Extension Notice No. CUS/Advt/2026/6559 (dated 20/11/2026, PDF 8d2a4c0d9ad04042b6cdf0a46964132b.pdf) on 21/11/2026: online application last date extended from 21/11/2026 to 30/11/2026; hard copy submission extended from 27/11/2026 to 07/12/2026.'
+        'Verified Extension Notice No. CUS/Advt/2026/6559 (dated 20/11/2026, PDF 8d2a4c0d9ad04042b6cdf0a46964132b.pdf) on 21/11/2026: online application last date extended from 21/11/2026 to 30/11/2026; hard copy submission extended from 27/11/2026 to 07/12/2026.',
+        'Confirmed closed on 21/12/2026 via live https://jobs.cusrinagar.edu.in/ ("Currently no vacancies are available in the University.").'
       ]
     },
-    isNew: true
+    isNew: false
   },
   // 🎓 KASHMIR UNIVERSITY JUNIOR ACCOUNTS ASSISTANT ANSWER KEY (28 OCTOBER 2026)
   {
@@ -6817,7 +7438,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     verification: {
       status: 'needs_verification',
       verificationStatus: 'needs_verification',
-      verificationReason: 'kashmiruniversity.net was unreachable (403/connection timeout) on 14/11/2026; flagged needs_verification before showing in active open listings.'
+      verificationReason: 'Needs verification: kashmiruniversity.net timed out on 14/11/2026 and 21/12/2026. Scheduled closing deadline (15/11/2026) has elapsed; excluded from active listings pending direct official verification.'
     },
     "isNew": false
   },
@@ -6863,7 +7484,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     "verification": {
       "status": "needs_verification",
       "verificationStatus": "needs_verification",
-      "verificationReason": "joinindianarmy.nic.in timed out during the 14/11/2026 check and lacks verified official PDF URL; flagged needs_verification and excluded from active listings."
+      "verificationReason": "Needs verification: joinindianarmy.nic.in returned socket hang up during the 14/11/2026 and 21/12/2026 checks and lacks a verified official PDF URL. Scheduled closing deadline (18/11/2026) has elapsed; excluded from active listings."
     },
     "isNew": false
   },
@@ -6877,6 +7498,8 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     postDate: '27/10/2026',
     startDate: '30/11/2026',
     lastDate: '29/12/2026',
+    closingTime: '23:59 IST',
+    feeDeadline: '29/12/2026 (23:59 IST)',
     advertisementNo: 'Advt No. 11 of 2026 (Dated: 27.10.2026)',
     recruitmentYear: '2026',
     postType: 'Job',
@@ -6908,20 +7531,26 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
         fee: '₹600 (General) / ₹500 (SC/ST-1/ST-2/EWS/PwBD)'
       }
     ],
+    updatedAt: '21/12/2026',
     verificationStatus: 'verified',
     verification: {
       status: 'verified',
       verificationStatus: 'verified',
       verifiedAt: '14/11/2026',
-      lastVerified: '14/11/2026',
+      lastVerified: '21/12/2026',
       officialNotificationUrl: 'https://jkssb.nic.in/Pdf/Advertisement_11OF2026_27102026.pdf',
+      amendmentUrls: [
+        'https://jkssb.nic.in/Pdf/Instruction_Notice_11OF2026_29112026.pdf'
+      ],
       officialApplicationUrl: 'https://jkssb.nic.in',
       advertisementNo: 'Advt No. 11 of 2026',
       recruitmentYear: '2026',
       verifiedOpeningDate: '30/11/2026',
       verifiedClosingDate: '29/12/2026',
+      closingTime: '23:59 IST',
       sourceHistory: [
-        'Verified directly from official PDF Advertisement_11OF2026_27102026.pdf on 14/11/2026: corrected department split (282 Jal Shakti + 176 PW R&B) and fees (₹600 General / ₹500 SC/ST-1/ST-2/EWS/PwBD).'
+        'Verified directly from official PDF Advertisement_11OF2026_27102026.pdf on 14/11/2026: corrected department split (282 Jal Shakti + 176 PW R&B) and fees (₹600 General / ₹500 SC/ST-1/ST-2/EWS/PwBD).',
+        'Verified Instruction_Notice_11OF2026_29112026.pdf directly on 21/12/2026: confirmed online application & fee deadline 30.11.2026 (12:00 AM) to 29.12.2026 (11:59 PM).'
       ]
     },
     isNew: true
@@ -7115,13 +7744,13 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       'Category & Educational Qualification Certificates in PDF format (maximum 200 KB each)',
       'J&K UT Domicile Certificate and Degree/3-Year Diploma in Mechanical, Aeronautical, Automobile, or Production Engineering'
     ],
-    updatedAt: '04/12/2026',
+    updatedAt: '21/12/2026',
     verificationStatus: 'verified',
     verification: {
       status: 'verified',
       verificationStatus: 'verified',
       verifiedAt: '21/11/2026',
-      lastVerified: '04/12/2026',
+      lastVerified: '21/12/2026',
       officialNotificationUrl: 'https://jkssb.nic.in/Pdf/Advt_notification_10OF2026_21102026.pdf',
       amendmentUrls: [
         'https://jkssb.nic.in/Pdf/Notice_10OF2026_15112026.pdf',
@@ -7137,7 +7766,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       sourceHistory: [
         'Verified direct official PDF Advt_notification_10OF2026_21102026.pdf dated 21/10/2026 on 14/11/2026 (applications originally scheduled 16/11/2026 to 15/12/2026).',
         'Verified official postponement notice Notice_10OF2026_15112026.pdf (dated 15/11/2026) on 16/11/2026.',
-        'Verified Corrigendum_Advt_10OF2026_19112026.pdf (3p, PWD Letter PWD-ADM/122/2021-05 (86549) dated 17.11.2026 & SRO 180 dated 26.05.1997) and Notice_10OF2026_19112026.pdf (5p, fresh dates 23/11/2026–22/12/2026 + Live Face Capture Annexure-A) on 21/11/2026.'
+        'Verified Corrigendum_Advt_10OF2026_19112026.pdf (3p, PWD Letter PWD-ADM/122/2021-05 (86549) dated 17.11.2026 & SRO 180 dated 26.05.1997) and Notice_10OF2026_19112026.pdf (5p, fresh dates 23/11/2026–22/12/2026 + Live Face Capture Annexure-A) on 21/11/2026; re-verified live on 21/12/2026 (closes 22/12/2026 23:59 IST; no further extension on Whatsnew.html).'
       ]
     },
     isNew: true
@@ -7184,7 +7813,7 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     verification: {
       status: 'needs_verification',
       verificationStatus: 'needs_verification',
-      verificationReason: 'kashmiruniversity.net was unreachable (403/connection timeout) on 14/11/2026 and no direct PDF URL was corroborated; flagged needs_verification and excluded from active listings.'
+      verificationReason: 'Needs verification: kashmiruniversity.net timed out on 14/11/2026 and 21/12/2026 and no direct PDF URL was corroborated. Scheduled closing deadline (15/11/2026) has elapsed; excluded from active listings.'
     },
     isNew: false
   },
@@ -7203,13 +7832,13 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
     advertisementNo: 'Advt No. 09 of 2026 (Dated: 01.09.2026) & Extension No. JKSSB-PLAN/6/2025-03 (E-7661495) Dated 27.11.2026',
     recruitmentYear: '2026',
     stage: 'recruitment',
-    updatedAt: '11/12/2026',
+    updatedAt: '21/12/2026',
     verificationStatus: 'verified',
     verification: {
       status: 'verified',
       verificationStatus: 'verified',
       verifiedAt: '04/12/2026',
-      lastVerified: '04/12/2026',
+      lastVerified: '21/12/2026',
       officialNotificationUrl: 'https://jkssb.nic.in/Pdf/ADVT_09OF2026_01092026.pdf',
       officialApplicationUrl: 'https://www.jkssb.nic.in',
       advertisementNo: 'Advt No. 09 of 2026',
@@ -7224,7 +7853,8 @@ const RAW_SARKARI_DATA: SarkariItem[] = [
       ],
       correctionHistory: [
         'Verified Extension Notice No. JKSSB-PLAN/6/2025-03(E-7661495) dated 11/11/2026 directly from jkssb.nic.in PDF (HTTP 200) on 14/11/2026: last date extended from 12/11/2026 to 27/11/2026.',
-        'Verified Extension Notice No. JKSSB-PLAN/6/2025-03 (E-7661495) dated 27/11/2026 directly from jkssb.nic.in PDF (HTTP 200) on 04/12/2026: last date further extended from 27/11/2026 to 04/12/2026.'
+        'Verified Extension Notice No. JKSSB-PLAN/6/2025-03 (E-7661495) dated 27/11/2026 directly from jkssb.nic.in PDF (HTTP 200) on 04/12/2026: last date further extended from 27/11/2026 to 04/12/2026.',
+        'Re-verified directly on 21/12/2026: no further extension beyond 04/12/2026 listed on Whatsnew.html; confirmed closed.'
       ]
     },
     shortInfo: 'Jammu and Kashmir Services Selection Board (JKSSB) has further extended the last date for online applications under Advt No. 09 of 2026 (2,863 Class-IV MTS & Sanitation Worker vacancies) from 27/11/2026 to 04/12/2026 vide Extension Notice dated 27/11/2026.',
