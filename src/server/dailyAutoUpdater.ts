@@ -1,3 +1,5 @@
+import {context, scans, regional, report, publicUrl, setting} from './scanDiagnostics';
+import {noticeDates,isoDay,istDay} from './noticeDates';
 import {
   getDb,
   saveDb,
@@ -652,7 +654,12 @@ async function safeFetchOfficialResource(params: {
   const runtimeCfg = getAutoSyncRuntimeConfig();
   const isCustomFetch = Boolean(params.fetchImpl && params.fetchImpl !== globalThis.fetch);
   const fetchImpl = params.fetchImpl || globalThis.fetch;
+  const ctx=scans.getStore();
+  const army=ctx?.id==='indian-army' && !params.expectBinary;
+  const jar=army?ctx.jar:undefined;
   const maxAttempts = params.maxAttempts ?? runtimeCfg.maxRetries;
+  const budget=setting('CSC_ARMY_BUDGET_MS',30000,3000,120000);
+  let attempted=0;
   const timeoutMs = params.timeoutMs ?? runtimeCfg.timeoutMs;
   const reqMethod = params.method || 'GET';
 
@@ -666,14 +673,19 @@ async function safeFetchOfficialResource(params: {
   let usedFreshSocketRetry = Boolean(params.forceFreshSocket);
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    attempted=attempt;
     let currentUrl = params.url;
+    let exhausted=false;
     let attemptRetryable = true;
 
     try {
       const visited = new Set<string>();
       for (let hop = 0; hop <= 3; hop++) {
-        const key = currentUrl.split('#')[0];
+        if(army && Date.now()-ctx.start>=budget) return {ok:false,finalUrl:currentUrl,attempts:attempt-1,errorCategory:'timeout',error:'Army session budget reached'};
+        const cookie=jar?.getCookieStringSync(currentUrl)||'';
+        const key = currentUrl.split('#')[0]+' '+cookie;
         if (visited.has(key)) {
+          ctx?.trace.push({attempt,hop,url:publicUrl(currentUrl),stop:'redirect_loop'});
           return {ok:false, finalUrl:currentUrl, attempts:attempt, errorCategory:'http_error',
             error:'Redirect loop detected. Check the official source URL.'};
         }
@@ -724,8 +736,12 @@ async function safeFetchOfficialResource(params: {
         }
 
         const useCloseHeader = Boolean(params.forceFreshSocket || attempt >= 2);
+        const cookiesSet:string[]=[];
+        let challengeHeader=false;
         const requestHeaders: Record<string, string> = {
-          'User-Agent': USER_AGENT,
+          'User-Agent': army||ctx?.id.startsWith('rrb-') ? 'Mozilla/5.0 (compatible; CSCDost/7.0; +https://cscdost.com/)' : USER_AGENT,
+          ...(cookie?{Cookie:cookie}:{}),
+          ...(army?{'Upgrade-Insecure-Requests':'1','Cache-Control':'no-cache'}:{}),
           Accept: params.expectBinary
             ? 'application/pdf,application/octet-stream,*/*;q=0.8'
             : 'text/html,application/xhtml+xml,application/json,application/xml;q=0.9,*/*;q=0.8',
@@ -737,9 +753,9 @@ async function safeFetchOfficialResource(params: {
 
         const runNetworkCall = async () => {
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), timeoutMs);
+          const timer = setTimeout(() => controller.abort(), army?Math.min(timeoutMs,Math.max(1,budget-(Date.now()-ctx.start))):timeoutMs);
           try {
-            if (!isCustomFetch && !hasProxy && (params.forceFreshSocket || (attempt >= 2 && lastErrorCategory === 'network'))) {
+            if (!army && !isCustomFetch && !hasProxy && (params.forceFreshSocket || (attempt >= 2 && lastErrorCategory === 'network'))) {
               clearTimeout(timer);
               usedFreshSocketRetry = true;
               const tlsRes = await fetchWithTrustedTls({
@@ -769,8 +785,15 @@ async function safeFetchOfficialResource(params: {
               ...(reqMethod === 'POST' && params.body !== undefined ? { body: params.body } : {}),
               signal: controller.signal,
             });
-            clearTimeout(timer);
             resStatus = res.status;
+            if(jar){
+              challengeHeader=res.headers.get('cf-mitigated')==='challenge';
+              for(const line of res.headers.getSetCookie?.()??[res.headers.get('set-cookie')||'']){
+                const stored=jar.setCookieSync(line,currentUrl,{ignoreError:true});
+                if(stored)cookiesSet.push(stored.key.slice(0,64));
+              }
+            }
+            if(resStatus>=300)await res.body?.cancel().catch(()=>{});
             resLocation = res.headers.get('location');
             resContentType = res.headers.get('content-type') || '';
             resContentLength = Number(res.headers.get('content-length') || '0');
@@ -843,15 +866,16 @@ async function safeFetchOfficialResource(params: {
                 resBuffer = Buffer.from(arrBuf);
               }
             }
-          } catch (innerErr: any) {
+          } finally {
             clearTimeout(timer);
-            throw innerErr;
           }
         };
 
         try {
           await withDomainConcurrencySlot(currentUrl, runNetworkCall);
         } catch (fetchErr: any) {
+          if(ctx && (army||ctx.id.startsWith('rrb-'))&&!params.expectBinary&&ctx.trace.length<48)
+            ctx.trace.push({attempt,hop,url:publicUrl(currentUrl),status:null,error:formatDetailedFetchError(fetchErr,currentUrl,timeoutMs).category});
           if (fetchErr?.__cscCapExceeded || fetchErr?.code === 'ERR_PAYLOAD_TOO_LARGE') {
             return {
               ok: false,
@@ -1033,6 +1057,10 @@ async function safeFetchOfficialResource(params: {
           }
         }
 
+        if(ctx && (army||ctx.id.startsWith('rrb-')&&!params.expectBinary) && ctx.trace.length<48)
+          ctx.trace.push({url:publicUrl(currentUrl),status:resStatus,attempt,hop,cookiesSet,sentCookies:!!cookie,challengeHeader,
+            request:{agent:requestHeaders['User-Agent'],accept:requestHeaders.Accept,language:requestHeaders['Accept-Language']},
+            location:resLocation?publicUrl(resLocation,currentUrl):null,contentType:resContentType.split(';')[0]});
         lastStatus = resStatus;
 
         // Handle 304 Not Modified cleanly for conditional caching (Phase 7)
@@ -1065,6 +1093,7 @@ async function safeFetchOfficialResource(params: {
               error: `HTTP ${resStatus} redirect without Location header`,
             };
           }
+          exhausted=hop===3;
           currentUrl = new URL(resLocation, currentUrl).toString();
           continue;
         }
@@ -1098,6 +1127,7 @@ async function safeFetchOfficialResource(params: {
         }
 
         if (resStatus === 429 || resStatus >= 500) {
+          if(challengeHeader)return {ok:false,finalUrl:currentUrl,status:resStatus,attempts:attempt,restricted:true,errorCategory:'http_restricted',error:'Browser challenge indicated by response header'};
           lastError = `HTTP ${resStatus} (${resStatus === 429 ? 'Rate limited' : 'Remote server error'})`;
           lastErrorCategory = resStatus === 429 ? 'http_restricted' : 'http_error';
           attemptRetryable = true;
@@ -1132,7 +1162,7 @@ async function safeFetchOfficialResource(params: {
           usedFreshSocketRetry,
         };
       }
-      return {
+      if(exhausted) return {
         ok: false,
         status: lastStatus || 302,
         finalUrl: currentUrl,
@@ -1163,7 +1193,7 @@ async function safeFetchOfficialResource(params: {
     ok: false,
     status: lastStatus,
     finalUrl: lastFinalUrl,
-    attempts: maxAttempts,
+    attempts: attempted,
     usedIpv4Fallback,
     usedVerifiedCaChain,
     usedFreshSocketRetry,
@@ -2459,6 +2489,7 @@ export function buildSarkariItemFromCandidate(params: {
     id: slug,
     slug,
     title: candidate.title,
+    ...{verifiedDates:candidate.verifiedDates},
     category: resolvedCategory,
     section,
     type: structuredType,
@@ -2959,6 +2990,7 @@ export async function auditExistingAutoSyncDrafts(options?: {
         classified.stage === 're_registration' || classified.stage === 'correction') &&
       auditRes.classification.canonicalType !== 'general_notice' &&
       auditRes.classification.canonicalType !== 'syllabus';
+    if(draft.lastDate && (isoDay(draft.lastDate)||'')<istDay(new Date()))issues.push('Past or invalid deadline — review before publication');
     if (needsDeadline && !draft.lastDate && !(classified.stage === 'correction' && draft.correctionWindow)) {
       issues.push(`Missing verified closing deadline for ${classified.noticeCategoryLabel}`);
     }
@@ -3278,7 +3310,30 @@ function getNormalizedHostname(rawUrl: string): string {
   }
 }
 
-async function scanSinglePortal(params: {
+async function scanSinglePortal(params:Parameters<typeof scanPortalInner>[0]):Promise<SinglePortalScanOutcome>{
+  const {src,prevHealth:prev,now,runId}=params;
+  const ctx=context(src.id);
+  const army=src.id==='indian-army';
+  const until=(prev as any)?.v7?.openUntil;
+  if(army && prev && Date.parse(until)>+now && !params.dryRun){
+    return {outcome:'failing',updatedHealth:Object.assign({...prev,lastRunId:runId},{v7:{skipped:true,openUntil:until,trace:[]}}),
+      failedLog:{sourceId:src.id,sourceName:src.name,url:src.url,attempts:0,statusCode:prev.lastHttpStatus,
+        error:prev.lastError||'Circuit open',errorCategory:prev.lastErrorCategory},
+      brokenLinks:[],candidates:[],rawDiscoveredCount:0,discoveredNoticeUrls:[]};
+  }
+  return scans.run(ctx,async()=>{
+    const result=await scanPortalInner(params);
+    const health=result.updatedHealth;
+    const open=army && !params.dryRun && health.lastStatus==='failing' &&
+      health.consecutiveFailures>=setting('CSC_ARMY_FAILURES',2,1,10);
+    const {jar,start,...metrics}=ctx;
+    Object.assign(health,{v7:{...metrics,openUntil:params.dryRun?until:open?
+      new Date(+now+setting('CSC_ARMY_COOLDOWN_MIN',60,0,1440)*60000).toISOString():undefined}});
+    return result;
+  });
+}
+
+async function scanPortalInner(params: {
   src: OfficialPortalSource;
   dryRun: boolean;
   now: Date;
@@ -3379,7 +3434,7 @@ async function scanSinglePortal(params: {
 
   const primaryUrls = [src.url, ...(src.additionalUrls || [])];
   const postEndpoints = src.postEndpoints || [];
-  const fallbackUrls = src.fallbackUrls || [];
+  const fallbackUrls = src.id==='indian-army' && process.env.CSC_ARMY_FALLBACK==='0'?[]:src.fallbackUrls || [];
   const primaryNormHost = getNormalizedHostname(src.publicPortalUrl || src.url);
 
   let anyHttp200 = false;
@@ -3508,6 +3563,11 @@ async function scanSinglePortal(params: {
       }
     }
 
+    if(src.group==='rrb_regional' && !isCentralFallback && !isJson){
+      const parsed=regional(bodyText,finalUrl,src);
+      if(parsed.length)extractionMethodUsed='RRB regional DOM';
+      found=[...parsed,...found];
+    }
     if (found.length === 0 && !isJson) {
       if (detectJsRenderedShell(bodyText)) {
         sawJsShell = true;
@@ -3531,6 +3591,8 @@ async function scanSinglePortal(params: {
       if (!seenNoticeUrls.has(item.noticeUrl)) {
         seenNoticeUrls.add(item.noticeUrl);
         rawDiscovered.push(item);
+        if(src.id.startsWith('rrb-'))scans.getStore()?.links.push({
+          url:publicUrl(item.noticeUrl),title:item.title.slice(0,300),central:isCentralFallback||src.id==='rrb-apply'});
         addedCount++;
         if (isCentralFallback) addedFromFallback++;
       }
@@ -3635,7 +3697,7 @@ async function scanSinglePortal(params: {
         allowedHosts,
         maxBytes: MAX_HTML_BYTES,
         expectBinary: false,
-        maxAttempts: primaryMaxAttempts,
+        maxAttempts: src.id==='indian-army'?Math.max(primaryMaxAttempts,2):primaryMaxAttempts,
         timeoutMs: primaryTimeoutMs,
         fetchImpl,
       });
@@ -3707,7 +3769,7 @@ async function scanSinglePortal(params: {
         continue;
       }
       const fbNormHost = getNormalizedHostname(fbUrl);
-      const isSamePortalHostAlias = Boolean(primaryNormHost && fbNormHost && fbNormHost === primaryNormHost);
+      const isSamePortalHostAlias = (src.group==='rrb_regional' && src.additionalUrls?.some(u=>getNormalizedHostname(u)===fbNormHost)) || Boolean(primaryNormHost && fbNormHost && fbNormHost === primaryNormHost);
       const isSharedCentralUrl =
         !isSamePortalHostAlias &&
         Boolean(
@@ -3948,6 +4010,7 @@ async function scanSinglePortal(params: {
       }
       const raw = detailQueue[detailCursor++];
       let fetchedText = raw.snippet || '';
+      let limitedPreview=false;
       let pdfSha256: string | undefined;
       let pdfCreationDate: string | undefined;
       let isImageOnlyPdf = false;
@@ -3972,7 +4035,7 @@ async function scanSinglePortal(params: {
 
       if (shouldFetchDetail) {
         const cachedHttpRecord = normNoticeUrl ? sharedCtx?.httpCache[normNoticeUrl] : undefined;
-        const maxPdfBytes = getAutoSyncMaxPdfBytes();
+        const maxPdfBytes = Math.max(getAutoSyncMaxPdfBytes(),setting('CSC_PDF_PREVIEW_MB',24,10,32)*1048576);
         const loadDetail = () =>
           safeFetchOfficialResource({
             url: raw.noticeUrl,
@@ -3980,7 +4043,7 @@ async function scanSinglePortal(params: {
             maxBytes: raw.isPdfUrl ? maxPdfBytes : MAX_HTML_BYTES,
             expectBinary: raw.isPdfUrl,
             // Re-fetch a failed scan on the next run instead of replaying empty text via HTTP 304.
-            conditionalCache: cachedHttpRecord?.ocrError && !cachedHttpRecord.ocrUsed ? undefined : cachedHttpRecord,
+            conditionalCache: cachedHttpRecord?.ocrError ? undefined : cachedHttpRecord,
             maxAttempts: 2,
             timeoutMs: Math.min(runtimeCfg.timeoutMs, 15_000),
             fetchImpl,
@@ -4013,7 +4076,20 @@ async function scanSinglePortal(params: {
               (detailRes.buffer && detailRes.buffer.subarray(0, 8).toString('latin1').includes('%PDF-'));
 
             if (isPdfResponse && detailRes.buffer) {
-              const parsedPdf = await extractTextAndHashFromPdfBuffer(detailRes.buffer);
+              const large=detailRes.buffer.length>getAutoSyncMaxPdfBytes();
+              limitedPreview=large;
+              const start=Date.now();
+              const limit=large?setting('CSC_PDF_PREVIEW_PAGES',2,1,3):undefined;
+              const parsedPdf = await extractTextAndHashFromPdfBuffer(detailRes.buffer,limit);
+              const url=publicUrl(raw.noticeUrl);
+              scans.getStore()?.pdfs.push({url,elapsedMs:Date.now()-start,confidence:parsedPdf.ocrConfidence??null,
+                method:parsedPdf.extractionMethod,previewLimit:limit,oversized:large,ocr:parsedPdf.metrics??null,
+                pagesProcessed:parsedPdf.metrics?.pagesProcessed??(parsedPdf.extractionMethod==='pdfjs'?Math.min(parsedPdf.pages,limit??15):0)});
+              if(large){
+                sharedCtx?.sharedDetailCache.delete(raw.noticeUrl);
+                brokenLinks.push({sourceId:src.id,sourceName:src.name,title:raw.title,url:raw.noticeUrl,statusCode:200,
+                  errorCategory:'pdf_size_limit',error:parsedPdf.text?'Oversized PDF: limited preview, review whole file':'Oversized PDF: preview unavailable',deferredRetryQueued:false});
+              }else if(parsedPdf.text&&!parsedPdf.ocrError)scans.getStore()?.checked.push(url);
               pdfSha256 = parsedPdf.sha256;
               pdfCreationDate = parsedPdf.pdfCreationDate;
               isImageOnlyPdf = parsedPdf.isImageOnlyPdf;
@@ -4038,7 +4114,7 @@ async function scanSinglePortal(params: {
               fetchedText = stripHtmlToCleanText(detailRes.text).slice(0, 25_000);
             }
 
-            if (sharedCtx && normNoticeUrl && (detailRes.etag || detailRes.lastModified || pdfSha256)) {
+            if (sharedCtx && (detailRes.buffer?.length||0)<=getAutoSyncMaxPdfBytes() && normNoticeUrl && (detailRes.etag || detailRes.lastModified || pdfSha256)) {
               const nextCacheRec: AutoSyncHttpCacheRecord = {
                 url: raw.noticeUrl,
                 etag: detailRes.etag,
@@ -4058,6 +4134,7 @@ async function scanSinglePortal(params: {
             }
           }
         } else if (!detailRes.robotsBlocked && !detailRes.restricted) {
+          if(detailRes.errorCategory==='pdf_size_limit')scans.getStore()?.pdfs.push({url:publicUrl(raw.noticeUrl),oversized:true,skipped:true,pagesProcessed:0,reason:detailRes.error});
           const isTransientRetryable =
             detailRes.errorCategory !== 'pdf_size_limit' &&
             (detailRes.errorCategory === 'network' ||
@@ -4120,6 +4197,11 @@ async function scanSinglePortal(params: {
         now,
       });
 
+      if(limitedPreview){
+        candidate.lastDate=undefined;
+        if(candidate.verifiedDates)Object.assign(candidate.verifiedDates,{selected:null,deadline:null,status:'unverified'});
+      }
+      if(candidate.verifiedDates?.evidence.length)scans.getStore()?.dates.push({url:publicUrl(raw.noticeUrl),...candidate.verifiedDates});
       // Persist newly verified authoritative publication dates so future scans NEVER drift them!
       if (
         sharedCtx &&
@@ -4628,8 +4710,8 @@ async function finalizeAutoSyncRun(params: {
   const loginOnlySources = reconcileLoginOnly(runId, sourceHealth ?? {}, loginLogs);
   const sourcesLoginOnly = Math.max(reportedLoginCount, loginOnlySources.length);
   const {ocrIssues, sizeIssues, brokenLinks} = splitScanDiagnostics(diagnostics);
-  const activePublishMode: AutoSyncPublishMode =
-    settings.publishMode || (settings.autoPublishEnabled ? 'smart_auto_publish' : 'draft_only');
+  // V7 review lock also covers update-in-place and legacy smart settings.
+  const activePublishMode = (settings.publishMode==='paused'?'paused':'draft_only') as AutoSyncPublishMode;
   const oversizedUrls = new Set(sizeIssues.map(b => normalizeOfficialUrl(b.url)).filter(Boolean));
   const brokenLinkUrlSet = new Set(brokenLinks.map((b) => normalizeOfficialUrl(b.url)).filter(Boolean));
 
@@ -5408,6 +5490,10 @@ async function finalizeAutoSyncRun(params: {
     storageMode: 'db.json',
   };
 
+  const prior=priorLiveRuns.find(r=>!r.isPartialRetry);
+  const v7=report(Object.values(sourceHealth||{}).filter(h=>h.lastRunId===runId),
+    {ocrIssues,brokenLinks,sizeIssues},(prior as any)?.v7?.active);
+  Object.assign(runRecord,{v7});
   // Save portal diagnostic health on BOTH live runs and dry runs (dry runs & central fallbacks preserve lastDirectSuccessAt untouched)
   if (sourceHealth) {
     saveAutoSyncSourceHealth(sourceHealth);
@@ -5442,21 +5528,10 @@ async function finalizeAutoSyncRun(params: {
   // Requirement 9: Persistent Admin Dashboard notifications + optional owner WhatsApp alert
   // (Skipped on dry runs so dry runs never spam alerts or pollute unread inbox)
   if (!dryRun) {
-    if (status === 'failed' || nonRestrictedFailures.length > 0) {
-      addAutoSyncNotification({
-        severity: status === 'failed' ? 'error' : 'warning',
-        type: 'scan_failed',
-        title:
-          status === 'failed'
-            ? `Auto-Sync Scan Failed (${nonRestrictedFailures.length} failed, ${sourcesRestricted} restricted)`
-            : `${nonRestrictedFailures.length} Failed • ${sourcesCentralFallback} Central Fallback • ${sourcesRestricted} Restricted • ${sourcesReachableNoNotices} Empty`,
-        message:
-          status === 'failed'
-            ? 'No official portals yielded verified notices during this scan. Every portal preserved its independent last-extracted timestamp for automatic catch-up.'
-            : `${sourcesDirectExtracted} direct + ${sourcesCentralFallback} central fallback out of ${targetSourcesCount} portals. Regional portals on central fallback preserved their direct scan timestamp so zero regional notices are missed.`,
-        runId,
-        details: nonRestrictedFailures.slice(0, 10).map((f) => `${f.sourceName} [${f.errorCategory || 'error'}]: ${f.error}`),
-      });
+    if (!isPartialRetry && v7.changes.length) {
+      addAutoSyncNotification({severity:status==='failed'?'error':v7.changes.every(c=>c.startsWith('Recovered'))?'info':'warning',
+        type:'scan_failed',title:v7.changes.length+' source or document status changes',
+        message:v7.changes.slice(0,3).join(' • '),details:v7.changes,runId});
 
       if (isScheduledAutoTrigger && status === 'failed') {
         dispatchOwnerWhatsAppAlert({
@@ -5496,16 +5571,7 @@ async function finalizeAutoSyncRun(params: {
       }
     }
 
-    if (brokenLinks.length > 0) {
-      addAutoSyncNotification({
-        severity: 'warning',
-        type: 'broken_links',
-        title: `${brokenLinks.length} Broken Official Notice / PDF Link${brokenLinks.length === 1 ? '' : 's'} Detected`,
-        message: 'Some official portal notice or PDF URLs returned HTTP errors or timed out during extraction.',
-        runId,
-        details: brokenLinks.slice(0, 8).map((b) => `${b.sourceName}: ${b.url} (${b.error})`),
-      });
-    }
+
   }
 
   return runRecord;
@@ -6680,6 +6746,7 @@ export async function previewDraftMetadataRepair(
   let analyzedText = [draft.sourceExcerpt, draft.summary, draft.shortInfo].filter(Boolean).join('\n');
   let pdfSha256 = currentMetadata.pdfSha256;
   let pdfCreationDate: string | undefined;
+  let limitedPreview=false;
   let isImageOnlyPdf = Boolean(currentMetadata.isImageOnlyPdf);
   let ocrUsed = Boolean((draft as any).ocrUsed);
   let ocrConfidence: number | undefined;
@@ -6692,7 +6759,7 @@ export async function previewDraftMetadataRepair(
     const res = await safeFetchOfficialResource({
       url: officialUrl,
       allowedHosts,
-      maxBytes: expectPdf ? getAutoSyncMaxPdfBytes() : MAX_HTML_BYTES,
+      maxBytes: expectPdf ? Math.max(getAutoSyncMaxPdfBytes(),setting('CSC_PDF_PREVIEW_MB',24,10,32)*1048576) : MAX_HTML_BYTES,
       expectBinary: expectPdf,
       maxAttempts: 1,
       timeoutMs: 14_000,
@@ -6709,7 +6776,8 @@ export async function previewDraftMetadataRepair(
         (res.buffer && res.buffer.subarray(0, 8).toString('latin1').includes('%PDF-'));
 
       if (isPdfResponse && res.buffer) {
-        const parsed = await extractTextAndHashFromPdfBuffer(res.buffer);
+        limitedPreview=res.buffer.length>getAutoSyncMaxPdfBytes();
+        const parsed = await extractTextAndHashFromPdfBuffer(res.buffer,limitedPreview?setting('CSC_PDF_PREVIEW_PAGES',2,1,3):undefined);
         extractionMethod = parsed.extractionMethod;
         pdfSha256 = parsed.sha256 || pdfSha256;
         pdfCreationDate = parsed.pdfCreationDate;
@@ -6746,6 +6814,7 @@ export async function previewDraftMetadataRepair(
 
   const fields = extractStructuredFieldsFromText(sanitizedTitle, analyzedText);
   const reviewWarnings = noticeReviewWarnings(sanitizedTitle, analyzedText);
+  if(limitedPreview)reviewWarnings.push('Oversized PDF: limited preview only. Review all pages before repair.');
   if (isIbpsInteractivePage(officialUrl)) reviewWarnings.push('Verify a public IBPS notice before repair');
   if (ocrUsed && (ocrConfidence ?? 0) < 85) reviewWarnings.push('Review low-confidence OCR against the original PDF before repair');
   const advtNo = extractAdvertisementNumber(`${sanitizedTitle} ${analyzedText.slice(0, 2500)}`);
@@ -6780,7 +6849,8 @@ export async function previewDraftMetadataRepair(
     documentDate: pubDateInfo.documentDate || currentMetadata.documentDate,
     officialPublicationDate: pubDateInfo.officialPublicationDate || currentMetadata.officialPublicationDate || pubDateInfo.postDate,
     startDate: fields.startDate || currentMetadata.startDate,
-    lastDate: fields.extendedLastDate || fields.lastDate || currentMetadata.lastDate,
+    lastDate: noticeDates(sanitizedTitle+' '+analyzedText,new Date(),limitedPreview||!liveFetchOk?0:isImageOnlyPdf?(ocrUsed?ocrConfidence??0:0):undefined)
+      .deadline?.split('-').reverse().join('/') || currentMetadata.lastDate,
     correctionWindow: fields.correctionWindow || currentMetadata.correctionWindow,
     feeDeadline: fields.feeDeadline || currentMetadata.feeDeadline,
     eventDate: fields.eventDate || currentMetadata.eventDate,
