@@ -19,6 +19,9 @@ interface AdsenseSeoItem {
   category: string;
   publicationStatus: string;
   wordCount: number;
+  holds?: string[];
+  directoryOnly?: boolean;
+  sourceUrl?: string;
   copiedWarning: boolean;
   seoTitlePreview: string;
   seoDescriptionPreview: string;
@@ -82,11 +85,15 @@ interface SourceWarningItem {
 }
 
 interface AdminAdsenseSeoTabProps {
+  onEditPost?: (id:string) => void;
   adminToken?: string;
 }
 
 type FilterBucket =
   | 'all'
+  | 'thin'
+  | 'sources'
+  | 'unpublished'
   | 'ready'
   | 'needs_improvement'
   | 'high_risk'
@@ -100,7 +107,8 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export default function AdminAdsenseSeoTab({ adminToken }: AdminAdsenseSeoTabProps) {
+export default function AdminAdsenseSeoTab({ adminToken, onEditPost }: AdminAdsenseSeoTabProps) {
+  const [protection, setProtection] = useState(false);
   const [items, setItems] = useState<AdsenseSeoItem[]>([]);
   const [sourceWarnings, setSourceWarnings] = useState<SourceWarningItem[]>([]);
   const [readiness, setReadiness] = useState<ReadinessReport | null>(null);
@@ -141,6 +149,7 @@ export default function AdminAdsenseSeoTab({ adminToken }: AdminAdsenseSeoTabPro
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || `HTTP ${res.status}`);
       }
+      setProtection(data.protectionEnabled === true);
       setItems(Array.isArray(data.items) ? data.items : []);
       setSourceWarnings(Array.isArray(data.sourceWarnings) ? data.sourceWarnings : []);
       setReadiness(data.readiness || null);
@@ -209,17 +218,36 @@ export default function AdminAdsenseSeoTab({ adminToken }: AdminAdsenseSeoTabPro
     setEditingItem(null);
   };
 
+  const liveItems = items.filter(i => i.publicationStatus === 'published');
+  const protectedCount = liveItems.filter(i => i.holds?.length).length;
+  const additionalCount = liveItems.filter(i => i.holds?.length && !i.excludeAds).length;
+  const changeProtection = async () => {
+    const msg = protection ? 'Turn off automatic ad protection? Manual exclusions remain.'
+      : 'Disable ads on ' + additionalCount + ' additional published pages and future notices with these risks?';
+    if (!window.confirm(msg)) return;
+    setSavingId('protection');
+    try {
+      const response = await fetch('/api/staff/adsense-seo/protection', {
+        method:'POST',headers:getAuthHeaders({'Content-Type':'application/json'}),
+        body:JSON.stringify({enabled:!protection}),
+      });
+      if (!response.ok) throw new Error('Could not update ad protection.');
+      await fetchReport();
+    } catch (e:any) { setError(e.message); } finally { setSavingId(null); }
+  };
+
   const bucketCounts = useMemo(() => {
     const counts: Record<FilterBucket, number> = {
-      all: items.length,
-      ready: 0,
-      needs_improvement: 0,
-      high_risk: 0,
-      excluded: 0,
-      review_required: 0,
+      all:0,ready:0,needs_improvement:0,high_risk:0,excluded:0,review_required:0,
+      thin:0,sources:0,unpublished:0,
     };
     for (const item of items) {
-      counts[item.readinessBucket] = (counts[item.readinessBucket] || 0) + 1;
+      if (item.publicationStatus !== 'published') { counts.unpublished++; continue; }
+      counts.all++;
+      if (item.wordCount < 250) counts.thin++;
+      if (item.directoryOnly || !item.hasOfficialSource) counts.sources++;
+      if (item.reviewRequired) counts.review_required++;
+      if (item.readinessBucket !== 'review_required') counts[item.readinessBucket]++;
     }
     return counts;
   }, [items]);
@@ -227,7 +255,11 @@ export default function AdminAdsenseSeoTab({ adminToken }: AdminAdsenseSeoTabPro
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return items.filter((item) => {
-      if (filterMode !== 'all' && item.readinessBucket !== filterMode) return false;
+      if ((filterMode === 'unpublished') !== (item.publicationStatus !== 'published')) return false;
+      if (filterMode === 'thin' && item.wordCount >= 250) return false;
+      if (filterMode === 'sources' && item.hasOfficialSource && !item.directoryOnly) return false;
+      if (filterMode === 'review_required' && !item.reviewRequired) return false;
+      if (!['all','unpublished','thin','sources','review_required'].includes(filterMode) && item.readinessBucket !== filterMode) return false;
       if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||
@@ -332,6 +364,17 @@ export default function AdminAdsenseSeoTab({ adminToken }: AdminAdsenseSeoTabPro
           </div>
         </div>
 
+        <div className="rounded-xl border border-slate-200 p-3 bg-slate-50 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs flex-1 min-w-[210px]">
+            <strong>Notice ad protection {protection ? 'on' : 'off'} · {protectedCount} published pages flagged</strong>
+            <p className="mt-1 text-slate-600">Hold ads on short articles, missing or portal-only sources, copied snippets and pending reviews. Manual exclusions stay in place. The 250-word check is an internal guideline.</p>
+            <p className="mt-1 text-slate-600">Filters overlap. The score covers all published notices, including those with ads off.</p>
+          </div>
+          <button type="button" className="bg-slate-900 text-white px-3 py-2 text-xs rounded-lg"
+            disabled={loading || !!savingId || !technicalSeo} onClick={changeProtection}>
+            {protection ? 'Turn off protection' : 'Protect pages (' + additionalCount + ' more)'}
+          </button>
+        </div>
         {/* Documented Readiness Factors */}
         {readiness?.factors && readiness.factors.length > 0 && (
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
@@ -396,10 +439,13 @@ export default function AdminAdsenseSeoTab({ adminToken }: AdminAdsenseSeoTabPro
               className="w-full pl-9 pr-3 py-2 bg-[#F8FAFC] border border-[#CBD5E1] rounded-xl text-xs text-[#111827] focus:outline-none focus:border-[#2563EB]"
             />
           </div>
-          <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl overflow-x-auto">
+          <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl flex-wrap">
             {(
               [
-                { id: 'all', label: `All (${bucketCounts.all})` },
+                { id: 'all', label: `Published (${bucketCounts.all})` },
+                { id: 'thin', label: 'Short (' + bucketCounts.thin + ')' },
+                { id: 'sources', label: 'Sources (' + bucketCounts.sources + ')' },
+                { id: 'unpublished', label: 'Unpublished (' + bucketCounts.unpublished + ')' },
                 { id: 'ready', label: `Ready (${bucketCounts.ready})` },
                 { id: 'needs_improvement', label: `Needs Work (${bucketCounts.needs_improvement})` },
                 { id: 'high_risk', label: `High Risk (${bucketCounts.high_risk})` },
@@ -595,6 +641,10 @@ export default function AdminAdsenseSeoTab({ adminToken }: AdminAdsenseSeoTabPro
                       )}
                     </div>
                     <h3 className="text-sm font-bold text-[#111827] break-words">{item.title}</h3>
+                    {item.sourceUrl && <a className="text-xs text-blue-700 underline" href={item.sourceUrl} target="_blank" rel="noopener noreferrer">
+                      {item.directoryOnly ? 'Authority portal · verify the individual notice' : 'Open listed source'}
+                    </a>}
+                    {protection && !!item.holds?.length && <p className="text-xs text-amber-800">Ads held · {item.holds.join(' · ')}</p>}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -615,6 +665,12 @@ export default function AdminAdsenseSeoTab({ adminToken }: AdminAdsenseSeoTabPro
                       </span>
                     )}
 
+                    {onEditPost && item.publicationStatus === 'published' && (
+                      <button type="button" onClick={() => onEditPost(item.id)}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-blue-50 border border-blue-200 text-blue-800">
+                        Edit article &amp; source
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => openSeoEditor(item)}
@@ -626,7 +682,7 @@ export default function AdminAdsenseSeoTab({ adminToken }: AdminAdsenseSeoTabPro
 
                     <button
                       type="button"
-                      disabled={isBusy}
+                      disabled={isBusy || (protection && !!item.holds?.length)}
                       onClick={() =>
                         updatePageControl(
                           item.id,
@@ -643,7 +699,7 @@ export default function AdminAdsenseSeoTab({ adminToken }: AdminAdsenseSeoTabPro
                       }`}
                     >
                       <Ban className="w-3 h-3" />
-                      <span>{item.excludeAds ? 'Allow Ads' : 'Exclude Ads'}</span>
+                      <span>{protection && item.holds?.length ? 'Ads held' : item.excludeAds ? 'Allow Ads' : 'Exclude Ads'}</span>
                     </button>
 
                     <button

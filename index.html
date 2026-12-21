@@ -540,11 +540,17 @@
            !location.search && !/(admin|staff|track|payment|apply|checkout|receipt|verify-receipt)/i.test(location.hash);
         }
         const initial=eligible();
+        // A new post needs its own server-rendered eligibility decision, even from the homepage.
+        const initialPath=location.pathname;
+        function crossedBoundary(){
+          return eligible()!==initial || (initialPath!==location.pathname &&
+            (/^\/post\//i.test(initialPath)||/^\/post\//i.test(location.pathname)));
+        }
         for(const key of ['pushState','replaceState']){
           const original=history[key];
-          history[key]=function(...args){const result=original.apply(this,args);if(eligible()!==initial)location.reload();return result}
+          history[key]=function(...args){const result=original.apply(this,args);if(crossedBoundary())location.reload();return result}
         }
-        for(const key of ['hashchange','popstate'])addEventListener(key,()=>{if(eligible()!==initial)location.reload()})
+        for(const key of ['hashchange','popstate'])addEventListener(key,()=>{if(crossedBoundary())location.reload()})
         if(initial){
           const ad=document.createElement('script');
           ad.src='https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-3600904217061779';ad.crossOrigin='anonymous';ad.async=true;document.head.append(ad)

@@ -1,3 +1,4 @@
+import { noticePortal } from './data/noticePortals';
 /**
  * Server-Side Semantic Content Renderer for cscdost.com
  * Ensures search crawlers (Googlebot, Bingbot, AdSense crawler), social bots,
@@ -443,7 +444,7 @@ export function renderPostSubstantiveHtml(
       ? `Official ${shortOrg} Notification`
       : `Apply on ${shortOrg} Portal`;
 
-  addAction(primaryActionText, portalUrl);
+  addAction(noticePortal(item.id) === portalUrl ? 'Visit official portal' : primaryActionText, portalUrl);
   if (pdfUrl) {
     addAction(
       effectiveType === 'admit_card'
