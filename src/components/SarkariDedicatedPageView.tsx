@@ -840,7 +840,7 @@ function SarkariLakePostView({
 
           {showDatesSection && (
             <div className="la-body-section">
-              <h2>Important dates{feeNotice ? ' & fee' : ''}</h2>
+              <h2>{dateRows.length ? 'Important dates' : 'Dates and fees'}</h2>
               {dateRows.length > 0 && (
                 <div className="la-table-wrap">
                   <table className="la-table">
@@ -1115,17 +1115,6 @@ function SarkariLakePostView({
             </div>
           )}
 
-          {checklistItems.length > 0 && (
-            <div className="la-body-section">
-              <h2>{checklistTitle}</h2>
-              <ul>
-                {checklistItems.map((doc, idx) => (
-                  <li key={`${doc}-${idx}`}>{doc}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-
           <div className="la-body-section">
             <h2>Applicant suitability</h2>
             <div className="la-two-col">
@@ -1266,16 +1255,8 @@ function SarkariLakePostView({
         href: `/post/${rel.id}`,
       }))}
       stages={stages}
-      checks={
-        checklistItems.length > 0 &&
-        (effectiveType === 'admit_card' ||
-          effectiveType === 'exam' ||
-          effectiveType === 'dv' ||
-          effectiveType === 'application' ||
-          effectiveType === 'admission')
-          ? checklistItems
-          : undefined
-      }
+      checks={checklistItems}
+      checklistTitle={checklistTitle}
     />
   );
 }

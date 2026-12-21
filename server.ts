@@ -6688,6 +6688,16 @@ function buildCompactHomepagePosts(allPublished: SarkariItem[], leanForBootstrap
   if (!leanForBootstrap) {
     allPublished.slice(0, 20).forEach(addItem);
   }
+  // Keep the secondary Classic notice sections in the compact initial payload.
+  const extraCounts = new Map<string, number>();
+  for (const post of feed.verifiedPosts) {
+    const {canonicalType, isProcurementOrVendor} = classifySarkariNotice(post);
+    if (isProcurementOrVendor) continue;
+    const type = post.category === 'syllabus' ? 'syllabus' : post.noticeType === 'date_sheet' ? 'exam_schedule' : canonicalType;
+    if (type !== 'syllabus' && type !== 'exam_schedule') continue;
+    const count = extraCounts.get(type) || 0;
+    if (count < 3) { addItem(post); extraCounts.set(type, count + 1); }
+  }
   // Ensure form articles (e.g. CBDC Ration Card PDF) are always included in the homepage feed
   allPublished.filter((p) => Boolean(p.formArticle)).forEach(addItem);
   return Array.from(picked.values());
@@ -11374,6 +11384,10 @@ ${JSON.stringify(breadcrumbLd, null, 2)}
       /<\/body>/i,
       () => `    <script id="__CSC_INITIAL_DATA__" type="application/json">${serialized}</script>\n  </body>`
     );
+  }
+
+  if (initialBootstrapData?.route === 'home' || initialBootstrapData?.route === 'post') {
+    html = html.replace(/<meta name="viewport" content="[^"]*"/i, '<meta name="viewport" content="width=720"');
   }
 
   // Inject server-rendered semantic HTML into <div id="root"></div> for crawlers & initial HTML visibility;

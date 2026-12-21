@@ -1,5 +1,7 @@
 import React, { useState, useEffect, lazy, Suspense } from 'react';
-import LiveTickerBar from './components/LiveTickerBar';
+import { ClassicHeader, ClassicBoard } from './components/ClassicPortal';
+import { usePublicAlertsConfig } from './components/ui/AlertsBox';
+import { AdSlot } from './components/ui/AdSlot';
 import Navbar from './components/Navbar';
 import MobileBottomNav, { BottomNavTab } from './components/MobileBottomNav';
 import type { PolicyTab } from './components/PrivacyPolicyModal';
@@ -20,7 +22,6 @@ import {
 } from './utils/whatsappFormatter';
 import { Share2, X, MessageCircle, Copy, Check } from 'lucide-react';
 
-import PortalHomepage from './components/PortalHomepage';
 import Footer from './components/Footer';
 
 // Route-Level & Component-Level Lazy Loading (Code Splitting for non-homepage routes & heavy tools)
@@ -142,6 +143,17 @@ const FALLBACK_SETTINGS: WebsiteSettings = {
   seoDescription: "CSC DOST (www.cscdost.com) - Authorized CSC E-Governance and Digital Services Portal. Apply for PAN, Aadhaar updates, Ayushman Bharat card, Voter ID, and digital services.",
   seoKeywords: "cscdost, CSC DOST, cscdost.com, www.cscdost.com, cyber cafe, CSC center, PAN card application, Aadhaar update, online form filling, printing"
 };
+
+function ClassicHome() {
+  const posts = useSyncedSarkariPosts(false, { mode: 'homepage' });
+  const alerts = usePublicAlertsConfig();
+  return (
+    <>
+      <ClassicBoard posts={posts} whatsapp={alerts.whatsappUrl} telegram={alerts.telegramUrl} />
+      <AdSlot />
+    </>
+  );
+}
 
 export default function App() {
   const initialBootstrap = getInitialBootstrapData();
@@ -1488,6 +1500,11 @@ export default function App() {
     !categoryView &&
     activeSchemeId === null;
 
+  const classic = isHomepageView || Boolean(activeJobPost || loadingPostSlug);
+  React.useLayoutEffect(() => {
+    const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+    if (viewport) viewport.content = classic ? 'width=720' : 'width=device-width, initial-scale=1.0, viewport-fit=cover';
+  }, [classic]);
   const calcSearchParams = new URLSearchParams(
     routeSearch || (typeof window !== 'undefined' ? window.location.search : '')
   );
@@ -1532,18 +1549,17 @@ export default function App() {
     >
       <div
         className={
+          classic ? 'cd-site bg-white w-full min-h-screen flex flex-col relative' :
           isAdminView || activeJobPost || isCategoryListingView
             ? 'w-full min-h-screen flex flex-col justify-between relative overflow-x-clip'
             : 'max-w-[480px] sm:max-w-[720px] lg:max-w-none w-full mx-auto min-h-screen bg-[#F4F6FB] dark:bg-[#0B1120] text-[#101A36] dark:text-[#F1F5F9] text-[14px] flex flex-col justify-between shadow-[0_0_32px_rgba(16,26,54,0.12)] lg:shadow-none relative overflow-x-clip'
         }
       >
-        {/* Top LIVE Ticker Bar (Homepage) */}
-        {isHomepageView && (
-          <LiveTickerBar posts={syncedPosts} onOpenPost={handleOpenJobPage} />
-        )}
-
-        {/* Top Sticky Header */}
-        {!isAdminView && !isApplyView && !isTrackView && verifyReceiptToken === null && (
+        {classic && <ClassicHeader unread={unreadNotificationCount} onAlerts={() => {
+          setIsNotificationCenterOpen(true);
+          refreshUnreadCount();
+        }} />}
+        {!classic && !isAdminView && !isApplyView && !isTrackView && verifyReceiptToken === null && (
           <Navbar
             cafeName={settings.cafeName}
             currentPath={currentNavPath}
@@ -1886,20 +1902,7 @@ export default function App() {
             </div>
           )
         ) : (
-          /* MOBILE-FIRST CSC DOST HOMEPAGE (Eagerly rendered synchronously on first commit — zero Footer CLS) */
-          <div className="space-y-0 w-full">
-            <PortalHomepage
-              onOpenJob={handleOpenJobPage}
-              onOpenService={handleOpenServicePage}
-              onApplyService={handleServiceSelect}
-              onOpenGuide={(guideId) => handleOpenSchemePage(guideId)}
-              onOpenTrack={() => handleOpenTrackPage()}
-              onOpenLegal={openLegalModal}
-              onNavigateRoute={(route) => navigateToPath(route)}
-              publishedGuides={publishedGuides}
-              services={mergedServices}
-            />
-          </div>
+          <ClassicHome />
         )}
       </main>
 
@@ -2076,7 +2079,7 @@ export default function App() {
       )}
 
       {/* Fixed Mobile Bottom Navigation Bar (hidden on category listing pages with their own fixed bar) */}
-      {!isAdminView && !activeJobPost && !isCategoryListingView && (
+      {!classic && !isAdminView && !activeJobPost && !isCategoryListingView && (
         <MobileBottomNav
           activeTab={activeBottomTab}
           onNavigate={handleBottomNavNavigate}
