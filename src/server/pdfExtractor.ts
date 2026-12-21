@@ -1,3 +1,5 @@
+import {noticeDates} from './noticeDates';
+import {reader,readPages} from './pageOcr';
 import crypto from 'crypto';
 import zlib from 'zlib';
 import { execFileSync } from 'child_process';
@@ -67,6 +69,7 @@ export interface RawDiscoveredNotice {
 }
 
 export interface ExtractedNoticeCandidate {
+  verifiedDates?:ReturnType<typeof noticeDates>;
   sourceId: string;
   sourceName: string;
   org: string;
@@ -526,7 +529,7 @@ export function inferUpperBoundHistoricalDateMs(text: string): number | undefine
 const MAX_PDF_PARSE_PAGES = 15;
 const MAX_OCR_PAGES = 3;
 const PDF_PARSE_TIMEOUT_MS = 12_000;
-const OCR_TIMEOUT_MS = 35_000;
+
 const MAX_CONCURRENT_PDF_PARSES = 2;
 
 let activePdfParses = 0;
@@ -726,6 +729,7 @@ async function extractEmbeddedImagesFromPdfStreams(buffer: Buffer, maxImages = M
 }
 
 export interface MultiLangOcrResult {
+  metrics?:Awaited<ReturnType<typeof readPages>>["metrics"];
   text?: string;
   confidence?: number;
   languages: string[];
@@ -740,7 +744,7 @@ export interface MultiLangOcrResult {
  * 2. Recognize text via native `tesseract` (`-l eng+hin+urd`) -> local offline `tesseract.js` (`@tesseract.js-data/*`).
  * 3. Enforce bounded concurrency, strict timeouts, and confidence/readability validation.
  */
-export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiLangOcrResult> {
+export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer,pageLimit=MAX_OCR_PAGES,preview=false): Promise<MultiLangOcrResult> {
   let tmpDir = '';
   try {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'csc-pdf-ocr-'));
@@ -753,7 +757,7 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
     if (isPdftoppmAvailable()) {
       try {
         const imgPrefix = path.join(tmpDir, 'page');
-        execFileSync('pdftoppm', ['-png', '-r', '150', '-f', '1', '-l', String(MAX_OCR_PAGES), pdfPath, imgPrefix], {
+        execFileSync('pdftoppm', ['-png', '-r', '300', '-scale-to','3508', '-f', '1', '-l', String(pageLimit), pdfPath, imgPrefix], {
           stdio: 'ignore',
           timeout: 12_000,
         });
@@ -761,7 +765,7 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
           .readdirSync(tmpDir)
           .filter((f) => f.startsWith('page') && f.endsWith('.png'))
           .sort()
-          .slice(0, MAX_OCR_PAGES)
+          .slice(0, pageLimit)
           .map((f) => fs.readFileSync(path.join(tmpDir, f)));
       } catch {
         imageBuffers = [];
@@ -780,9 +784,9 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
             '-dNOPAUSE',
             '-q',
             '-sDEVICE=png16m',
-            '-r150',
+            '-r300','-dFIXEDMEDIA','-dPDFFitPage','-sPAPERSIZE=a4',
             '-dFirstPage=1',
-            `-dLastPage=${MAX_OCR_PAGES}`,
+            `-dLastPage=${pageLimit}`,
             `-sOutputFile=${outPattern}`,
             pdfPath,
           ],
@@ -792,7 +796,7 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
           .readdirSync(tmpDir)
           .filter((f) => f.startsWith('gs-page-') && f.endsWith('.png'))
           .sort()
-          .slice(0, MAX_OCR_PAGES)
+          .slice(0, pageLimit)
           .map((f) => fs.readFileSync(path.join(tmpDir, f)));
       } catch {
         imageBuffers = [];
@@ -801,7 +805,7 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
 
     // Step 1C: Pure-Node fallback extracting embedded JPEG / Flate image streams directly
     if (imageBuffers.length === 0) {
-      imageBuffers = await extractEmbeddedImagesFromPdfStreams(buffer, MAX_OCR_PAGES);
+      if(!preview)imageBuffers = await extractEmbeddedImagesFromPdfStreams(buffer, pageLimit);
     }
 
     if (imageBuffers.length === 0) {
@@ -812,144 +816,12 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
       };
     }
 
-    // Limit decompressed inputs, improve contrast and retain the original on preprocessing failure.
-    for (let i = 0; i < imageBuffers.length; i++) {
-      try {
-        const sharp = (await import('sharp')).default;
-        imageBuffers[i] = await sharp(imageBuffers[i], {limitInputPixels: 18000000})
-          .rotate().resize({width:2000,height:2600,fit:'inside',withoutEnlargement:true})
-          .greyscale().normalize().sharpen({sigma:1}).png().toBuffer();
-      } catch { /* Original image remains available for OCR. */ }
-    }
-    // Step 2A: Try native `tesseract` binary if installed on server
-    const nativeLangs = getNativeTesseractLanguages();
-    if (nativeLangs.length > 0) {
-      const ocrTexts: string[] = [];
-      const scores: number[] = [];
-      for (let idx = 0; idx < imageBuffers.length; idx++) {
-        const imgFile = path.join(tmpDir, `ocr-in-${idx}.img`);
-        fs.writeFileSync(imgFile, imageBuffers[idx]);
-        try {
-          const out = execFileSync(
-            'tesseract',
-            [imgFile, 'stdout', '-l', nativeLangs.join('+'), '--psm', '6', 'tsv'],
-            {
-              encoding: 'utf8',
-              timeout: 12_000,
-              stdio: ['ignore', 'pipe', 'ignore'],
-            }
-          );
-          for (const line of out.split(/\r?\n/)) {
-            const row=line.split('\t');
-            const score=Number(row[10]);
-            if (row[0] === '5' && row[11]?.trim() && Number.isFinite(score) && score >= 0) {
-              scores.push(score);
-              ocrTexts.push(row[11].trim());
-            }
-          }
-        } catch {
-          // Continue to next page or fallback to tesseract.js
-        }
-      }
-      const combinedNative = ocrTexts.join(' ').replace(/\s+/g, ' ').trim();
-      const nativeScore = Math.round(scores.reduce((a,b)=>a+b,0) / Math.max(1,scores.length));
-      if (nativeScore >= 80 && isReadableExtractedText(combinedNative)) {
-        return {
-          text: combinedNative.slice(0, 25_000),
-          confidence: nativeScore,
-          languages: nativeLangs,
-          used: true,
-        };
-      }
-    }
-
-    // Step 2B: Pure-JS offline `tesseract.js` using installed `@tesseract.js-data/{eng,hin,urd}`
-    const localData = prepareLocalTesseractJsLangDir();
-    if (localData.langs.length === 0) {
-      return {
-        languages: [],
-        used: false,
-        error: 'No OCR language training packs available on server',
-      };
-    }
-
-    const { createWorker } = await import('tesseract.js');
-    const retryUntil = Date.now() + OCR_TIMEOUT_MS / 2;
-    let expired = false;
-    let activeWorker: { terminate: () => Promise<unknown> } | undefined;
-    const ocrRun = withTimeoutGuard(
-      (async () => {
-        const worker = await createWorker(localData.langs, 1, {
-          langPath: localData.dir,
-          cacheMethod: 'none',
-          logger: () => {},
-        });
-        try {
-          activeWorker = worker;
-          if (expired) throw new Error('OCR budget elapsed');
-          const pageTexts: string[] = [];
-          const confidences: number[] = [];
-          for (const imgBuf of imageBuffers) {
-            if (expired) throw new Error('OCR budget elapsed');
-            const res = await worker.recognize(imgBuf);
-            let txt = String(res?.data?.text || '').trim();
-            let conf = Number(res?.data?.confidence ?? 0);
-            // One alternate layout pass for sparse tables within the original time budget.
-            if (conf < 80 && Date.now() < retryUntil) {
-              try {
-                const alt = await worker.recognize(imgBuf, {tessedit_pageseg_mode: '11'} as any);
-                const altText = String(alt.data.text || '').trim();
-                const score = Number(alt.data.confidence);
-                if (score > conf && altText.length >= txt.length * 0.9 && isReadableExtractedText(altText)) {
-                  txt = altText;
-                  conf = score;
-                }
-              } catch { /* Keep the first reading and the normal review threshold. */ }
-            }
-            if (txt) {
-              pageTexts.push(txt);
-            }
-            confidences.push(txt && Number.isFinite(conf) ? conf : 0);
-          }
-          const avgConf =
-            confidences.length > 0
-              ? Math.round(confidences.reduce((a, b) => a + b, 0) / confidences.length)
-              : 0;
-          return {
-            text: pageTexts.join('\n').replace(/\s+/g, ' ').trim(),
-            confidence: avgConf,
-          };
-        } finally {
-          activeWorker = undefined;
-          await worker.terminate().catch(() => {});
-        }
-      })(),
-      OCR_TIMEOUT_MS,
-      'Multi-language OCR'
-    );
-
-    const jsRes = await ocrRun.catch(err => {
-      expired = true;
-      void activeWorker?.terminate().catch(() => {});
-      throw err;
-    });
-    if (jsRes.confidence >= 80 && jsRes.text && isReadableExtractedText(jsRes.text)) {
-      return {
-        text: jsRes.text.slice(0, 25_000),
-        confidence: jsRes.confidence,
-        languages: localData.langs,
-        used: true,
-      };
-    }
-
-    return {
-      confidence: jsRes.confidence,
-      languages: localData.langs,
-      used: false,
-      error: jsRes.text
-        ? `OCR output had low readability or confidence (${jsRes.confidence || 0}%)`
-        : 'OCR returned empty text from scanned PDF pages',
-    };
+    const native=getNativeTesseractLanguages();
+    const languages=native.length?native:prepareLocalTesseractJsLangDir().langs;
+    const result=await readPages(imageBuffers,reader(tmpDir,native,prepareLocalTesseractJsLangDir));
+    const used=result.confidence>=80 && isReadableExtractedText(result.text);
+    return {...result,languages,used,text:used?result.text:undefined,
+      error:used?undefined:'Incomplete or low-confidence OCR ('+result.confidence+'%)'};
   } catch (err: any) {
     return {
       languages: [],
@@ -966,6 +838,7 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer): Promise<MultiL
 }
 
 export interface PdfExtractionResult {
+  metrics?:Awaited<ReturnType<typeof readPages>>["metrics"];
   sha256: string;
   text: string;
   pages: number;
@@ -987,7 +860,7 @@ export interface PdfExtractionResult {
  * - Automatically falls back to multi-language OCR (`eng`, `hin`, `urd`) on image-only/scanned PDFs.
  */
 export async function extractTextAndHashFromPdfBuffer(
-  buffer: Buffer
+  buffer: Buffer, previewPages?: number
 ): Promise<PdfExtractionResult> {
   return withPdfExtractionSlot(async () => {
     const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
@@ -1040,7 +913,7 @@ export async function extractTextAndHashFromPdfBuffer(
             const doc = await loadingTask.promise;
             try {
               detectedPages = doc.numPages || 1;
-              const maxPages = Math.min(detectedPages, MAX_PDF_PARSE_PAGES);
+              const maxPages = Math.min(detectedPages, previewPages??MAX_PDF_PARSE_PAGES);
               const chunks: string[] = [];
               for (let p = 1; p <= maxPages; p++) {
                 const page = await doc.getPage(p);
@@ -1081,7 +954,7 @@ export async function extractTextAndHashFromPdfBuffer(
     }
 
     // Attempt 2: Pure-Node PDF FlateDecode + STRICT BT..ET text operator extractor
-    try {
+    if(!previewPages)try {
       const extractedParts: string[] = [];
       const streamRegex = /stream(?:\r?\n|\r)([\s\S]*?)(?:\r?\n)?endstream/g;
       let match: RegExpExecArray | null;
@@ -1136,7 +1009,7 @@ export async function extractTextAndHashFromPdfBuffer(
     }
 
     // Attempt 3: Image-only / scanned PDF detected — run multi-language OCR (English, Hindi, Urdu)
-    const ocrResult = await tryMultiLangOcrOnPdfBuffer(buffer);
+    const ocrResult = await tryMultiLangOcrOnPdfBuffer(buffer,previewPages,!!previewPages);
     if (ocrResult.used && ocrResult.text) {
       return {
         sha256,
@@ -1146,7 +1019,7 @@ export async function extractTextAndHashFromPdfBuffer(
         pdfModDate,
         isImageOnlyPdf: true,
         ocrUsed: true,
-        ocrConfidence: ocrResult.confidence,
+        ocrConfidence: ocrResult.confidence, metrics:ocrResult.metrics,
         ocrLanguages: ocrResult.languages,
         extractionMethod: 'ocr',
       };
@@ -1160,7 +1033,7 @@ export async function extractTextAndHashFromPdfBuffer(
       pdfModDate,
       isImageOnlyPdf: true,
       ocrUsed: false,
-      ocrConfidence: ocrResult.confidence,
+      ocrConfidence: ocrResult.confidence, metrics:ocrResult.metrics,
       ocrLanguages: ocrResult.languages,
       ocrError: ocrResult.error || 'Source PDF appears scanned/image-only and OCR could not verify text',
       extractionMethod: 'image_only_no_ocr',
@@ -1642,6 +1515,9 @@ export function buildExtractedNoticeCandidate(params: {
   const examYear = extractExamYear(cleanTitle, cleanBody, postDate);
   const examSession = extractExamSession(cleanTitle, cleanBody);
   const fields = extractStructuredFieldsFromText(cleanTitle, cleanBody);
+  const verifiedDates=noticeDates(cleanTitle+' '+cleanBody,params.now,
+    isImageOnlyPdf||ocrUsed?(ocrUsed&&!ocrError?ocrConfidence??0:0):undefined);
+  fields.lastDate=verifiedDates.deadline?.split('-').reverse().join('/');
 
   const uncertainReasons: string[] = [];
   let confidence = 60;
@@ -1780,6 +1656,7 @@ export function buildExtractedNoticeCandidate(params: {
     ocrLanguages,
     ocrError,
     startDate: fields.startDate,
+    verifiedDates,
     lastDate: fields.lastDate,
     eventDate: fields.eventDate,
     feeDeadline: fields.feeDeadline,

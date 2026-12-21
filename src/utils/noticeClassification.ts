@@ -30,6 +30,8 @@ export type CanonicalNoticeType =
   | 'result'
   | 'answer_key'
   | 'exam_schedule'
+  | 'exam_instructions'
+  | 'typing_skill_test'
   | 'exam_city'
   | 'exam_centre'
   | 'correction'
@@ -544,6 +546,25 @@ export function classifySarkariNotice(input: NoticeClassificationInput): NoticeC
   // 2. EXAMINATION CENTRE / CENTRE SHIFT NOTICES (NEVER Admit Cards!)
   // -------------------------------------------------------------------------
   const titleHasAdmitCard = ADMIT_CARD_RELEASE_RE.test(titleLower);
+  const applicationAction = /\b(?:apply\s+online|application\s+forms?|applications?\s+(?:are\s+)?invited|registration\s+(?:open|for)|last\s+date\s+to\s+apply|recruitment\s+(?:notification|advertisement))\b/i.test(titleLower);
+  const assessment = /\b(?:answer\s*keys?|results?|selection\s+list|response\s+sheets?|shortlisted)\b/i.test(titleLower);
+  const typing = /\b(?:typing|stenograph(?:er|y)|skill\s+test)\b/i.test(titleLower) &&
+    /\b(?:held|conducted|scheduled|schedule|time\s*table|test\s+date|stenographer\s+(?:skill\s+test\s+)?examination|typing\s+(?:and|&)\s+stenographer|date\s+of\s+skill|reschedul\w+)\b/i.test(titleLower);
+  const instructions = /\b(?:instructions?|guidelines?)\b/i.test(titleLower) &&
+    /\b(?:appearing|omr|examination hall|exam day|reporting time)\b/i.test(titleLower);
+  const centre = /\b(?:exam(?:ination)?|test)\s+(?:centre|center|venue)\b/i.test(titleLower);
+  if (!titleHasAdmitCard && !assessment && !applicationAction && (typing || instructions || centre)) {
+    return {
+      canonicalType:centre?'exam_centre':typing?'typing_skill_test':'exam_instructions',
+      stage:typing && !centre?'date_sheet':'examination', noticeType:'date_sheet', structuredType:'exam',
+      recommendedCategory:resolveAuthorityCategory(input),
+      noticeCategoryLabel:centre?'Examination Centre Notice':typing?'Examination Schedule':'Important Notice',
+      postType:typing && !centre?'Exam Schedule':'Exam Notice',
+      isGenuineAdmitCard:false,isGenuineResult:false,isGenuineAnswerKey:false,isAmbiguous:false,
+      classificationReason:centre?'Examination venue notice':typing?'Typing or skill test schedule':'Exam-day instructions',
+      isAmendmentOrExtension,
+    };
+  }
   if (EXAM_CENTRE_NOTICE_RE.test(titleLower) && !titleHasAdmitCard) {
     return {
       canonicalType: 'exam_centre',
