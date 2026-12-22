@@ -1,3 +1,5 @@
+import {AdminClassicMenu, ConsoleBrand, staffLabel} from './AdminClassicMenu';
+import './adminClassic.css';
 import React, { Suspense, useState, useEffect, useRef, useMemo } from 'react';
 import { db, auth } from '../lib/firebase';
 import {
@@ -195,15 +197,24 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
   const [activeNav, setActiveNav] = useState<NavSectionId>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
-  const [sidebarGroupsOpen, setSidebarGroupsOpen] = useState<Record<string, boolean>>({
-    customer: true,
-    finance: true,
-    content: true,
-    automation: true,
-    seo: true,
-    operations: true,
-    system: true,
-  });
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const menuPanel = useRef<HTMLElement>(null);
+  useEffect(()=>{
+    const desktop = window.matchMedia('(min-width: 1024px)');
+    const resize=()=>{if(desktop.matches)setMobileSidebarOpen(false)};
+    desktop.addEventListener('change',resize);
+    return ()=>desktop.removeEventListener('change',resize);
+  },[]);
+  useEffect(()=>{
+    if(!mobileSidebarOpen || !isAuthenticated)return;
+    const previous=document.body.style.overflow;
+    document.body.style.overflow='hidden';
+    menuPanel.current?.querySelector<HTMLButtonElement>('[title="Close navigation"]')?.focus();
+    return ()=>{
+      document.body.style.overflow=previous;
+      menuButton.current?.focus({preventScroll:true});
+    };
+  },[mobileSidebarOpen,isAuthenticated]);
   const [overviewSummary, setOverviewSummary] = useState<{
     publishedArticles: number;
     draftArticles: number;
@@ -395,6 +406,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
   const handleSelectNav = (navId: NavSectionId) => {
     setAuditEditId('');
     setActiveNav(navId);
+    window.scrollTo({top:0,behavior:'instant'});
     setMobileSidebarOpen(false);
     setCurrentPage(1);
 
@@ -432,9 +444,12 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        globalSearchInputRef.current?.focus();
+        if(mobileSidebarOpen)menuPanel.current?.querySelector('input')?.focus();
+        else if(window.matchMedia('(max-width: 767px)').matches && isAuthenticated)setMobileSidebarOpen(true);
+        else globalSearchInputRef.current?.focus();
       } else if (e.key === 'Escape') {
-        if (selectedDocPreview) {
+        if(mobileSidebarOpen)setMobileSidebarOpen(false);
+        else if (selectedDocPreview) {
           setSelectedDocPreview(null);
         } else if (uploadModalApp) {
           setUploadModalApp(null);
@@ -453,7 +468,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedDocPreview, uploadModalApp, showGetformModal, drawerAppId, drawerNoteDirty, openRowMenuId, profileMenuOpen, notificationsOpen]);
+  }, [mobileSidebarOpen,isAuthenticated,selectedDocPreview, uploadModalApp, showGetformModal, drawerAppId, drawerNoteDirty, openRowMenuId, profileMenuOpen, notificationsOpen]);
 
   // Active drawer application object (always live-synced with `applications`)
   const selectedDrawerApp = useMemo(() => {
@@ -2423,7 +2438,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
     }
     if (st.includes('approved') || st.includes('process') || st.includes('under') || st.includes('verif')) {
       return (
-        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-[#2563EB] border border-blue-200">
+        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-blue-50 text-[#891337] border border-blue-200">
           <span className="w-1.5 h-1.5 rounded-full bg-[#2563EB]" />
           Under Process
         </span>
@@ -2561,19 +2576,15 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
   // ============================================================================
   if (!isAuthenticated) {
     return (
-      <div className="min-h-screen bg-white md:bg-[#F6F8FC] flex flex-col justify-center items-center px-0 py-0 md:px-4 md:py-12">
+      <div className="ac-admin ac-login min-h-screen bg-white md:bg-[#F6F8FC] flex flex-col justify-center items-center px-0 py-0 md:px-4 md:py-12">
         <div className="w-full max-w-md bg-white border-0 md:border md:border-[#E2E8F0] rounded-none md:rounded-2xl shadow-none md:shadow-lg px-4 py-8 sm:p-8 space-y-6">
-          {/* Brand Header */}
-          <div className="text-center space-y-2">
-            <div className="w-12 h-12 bg-[#101B35] text-white rounded-xl flex items-center justify-center mx-auto shadow-sm">
-              <ShieldCheck className="w-6 h-6 text-[#2563EB]" />
-            </div>
-            <h1 className="text-xl font-bold text-[#111827] tracking-tight">
-              CSC DOST Staff Console
-            </h1>
-            <p className="text-xs text-[#64748B]">
-              Sign in with authorized operator credentials to manage applications and documents.
-            </p>
+          <div className="ac-welcome">
+            <ConsoleBrand/>
+            <div><strong>CSC DOST</strong><span>STAFF CONSOLE</span></div>
+          </div>
+          <div className="text-center">
+            <h1 className="text-xl font-bold text-[#111827]">Staff sign in</h1>
+            <p className="mt-1 text-sm text-slate-600">Use your authorized operator account.</p>
           </div>
 
           {loginError && (
@@ -2599,7 +2610,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                   placeholder="Enter staff username"
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
-                  className="w-full pl-10 pr-4 py-2.5 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] transition-all"
+                  className="w-full pl-10 pr-4 py-2.5 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#891337]/20 focus:border-[#891337] transition-all"
                 />
               </div>
             </div>
@@ -2617,7 +2628,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                   placeholder="Enter staff password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  className="w-full pl-10 pr-4 py-2.5 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 focus:border-[#2563EB] transition-all"
+                  className="w-full pl-10 pr-4 py-2.5 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:ring-2 focus:ring-[#891337]/20 focus:border-[#891337] transition-all"
                 />
               </div>
             </div>
@@ -2625,7 +2636,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
             <button
               type="submit"
               disabled={authLoading}
-              className="w-full py-2.5 px-4 bg-[#2563EB] hover:bg-blue-700 text-white font-semibold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              className="w-full py-2.5 px-4 bg-[#891337] hover:bg-[#670e2b] text-white font-semibold text-xs rounded-xl shadow-xs transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
             >
               <Lock className="w-4 h-4" />
               <span>{authLoading ? 'Authenticating...' : 'Sign In to Staff Console'}</span>
@@ -2650,7 +2661,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
   // Resolved Authenticated Staff Name
   const authenticatedStaffLabel = firebaseUser?.email
     ? firebaseUser.email
-    : `${staffDisplayName} (Staff Admin)`;
+    : staffLabel(staffDisplayName);
 
   // Collapsible Sidebar Domain Groups
   type SidebarNavItem = { id: NavSectionId; label: string; icon: any; count?: number; badgeColor?: string };
@@ -2734,7 +2745,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
   // ENTERPRISE DASHBOARD SHELL
   // ============================================================================
   return (
-    <div className="min-h-screen bg-[#F6F8FC] text-[#111827] flex font-sans antialiased selection:bg-[#2563EB] selection:text-white">
+    <div className="ac-admin min-h-screen bg-[#F6F8FC] text-[#111827] flex font-sans antialiased selection:bg-[#2563EB] selection:text-white">
       {/* Mobile Sidebar Backdrop */}
       {mobileSidebarOpen && (
         <div
@@ -2746,123 +2757,25 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
       {/* ==================================================================== */}
       {/* 1. COLLAPSIBLE LEFT SIDEBAR (#0B1F3A) */}
       {/* ==================================================================== */}
-      <aside
+      <aside id="staff-menu" ref={menuPanel}
+        role={mobileSidebarOpen?'dialog':undefined}
+        aria-modal={mobileSidebarOpen || undefined}
         aria-label="Staff Navigation Sidebar"
-        className={`fixed inset-y-0 left-0 z-50 bg-[#0B1F3A] text-white flex flex-col border-r border-white/10 transition-all duration-200 select-none ${
-          sidebarCollapsed ? 'lg:w-[72px]' : 'lg:w-[258px]'
-        } ${
-          mobileSidebarOpen ? 'translate-x-0 w-[264px]' : '-translate-x-full lg:translate-x-0'
-        }`}
-      >
-        {/* Sidebar Branding Header */}
-        <div className="h-16 px-4 flex items-center justify-between border-b border-white/10 shrink-0">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-[#2563EB] flex items-center justify-center text-white font-black text-sm shadow-xs shrink-0">
-              <ShieldCheck className="w-5 h-5" />
-            </div>
-            {(!sidebarCollapsed || mobileSidebarOpen) && (
-              <div className="min-w-0">
-                <span className="text-sm font-bold tracking-tight text-white block truncate">
-                  CSC DOST
-                </span>
-                <span className="text-[11px] text-slate-400 block truncate">
-                  Staff Management Console
-                </span>
-              </div>
-            )}
-          </div>
-
-          {/* Mobile Close Button */}
-          <button
-            type="button"
-            onClick={() => setMobileSidebarOpen(false)}
-            className="lg:hidden p-1.5 text-slate-400 hover:text-white rounded-lg"
-            title="Close navigation"
-          >
-            <X className="w-4 h-4" />
-          </button>
+        className="ac-sidebar"
+        data-open={mobileSidebarOpen}
+        data-compact={sidebarCollapsed && !mobileSidebarOpen}>
+        <div className="ac-brand">
+          <ConsoleBrand/>
+          {(!sidebarCollapsed || mobileSidebarOpen) &&
+            <div><strong>CSC DOST</strong><span>STAFF CONSOLE</span></div>}
+          <button type="button" onClick={()=>setMobileSidebarOpen(false)}
+            title="Close navigation" aria-label="Close navigation"><X size={20}/></button>
         </div>
-
-        {/* Navigation Links Scroll Container */}
-        <div className="flex-1 overflow-y-auto py-3.5 px-2.5 space-y-3 scrollbar-thin">
-          {sidebarGroups.map((group) => {
-            const isExpanded = !group.collapsible || sidebarGroupsOpen[group.key] !== false;
-            const showGroupHeaders = !sidebarCollapsed || mobileSidebarOpen;
-            return (
-              <div key={group.key} className="space-y-1">
-                {showGroupHeaders && group.collapsible ? (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setSidebarGroupsOpen((prev) => ({
-                        ...prev,
-                        [group.key]: !(prev[group.key] !== false)
-                      }))
-                    }
-                    className="w-full px-2.5 py-1 flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
-                  >
-                    <span className="truncate">{group.label}</span>
-                    <ChevronDown
-                      className={`w-3.5 h-3.5 transition-transform duration-150 ${
-                        isExpanded ? 'rotate-0' : '-rotate-90'
-                      }`}
-                    />
-                  </button>
-                ) : (
-                  showGroupHeaders && (
-                    <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                      {group.label}
-                    </div>
-                  )
-                )}
-
-                {(isExpanded || !showGroupHeaders) &&
-                  group.items.map((item) => {
-                    const Icon = item.icon;
-                    const isActive = activeNav === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        title={
-                          sidebarCollapsed && !mobileSidebarOpen
-                            ? `${item.label}${item.count !== undefined ? ` (${item.count})` : ''}`
-                            : undefined
-                        }
-                        onClick={() => handleSelectNav(item.id)}
-                        className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-medium transition-all duration-150 cursor-pointer ${
-                          isActive
-                            ? 'bg-[#2563EB] text-white font-semibold shadow-xs'
-                            : 'text-slate-300 hover:bg-white/8 hover:text-white'
-                        } ${sidebarCollapsed && !mobileSidebarOpen ? 'justify-center px-0' : ''}`}
-                      >
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-white' : 'text-slate-400'}`} />
-                          {showGroupHeaders && (
-                            <span className="truncate whitespace-nowrap">{item.label}</span>
-                          )}
-                        </div>
-                        {showGroupHeaders && item.count !== undefined && (
-                          <span
-                            className={`text-[11px] font-mono tabular-nums px-1.5 py-0.5 rounded-md shrink-0 ${
-                              isActive
-                                ? 'bg-white/20 text-white font-semibold'
-                                : item.badgeColor || 'bg-white/10 text-slate-300'
-                            }`}
-                          >
-                            {item.count}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-              </div>
-            );
-          })}
-        </div>
+        <AdminClassicMenu key={mobileSidebarOpen?'drawer':'rail'} groups={sidebarGroups}
+          active={activeNav} compact={sidebarCollapsed && !mobileSidebarOpen} select={handleSelectNav}/>
 
         {/* BOTTOM SECTION: Staff Profile, Settings, Return to Public Website, Logout */}
-        <div className="p-2.5 border-t border-white/10 space-y-1.5 shrink-0 bg-[#0c152b]">
+        <div className="ac-account">
           {/* Staff Profile */}
           <div
             title={sidebarCollapsed && !mobileSidebarOpen ? `Signed in as ${authenticatedStaffLabel}` : undefined}
@@ -2880,7 +2793,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                 </span>
                 <span className="text-[10px] text-emerald-400 flex items-center gap-1">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  Authorized Operator
+                  {firebaseUser?.email ? 'Authorized operator' : 'Staff Admin'}
                 </span>
               </div>
             )}
@@ -2891,6 +2804,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
             type="button"
             title={sidebarCollapsed && !mobileSidebarOpen ? 'Backend & Supabase Settings' : undefined}
             onClick={() => {
+              setMobileSidebarOpen(false);
               setShowGetformModal(true);
               setSnippetTab('supabase');
               runSupabaseDiagnosticTest();
@@ -2923,7 +2837,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
             <button
               type="button"
               title={sidebarCollapsed && !mobileSidebarOpen ? 'Logout' : undefined}
-              onClick={handleLogout}
+              onClick={() => {setMobileSidebarOpen(false);handleLogout()}}
               className={`flex-1 flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-red-300 hover:bg-red-500/15 hover:text-red-200 transition-colors cursor-pointer ${
                 sidebarCollapsed && !mobileSidebarOpen ? 'justify-center px-0' : ''
               }`}
@@ -2947,20 +2861,21 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
       {/* ==================================================================== */}
       {/* MAIN CONTENT COLUMN */}
       {/* ==================================================================== */}
-      <div
-        className={`flex-1 flex flex-col min-w-0 transition-all duration-200 ${
-          sidebarCollapsed ? 'lg:pl-[72px]' : 'lg:pl-[258px]'
+      <div inert={mobileSidebarOpen || undefined}
+        className={`ac-work flex-1 flex flex-col min-w-0 transition-all duration-200 ${
+          sidebarCollapsed ? 'lg:pl-[72px]' : 'lg:pl-[284px]'
         }`}
       >
         {/* ================================================================== */}
         {/* 2. COMPACT TOP HEADER */}
         {/* ================================================================== */}
-        <header className="sticky top-0 z-30 h-16 bg-white/95 backdrop-blur-md border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between gap-4">
+        <header className="ac-top sticky top-0 z-30 h-16 bg-white/95 backdrop-blur-md border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between gap-4">
           {/* Left: Hamburger + Breadcrumb & Page Title */}
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
-              onClick={() => setMobileSidebarOpen(true)}
+              ref={menuButton} aria-controls="staff-menu" aria-expanded={mobileSidebarOpen}
+              onClick={() => {setProfileMenuOpen(false);setNotificationsOpen(false);setMobileSidebarOpen(true)}}
               className="lg:hidden p-2 -ml-1 rounded-xl text-[#64748B] hover:text-[#111827] hover:bg-slate-100 transition-colors cursor-pointer"
               aria-label="Open sidebar navigation"
             >
@@ -2969,7 +2884,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
 
             <div className="min-w-0">
               <div className="hidden sm:flex items-center gap-1.5 text-[11px] font-medium text-[#64748B]">
-                <span>CSC Console</span>
+                <span>CSC DOST</span>
                 <span>/</span>
                 <span className="text-[#111827]">{sectionHeaderInfo[activeNav].breadcrumb}</span>
               </div>
@@ -2993,7 +2908,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                   if (!isApplicationsView) setActiveNav('all_apps');
                 }}
                 placeholder="Quick search (Ctrl+K)..."
-                className="w-full pl-8 pr-12 py-1.5 bg-[#F6F8FC] border border-[#E2E8F0] rounded-lg text-xs text-[#111827] placeholder-[#64748B] focus:outline-none focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15 transition-all"
+                className="w-full pl-8 pr-12 py-1.5 bg-[#F6F8FC] border border-[#E2E8F0] rounded-lg text-xs text-[#111827] placeholder-[#64748B] focus:outline-none focus:bg-white focus:border-[#891337] focus:ring-2 focus:ring-[#891337]/15 transition-all"
               />
               {searchQuery ? (
                 <button
@@ -3027,7 +2942,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
               }
               className={`hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                 supabaseSyncStatus?.loading
-                  ? 'bg-blue-50 text-[#2563EB] border-blue-200'
+                  ? 'bg-blue-50 text-[#891337] border-blue-200'
                   : supabaseSyncStatus?.error
                   ? 'bg-red-50 text-[#DC2626] border-red-200'
                   : 'bg-emerald-50 text-[#16A34A] border-emerald-200 hover:bg-emerald-100/70'
@@ -3058,7 +2973,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
               className="p-2 rounded-lg bg-white hover:bg-[#F6F8FC] text-[#111827] border border-[#E2E8F0] transition-colors cursor-pointer flex items-center gap-1.5 text-xs font-medium"
               title="Refresh applications from Supabase & Server"
             >
-              <RefreshCw className={`w-4 h-4 text-[#64748B] ${loading || supabaseSyncStatus?.loading ? 'animate-spin text-[#2563EB]' : ''}`} />
+              <RefreshCw className={`w-4 h-4 text-[#64748B] ${loading || supabaseSyncStatus?.loading ? 'animate-spin text-[#891337]' : ''}`} />
               <span className="hidden xl:inline">Refresh</span>
             </button>
 
@@ -3101,7 +3016,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                       <button
                         type="button"
                         onClick={() => setRealtimeAlerts([])}
-                        className="text-[11px] font-medium text-[#2563EB] hover:underline cursor-pointer"
+                        className="text-[11px] font-medium text-[#891337] hover:underline cursor-pointer"
                       >
                         Clear alerts
                       </button>
@@ -3120,7 +3035,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                           className="p-3 hover:bg-[#F6F8FC] cursor-pointer transition-colors"
                         >
                           <div className="flex items-center justify-between text-[11px] text-[#64748B]">
-                            <span className="font-mono font-bold text-[#2563EB]">{alert.appId}</span>
+                            <span className="font-mono font-bold text-[#891337]">{alert.appId}</span>
                             <span>{alert.time}</span>
                           </div>
                           <p className="text-xs font-semibold text-[#111827] mt-0.5">{alert.name}</p>
@@ -3142,7 +3057,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                               handleSelectNav('pending_apps');
                               setNotificationsOpen(false);
                             }}
-                            className="text-xs font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                            className="text-xs font-semibold text-[#891337] hover:underline cursor-pointer"
                           >
                             View Pending Applications →
                           </button>
@@ -3168,7 +3083,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                   {staffDisplayName.charAt(0).toUpperCase()}
                 </div>
                 <span className="hidden md:inline text-xs font-semibold text-[#111827] max-w-[120px] truncate">
-                  {staffDisplayName}
+                  {staffLabel(staffDisplayName)}
                 </span>
               </button>
 
@@ -3218,7 +3133,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                   <div className="border-t border-[#E2E8F0] mt-1 pt-1">
                     <button
                       type="button"
-                      onClick={handleLogout}
+                      onClick={() => {setMobileSidebarOpen(false);handleLogout()}}
                       className="w-full px-4 py-2 text-left text-xs font-semibold text-[#DC2626] hover:bg-red-50 flex items-center gap-2 cursor-pointer"
                     >
                       <LogOut className="w-3.5 h-3.5" />
@@ -3234,7 +3149,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
         {/* ================================================================== */}
         {/* WORKSPACE BODY */}
         {/* ================================================================== */}
-        <div className="flex-1 p-0 md:p-6 lg:p-8 max-w-[1600px] w-full mx-auto space-y-0 md:space-y-6">
+        <div className="ac-body flex-1 p-0 md:p-6 lg:p-8 max-w-[1600px] w-full mx-auto space-y-0 md:space-y-6">
           {/* Status Toast / Sync Error Banners */}
           {actionSuccess && (
             <div className="p-3.5 bg-emerald-50 border-b md:border border-emerald-200 rounded-none md:rounded-xl text-[#16A34A] text-xs font-semibold flex items-center justify-between gap-2 shadow-none md:shadow-2xs">
@@ -3273,13 +3188,21 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
           {/* ================================================================ */}
           {activeNav === 'overview' && (
             <div className="space-y-4">
+              <nav className="ac-shortcuts" aria-label="Quick actions">
+                {(['pending_apps','post_thumbnails','review_queue','payu_transactions'] as const).map((id,i)=>{
+                  const Icon=[Clock,Sparkles,Activity,IndianRupee][i];
+                  return <button key={id} type="button" onClick={()=>handleSelectNav(id)}>
+                    <Icon size={18}/>{['Pending review','Posts & images','Auto-sync','PayU'][i]}
+                  </button>;
+                })}
+              </nav>
               {/* Date Range Filter Strip */}
-              <div className="bg-white border-b md:border border-[#E2E8F0] rounded-none md:rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="ac-range bg-white border-b md:border border-[#E2E8F0] rounded-none md:rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center gap-2 text-xs">
-                  <Calendar className="w-4 h-4 text-[#2563EB]" />
-                  <span className="font-semibold text-[#111827]">Application Window:</span>
+                  <Calendar className="w-4 h-4 text-[#891337]" />
+                  <span className="font-semibold text-[#111827]">Applications</span>
                   <span className="text-[#64748B] hidden sm:inline">
-                    Real-time counts filtered across server, Firestore &amp; Supabase records
+                    Filter by submission date
                   </span>
                 </div>
                 <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] rounded-xl">
@@ -3292,7 +3215,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                     ] as const
                   ).map((range) => (
                     <button
-                      key={range.id}
+                      key={range.id} aria-pressed={dateRangeFilter === range.id}
                       type="button"
                       onClick={() => setDateRangeFilter(range.id)}
                       className={`px-3 py-1 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
@@ -3308,7 +3231,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
               </div>
 
               <section
-                aria-label="Key Performance Indicators"
+                aria-label="Key Performance Indicators" data-summary="applications"
                 className="bg-white md:bg-transparent border-b border-[#E2E8F0] md:border-0 divide-y divide-[#E2E8F0] md:divide-y-0 grid grid-cols-2 lg:grid-cols-4 gap-0 md:gap-4"
               >
                 {[
@@ -3318,7 +3241,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                     value: overviewKpiStats.total,
                     subtitle: dateRangeFilter === 'all' ? 'All synced submissions' : `Filtered (${dateRangeFilter})`,
                     icon: FileText,
-                    iconBg: 'bg-blue-50 text-[#2563EB]',
+                    iconBg: 'bg-blue-50 text-[#891337]',
                     onClick: () => handleSelectNav('all_apps')
                   },
                   {
@@ -3336,7 +3259,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                     value: overviewKpiStats.underProcess,
                     subtitle: 'Approved & active filing',
                     icon: RefreshCw,
-                    iconBg: 'bg-blue-50 text-[#2563EB]',
+                    iconBg: 'bg-blue-50 text-[#891337]',
                     onClick: () => handleSelectNav('process_apps')
                   },
                   {
@@ -3387,13 +3310,13 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                     value: overviewKpiStats.totalDocs,
                     subtitle: 'Customer files & receipts',
                     icon: FolderOpen,
-                    iconBg: 'bg-blue-50 text-[#2563EB]',
+                    iconBg: 'bg-blue-50 text-[#891337]',
                     onClick: () => handleSelectNav('documents')
                   }
                 ].map((card) => {
                   const Icon = card.icon;
                   return (
-                    <div
+                    <button type="button" data-metric={card.id}
                       key={card.id}
                       onClick={card.onClick}
                       className="bg-white border-0 odd:border-r odd:border-[#E2E8F0] md:odd:border-r md:border md:border-[#E2E8F0] hover:border-[#2563EB]/50 rounded-none md:rounded-2xl p-4 md:p-5 shadow-none md:shadow-2xs hover:shadow-sm transition-all duration-150 cursor-pointer flex flex-col justify-between min-h-[112px] md:min-h-[124px]"
@@ -3418,17 +3341,18 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                           {card.subtitle}
                         </p>
                       </div>
-                    </div>
+                    </button>
                   );
                 })}
               </section>
 
+              <h2 className="ac-subhead">Content, payments &amp; services</h2>
               {/* Real Database Platform & Gateway Summary */}
               <section
-                aria-label="Platform Content and PayU Summary"
+                aria-label="Platform Content and PayU Summary" data-summary="platform"
                 className="grid grid-cols-2 lg:grid-cols-4 gap-0 md:gap-4 bg-white md:bg-transparent border-b border-[#E2E8F0] md:border-0 divide-y divide-[#E2E8F0] md:divide-y-0"
               >
-                <div
+                <button type="button"
                   onClick={() => handleSelectNav('adsense_seo')}
                   className="bg-white border-0 odd:border-r odd:border-[#E2E8F0] md:border md:border-[#E2E8F0] hover:border-[#2563EB]/50 rounded-none md:rounded-2xl p-4 cursor-pointer transition-colors"
                 >
@@ -3439,8 +3363,8 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                   <span className="text-[11px] text-[#64748B] block mt-0.5">
                     Static + custom live posts
                   </span>
-                </div>
-                <div
+                </button>
+                <button type="button"
                   onClick={() => handleSelectNav('review_queue')}
                   className="bg-white border-0 odd:border-r odd:border-[#E2E8F0] md:border md:border-[#E2E8F0] hover:border-[#2563EB]/50 rounded-none md:rounded-2xl p-4 cursor-pointer transition-colors"
                 >
@@ -3453,8 +3377,8 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                       ? `Last sync: ${new Date(overviewSummary.lastAutoSyncAt).toLocaleString('en-IN')}`
                       : 'Draft Only queue active'}
                   </span>
-                </div>
-                <div
+                </button>
+                <button type="button"
                   onClick={() => handleSelectNav('payu_transactions')}
                   className="bg-white border-0 odd:border-r odd:border-[#E2E8F0] md:border md:border-[#E2E8F0] hover:border-[#2563EB]/50 rounded-none md:rounded-2xl p-4 cursor-pointer transition-colors"
                 >
@@ -3467,8 +3391,8 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                       ? `₹${overviewSummary.payuLiveCapturedRevenue.toLocaleString('en-IN')} captured · ${overviewSummary.payuPendingCount} pending`
                       : 'Local PayU transaction ledger'}
                   </span>
-                </div>
-                <div
+                </button>
+                <button type="button"
                   onClick={() => handleSelectNav('service_facts')}
                   className="bg-white border-0 odd:border-r odd:border-[#E2E8F0] md:border md:border-[#E2E8F0] hover:border-[#2563EB]/50 rounded-none md:rounded-2xl p-4 cursor-pointer transition-colors"
                 >
@@ -3479,7 +3403,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                   <span className="text-[11px] text-[#64748B] block mt-0.5">
                     Catalog preserved &amp; verified
                   </span>
-                </div>
+                </button>
               </section>
             </div>
           )}
@@ -3494,24 +3418,24 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-sm font-bold text-[#102A43]">
-                      Create / Edit Post &amp; AI Thumbnail Generator
+                      Posts &amp; social previews
                     </h2>
-                    <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-50 text-[#2563EB] border border-blue-200">
+                    <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-50 text-[#891337] border border-blue-200">
                       2048 × 677 px Master Design
                     </span>
                   </div>
                   <p className="text-xs text-[#64748B] mt-0.5">
-                    Generate, preview, customize, and save automatic post-specific 1200 × 630 px thumbnails and live Facebook/WhatsApp social cards.
+                    Edit notices and prepare thumbnails for Facebook and WhatsApp.
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => handleSelectNav('post_thumbnails')}
-                className="px-4 py-2.5 bg-[#2563EB] hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                className="px-4 py-2.5 bg-[#891337] hover:bg-[#670e2b] text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>Thumbnail &amp; Social Preview Studio</span>
+                <span>Open studio</span>
               </button>
             </div>
           )}
@@ -3534,7 +3458,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
               {selectedAppIds.length > 0 && (
                 <div className="p-3.5 bg-[#111C3D] text-white rounded-none md:rounded-xl shadow-md flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2 text-xs font-semibold">
-                    <CheckSquare className="w-4 h-4 text-[#2563EB]" />
+                    <CheckSquare className="w-4 h-4 text-[#891337]" />
                     <span>{selectedAppIds.length} application(s) selected</span>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
@@ -3584,7 +3508,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                       placeholder="Search by applicant name, mobile, email, token ID, service, or UTR..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full min-h-[42px] pl-10 pr-9 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] placeholder-[#64748B] focus:outline-none focus:bg-white focus:border-[#2563EB] focus:ring-2 focus:ring-[#2563EB]/15 transition-all"
+                      className="w-full min-h-[42px] pl-10 pr-9 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] placeholder-[#64748B] focus:outline-none focus:bg-white focus:border-[#891337] focus:ring-2 focus:ring-[#891337]/15 transition-all"
                     />
                     {searchQuery && (
                       <button
@@ -3607,7 +3531,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                         setFilterStatus(e.target.value);
                         setCurrentPage(1);
                       }}
-                      className="px-3 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:border-[#2563EB] cursor-pointer"
+                      className="px-3 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:border-[#891337] cursor-pointer"
                     >
                       <option value="all">Status: All ({applications.length})</option>
                       <option value="pending">Pending ({kpiStats.pending})</option>
@@ -3624,7 +3548,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                         setPaymentFilter(e.target.value);
                         setCurrentPage(1);
                       }}
-                      className="px-3 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:border-[#2563EB] cursor-pointer"
+                      className="px-3 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:border-[#891337] cursor-pointer"
                     >
                       <option value="all">Payment: All Methods</option>
                       <option value="online">UPI Online ({kpiStats.upiCount})</option>
@@ -3639,7 +3563,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                         setDateRangeFilter(e.target.value as any);
                         setCurrentPage(1);
                       }}
-                      className="px-3 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:border-[#2563EB] cursor-pointer"
+                      className="px-3 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:border-[#891337] cursor-pointer"
                     >
                       <option value="all">Date: All Time</option>
                       <option value="today">Today</option>
@@ -3652,7 +3576,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                       aria-label="Sort Applications"
                       value={sortBy}
                       onChange={(e) => setSortBy(e.target.value as any)}
-                      className="px-3 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:border-[#2563EB] cursor-pointer"
+                      className="px-3 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:border-[#891337] cursor-pointer"
                     >
                       <option value="newest">Sort: Newest First</option>
                       <option value="oldest">Sort: Oldest First</option>
@@ -3688,7 +3612,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                       onClick={() => setMobileFilterDrawerOpen(prev => !prev)}
                       className="flex-1 min-h-[40px] py-2 px-3 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-semibold text-[#111827] flex items-center justify-center gap-1.5"
                     >
-                      <SlidersHorizontal className="w-3.5 h-3.5 text-[#2563EB]" />
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-[#891337]" />
                       <span>Filters &amp; Sort</span>
                     </button>
                     {hasActiveFilters && (
@@ -3764,7 +3688,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
               <div className="bg-white border-b md:border border-[#E2E8F0] rounded-none md:rounded-2xl shadow-none md:shadow-2xs overflow-hidden">
                 {loading && applications.length === 0 ? (
                   <div className="p-10 text-center space-y-3">
-                    <RefreshCw className="w-7 h-7 animate-spin mx-auto text-[#2563EB]" />
+                    <RefreshCw className="w-7 h-7 animate-spin mx-auto text-[#891337]" />
                     <p className="text-xs font-semibold text-[#64748B]">
                       Synchronizing applications from Supabase...
                     </p>
@@ -3808,7 +3732,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                               >
                                 {paginatedApplications.length > 0 &&
                                 paginatedApplications.every(a => selectedAppIds.includes(a.appId || a.id)) ? (
-                                  <CheckSquare className="w-4 h-4 text-[#2563EB]" />
+                                  <CheckSquare className="w-4 h-4 text-[#891337]" />
                                 ) : (
                                   <Square className="w-4 h-4" />
                                 )}
@@ -3856,9 +3780,9 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                     toggleSelectApp(appId);
                                   }}
                                 >
-                                  <button type="button" className="text-[#64748B] hover:text-[#2563EB] flex items-center cursor-pointer">
+                                  <button type="button" className="text-[#64748B] hover:text-[#891337] flex items-center cursor-pointer">
                                     {isSelected ? (
-                                      <CheckSquare className="w-4 h-4 text-[#2563EB]" />
+                                      <CheckSquare className="w-4 h-4 text-[#891337]" />
                                     ) : (
                                       <Square className="w-4 h-4" />
                                     )}
@@ -3874,7 +3798,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                     <button
                                       type="button"
                                       onClick={(e) => handleCopyTokenId(appId, e)}
-                                      className="p-1 text-[#64748B] hover:text-[#2563EB] rounded hover:bg-white transition-colors cursor-pointer"
+                                      className="p-1 text-[#64748B] hover:text-[#891337] rounded hover:bg-white transition-colors cursor-pointer"
                                       title="Copy Application ID"
                                     >
                                       {copiedAppId === appId ? (
@@ -3961,10 +3885,10 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                           handleOpenDrawer(app);
                                         }
                                       }}
-                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#F6F8FC] hover:bg-blue-50 text-[#111827] hover:text-[#2563EB] border border-[#E2E8F0] text-[11px] font-semibold transition-colors cursor-pointer"
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#F6F8FC] hover:bg-blue-50 text-[#111827] hover:text-[#891337] border border-[#E2E8F0] text-[11px] font-semibold transition-colors cursor-pointer"
                                       title="Click to preview attached documents"
                                     >
-                                      <FileText className="w-3.5 h-3.5 text-[#2563EB]" />
+                                      <FileText className="w-3.5 h-3.5 text-[#891337]" />
                                       <span>{docCount} {docCount === 1 ? 'File' : 'Files'}</span>
                                     </button>
                                   ) : (
@@ -3981,7 +3905,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                     <button
                                       type="button"
                                       onClick={() => handleOpenDrawer(app)}
-                                      className="px-2.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold transition-colors cursor-pointer"
+                                      className="px-2.5 py-1.5 rounded-lg bg-[#891337] hover:bg-[#670e2b] text-white text-xs font-semibold transition-colors cursor-pointer"
                                     >
                                       View Details
                                     </button>
@@ -4006,7 +3930,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                             }}
                                             className="w-full px-3.5 py-2 text-xs font-medium text-[#111827] hover:bg-[#F6F8FC] flex items-center gap-2 cursor-pointer"
                                           >
-                                            <RefreshCw className="w-3.5 h-3.5 text-[#2563EB]" />
+                                            <RefreshCw className="w-3.5 h-3.5 text-[#891337]" />
                                             <span>Mark Under Process</span>
                                           </button>
                                           <button
@@ -4104,7 +4028,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                               <h3 className="text-sm font-bold text-[#111827]">
                                 {app.name || app.customerName || 'N/A'}
                               </h3>
-                              <p className="text-xs font-medium text-[#2563EB] mt-0.5">
+                              <p className="text-xs font-medium text-[#891337] mt-0.5">
                                 {app.service || app.selectedService || 'General Service'}
                               </p>
                               <p className="text-[11px] text-[#64748B] mt-0.5">
@@ -4119,12 +4043,12 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                 </span>
                                 {docCount > 0 && (
                                   <span className="text-[11px] font-medium text-[#64748B] flex items-center gap-1">
-                                    <FileText className="w-3 h-3 text-[#2563EB]" />
+                                    <FileText className="w-3 h-3 text-[#891337]" />
                                     {docCount}
                                   </span>
                                 )}
                               </div>
-                              <span className="text-xs font-semibold text-[#2563EB]">
+                              <span className="text-xs font-semibold text-[#891337]">
                                 View Details →
                               </span>
                             </div>
@@ -4200,7 +4124,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                     placeholder="Search documents by file name, applicant, or Application ID..."
                     value={docSearchQuery}
                     onChange={(e) => setDocSearchQuery(e.target.value)}
-                    className="w-full pl-10 pr-4 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:bg-white focus:border-[#2563EB]"
+                    className="w-full pl-10 pr-4 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:bg-white focus:border-[#891337]"
                   />
                 </div>
 
@@ -4263,7 +4187,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                       ? 'bg-emerald-50 text-[#16A34A]'
                                       : isImg
                                       ? 'bg-purple-50 text-[#8B5CF6]'
-                                      : 'bg-blue-50 text-[#2563EB]'
+                                      : 'bg-blue-50 text-[#891337]'
                                   }`}>
                                     <FileIcon className="w-4 h-4" />
                                   </div>
@@ -4281,7 +4205,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                 <button
                                   type="button"
                                   onClick={() => handleOpenDrawer(docItem.appRef)}
-                                  className="font-mono font-bold text-[#2563EB] hover:underline cursor-pointer"
+                                  className="font-mono font-bold text-[#891337] hover:underline cursor-pointer"
                                 >
                                   {docItem.appId}
                                 </button>
@@ -4312,7 +4236,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                             type: docItem.docType
                                           })
                                         }
-                                        className="px-2.5 py-1.5 rounded-lg bg-[#F6F8FC] hover:bg-blue-50 text-[#111827] hover:text-[#2563EB] border border-[#E2E8F0] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                                        className="px-2.5 py-1.5 rounded-lg bg-[#F6F8FC] hover:bg-blue-50 text-[#111827] hover:text-[#891337] border border-[#E2E8F0] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
                                       >
                                         <Eye className="w-3.5 h-3.5" />
                                         <span>Preview</span>
@@ -4322,7 +4246,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                         download={docItem.docName}
                                         target="_blank"
                                         rel="noopener noreferrer"
-                                        className="px-2.5 py-1.5 rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                                        className="px-2.5 py-1.5 rounded-lg bg-[#891337] hover:bg-[#670e2b] text-white font-semibold flex items-center gap-1 cursor-pointer transition-colors"
                                       >
                                         <Download className="w-3.5 h-3.5" />
                                         <span>Download</span>
@@ -4381,7 +4305,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
 
                 <div className="bg-white border-0 md:border border-[#E2E8F0] rounded-none md:rounded-2xl p-4 md:p-5 shadow-none md:shadow-2xs">
                   <span className="text-xs font-semibold text-[#64748B] block">Total Pipeline Value</span>
-                  <span className="text-xl md:text-2xl font-bold text-[#2563EB] font-mono mt-2 block">
+                  <span className="text-xl md:text-2xl font-bold text-[#891337] font-mono mt-2 block">
                     ₹{kpiStats.totalPipelineAmount.toLocaleString('en-IN')}
                   </span>
                   <span className="text-[11px] text-[#64748B] mt-1 block">
@@ -4503,7 +4427,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                     e.stopPropagation();
                                     handleOpenDrawer(app);
                                   }}
-                                  className="text-xs font-semibold text-[#2563EB] hover:underline cursor-pointer"
+                                  className="text-xs font-semibold text-[#891337] hover:underline cursor-pointer"
                                 >
                                   Details →
                                 </button>
@@ -4539,7 +4463,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                 </div>
                 <div className="bg-white border-0 border-r border-[#E2E8F0] md:border rounded-none md:rounded-2xl p-4 md:p-5 shadow-none md:shadow-2xs">
                   <span className="text-xs font-semibold text-[#64748B] block">Other States / UTs</span>
-                  <span className="text-xl md:text-2xl font-bold text-[#2563EB] font-mono mt-2 block">
+                  <span className="text-xl md:text-2xl font-bold text-[#891337] font-mono mt-2 block">
                     {vleInquiries.filter(i => !(i.state || '').toLowerCase().includes('jammu') && !(i.state || '').toLowerCase().includes('kashmir') && !(i.state || '').toLowerCase().includes('ladakh')).length}
                   </span>
                 </div>
@@ -4583,7 +4507,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                     placeholder="Search visitor name, phone, email, state, address..."
                     value={vleSearchQuery}
                     onChange={(e) => setVleSearchQuery(e.target.value)}
-                    className="w-full pl-10 pr-4 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:bg-white focus:border-[#2563EB]"
+                    className="w-full pl-10 pr-4 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs font-medium text-[#111827] focus:outline-none focus:bg-white focus:border-[#891337]"
                   />
                 </div>
 
@@ -4658,7 +4582,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                               className="text-[#64748B] hover:text-[#111827] flex items-center cursor-pointer"
                             >
                               {selectedVleIds.length >= filteredVleInquiries.length && filteredVleInquiries.length > 0 ? (
-                                <CheckSquare className="w-4 h-4 text-[#2563EB]" />
+                                <CheckSquare className="w-4 h-4 text-[#891337]" />
                               ) : (
                                 <Square className="w-4 h-4" />
                               )}
@@ -4690,9 +4614,9 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                       prev.includes(inqId) ? prev.filter(id => id !== inqId) : [...prev, inqId]
                                     )
                                   }
-                                  className="text-[#64748B] hover:text-[#2563EB] flex items-center cursor-pointer"
+                                  className="text-[#64748B] hover:text-[#891337] flex items-center cursor-pointer"
                                 >
-                                  {isSelected ? <CheckSquare className="w-4 h-4 text-[#2563EB]" /> : <Square className="w-4 h-4" />}
+                                  {isSelected ? <CheckSquare className="w-4 h-4 text-[#891337]" /> : <Square className="w-4 h-4" />}
                                 </button>
                               </td>
                               <td className="py-3.5 px-4 font-mono font-bold text-[#111C3D]">{inqId}</td>
@@ -4721,7 +4645,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                         href={`tel:${cleanPhone}`}
                                         className="px-2.5 py-1 rounded-lg bg-[#F6F8FC] hover:bg-slate-200/70 text-[#111827] border border-[#E2E8F0] font-semibold flex items-center gap-1"
                                       >
-                                        <PhoneCall className="w-3 h-3 text-[#2563EB]" />
+                                        <PhoneCall className="w-3 h-3 text-[#891337]" />
                                         <span>Call</span>
                                       </a>
                                       <a
@@ -4883,7 +4807,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
               <div className="bg-white md:bg-transparent divide-y divide-[#E2E8F0] md:divide-y-0 border-b border-[#E2E8F0] md:border-0 grid grid-cols-1 md:grid-cols-3 gap-0 md:gap-4">
                 <div className="bg-white border-0 md:border md:border-[#E2E8F0] rounded-none md:rounded-2xl px-4 py-6 md:p-6 shadow-none md:shadow-2xs flex flex-col justify-between space-y-4">
                   <div className="space-y-2">
-                    <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#2563EB] flex items-center justify-center">
+                    <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#891337] flex items-center justify-center">
                       <FileSpreadsheet className="w-5 h-5" />
                     </div>
                     <h3 className="text-sm font-bold text-[#111827]">Complete Applications Report (CSV)</h3>
@@ -4895,7 +4819,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                     type="button"
                     onClick={() => handleExportCSV(applications)}
                     disabled={applications.length === 0}
-                    className="w-full py-2.5 px-4 bg-[#2563EB] hover:bg-blue-700 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    className="w-full py-2.5 px-4 bg-[#891337] hover:bg-[#670e2b] text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                   >
                     <Download className="w-4 h-4" />
                     <span>Download All Applications CSV ({applications.length})</span>
@@ -4942,7 +4866,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                     }}
                     className="w-full py-2.5 px-4 bg-white hover:bg-[#F6F8FC] text-[#111827] border border-[#E2E8F0] rounded-xl text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    <Database className="w-4 h-4 text-[#2563EB]" />
+                    <Database className="w-4 h-4 text-[#891337]" />
                     <span>Open Live Diagnostics Suite</span>
                   </button>
                 </div>
@@ -5014,13 +4938,13 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                 <div className="bg-white border-0 md:border md:border-[#E2E8F0] rounded-none md:rounded-2xl px-4 py-5 md:p-5 space-y-4 shadow-none md:shadow-2xs">
                   <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2.5">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-[#111C3D] flex items-center gap-1.5">
-                      <User className="w-3.5 h-3.5 text-[#2563EB]" />
+                      <User className="w-3.5 h-3.5 text-[#891337]" />
                       <span>Applicant Information</span>
                     </h3>
                     <button
                       type="button"
                       onClick={() => handleCopyAppInfo(selectedDrawerApp)}
-                      className="text-[11px] font-semibold text-[#2563EB] hover:underline flex items-center gap-1 cursor-pointer"
+                      className="text-[11px] font-semibold text-[#891337] hover:underline flex items-center gap-1 cursor-pointer"
                     >
                       <Copy className="w-3 h-3" />
                       <span>Copy Summary</span>
@@ -5072,7 +4996,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
 
                     <div className="sm:col-span-2 pt-2 border-t border-[#E2E8F0]">
                       <span className="text-[11px] font-medium text-[#64748B] block">Requested Service</span>
-                      <span className="font-bold text-[#2563EB] text-sm mt-0.5 block">
+                      <span className="font-bold text-[#891337] text-sm mt-0.5 block">
                         {selectedDrawerApp.service || selectedDrawerApp.selectedService || 'General Service'}
                       </span>
                     </div>
@@ -5094,7 +5018,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                 <div className="bg-white border-0 md:border md:border-[#E2E8F0] rounded-none md:rounded-2xl px-4 py-5 md:p-5 space-y-4 shadow-none md:shadow-2xs">
                   <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2.5">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-[#111C3D] flex items-center gap-1.5">
-                      <RefreshCw className="w-3.5 h-3.5 text-[#2563EB]" />
+                      <RefreshCw className="w-3.5 h-3.5 text-[#891337]" />
                       <span>Application Status Control</span>
                     </h3>
                     {(selectedDrawerApp.statusUpdatedAt || selectedDrawerApp.updatedAt) && (
@@ -5162,7 +5086,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                 <div className="bg-white border-0 md:border md:border-[#E2E8F0] rounded-none md:rounded-2xl px-4 py-5 md:p-5 space-y-3.5 shadow-none md:shadow-2xs">
                   <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2.5">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-[#111C3D] flex items-center gap-1.5">
-                      <CreditCard className="w-3.5 h-3.5 text-[#2563EB]" />
+                      <CreditCard className="w-3.5 h-3.5 text-[#891337]" />
                       <span>Payment Details</span>
                     </h3>
                     <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${getPaymentStatusInfo(selectedDrawerApp).colorClass}`}>
@@ -5233,7 +5157,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                       type="button"
                       disabled={recheckingPayU}
                       onClick={() => handleRecheckPayU(selectedDrawerApp)}
-                      className="px-3 py-1.5 bg-[#F6F8FC] hover:bg-blue-50 text-[#2563EB] border border-[#CBD5E1] rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
+                      className="px-3 py-1.5 bg-[#F6F8FC] hover:bg-blue-50 text-[#891337] border border-[#CBD5E1] rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 transition-colors"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${recheckingPayU ? 'animate-spin' : ''}`} />
                       <span>{recheckingPayU ? 'Verifying with PayU...' : 'Recheck with PayU'}</span>
@@ -5262,7 +5186,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                 <div className="bg-white border-0 md:border md:border-[#E2E8F0] rounded-none md:rounded-2xl px-4 py-5 md:p-5 space-y-3.5 shadow-none md:shadow-2xs">
                   <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2.5">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-[#111C3D] flex items-center gap-1.5">
-                      <FolderOpen className="w-3.5 h-3.5 text-[#2563EB]" />
+                      <FolderOpen className="w-3.5 h-3.5 text-[#891337]" />
                       <span>
                         Uploaded Customer Documents (
                         {(Array.isArray(selectedDrawerApp.documents) ? selectedDrawerApp.documents.length : 0) ||
@@ -5276,7 +5200,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                         setUploadModalApp(selectedDrawerApp);
                         setReceiptDataUrl(selectedDrawerApp.finalReceiptUrl || '');
                       }}
-                      className="text-[11px] font-semibold text-[#2563EB] hover:underline flex items-center gap-1 cursor-pointer"
+                      className="text-[11px] font-semibold text-[#891337] hover:underline flex items-center gap-1 cursor-pointer"
                     >
                       <Upload className="w-3 h-3" />
                       <span>{selectedDrawerApp.finalReceiptUrl ? 'Update Receipt' : 'Attach Final Receipt'}</span>
@@ -5332,7 +5256,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                             className="p-3 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl flex items-center justify-between gap-3"
                           >
                             <div className="flex items-center gap-2.5 min-w-0">
-                              <div className="w-8 h-8 rounded-lg bg-blue-50 text-[#2563EB] flex items-center justify-center shrink-0">
+                              <div className="w-8 h-8 rounded-lg bg-blue-50 text-[#891337] flex items-center justify-center shrink-0">
                                 <FileText className="w-4 h-4" />
                               </div>
                               <div className="min-w-0">
@@ -5357,7 +5281,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                       type: docItem.type
                                     })
                                   }
-                                  className="px-2.5 py-1.5 bg-white hover:bg-blue-50 text-[#111827] hover:text-[#2563EB] border border-[#E2E8F0] rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                                  className="px-2.5 py-1.5 bg-white hover:bg-blue-50 text-[#111827] hover:text-[#891337] border border-[#E2E8F0] rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
                                 >
                                   <Eye className="w-3.5 h-3.5" />
                                   <span>Preview</span>
@@ -5367,7 +5291,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                                   download={docItem.name || `Document-${dIdx + 1}`}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="px-2.5 py-1.5 bg-[#2563EB] hover:bg-blue-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                                  className="px-2.5 py-1.5 bg-[#891337] hover:bg-[#670e2b] text-white rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
                                 >
                                   <Download className="w-3.5 h-3.5" />
                                   <span>Download</span>
@@ -5400,7 +5324,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                 <div className="bg-white border-0 md:border md:border-[#E2E8F0] rounded-none md:rounded-2xl px-4 py-5 md:p-5 space-y-3 shadow-none md:shadow-2xs">
                   <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2.5">
                     <h3 className="text-xs font-bold uppercase tracking-wider text-[#111C3D] flex items-center gap-1.5">
-                      <Edit3 className="w-3.5 h-3.5 text-[#2563EB]" />
+                      <Edit3 className="w-3.5 h-3.5 text-[#891337]" />
                       <span>Staff Internal Remarks</span>
                     </h3>
                     {selectedDrawerApp.staffNoteUpdatedAt && (
@@ -5428,7 +5352,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                         setDrawerNoteInput(e.target.value);
                         setDrawerNoteDirty(e.target.value !== (selectedDrawerApp.staffNotes || ''));
                       }}
-                      className="w-full p-3 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs text-[#111827] placeholder-[#64748B] focus:outline-none focus:bg-white focus:border-[#2563EB] resize-none"
+                      className="w-full p-3 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-xs text-[#111827] placeholder-[#64748B] focus:outline-none focus:bg-white focus:border-[#891337] resize-none"
                     />
                     <div className="flex items-center justify-end gap-2">
                       {drawerNoteDirty && (
@@ -5492,7 +5416,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                       setUploadModalApp(selectedDrawerApp);
                       setReceiptDataUrl(selectedDrawerApp.finalReceiptUrl || '');
                     }}
-                    className="px-4 py-2 bg-[#2563EB] hover:bg-blue-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                    className="px-4 py-2 bg-[#891337] hover:bg-[#670e2b] text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
                   >
                     <Upload className="w-3.5 h-3.5" />
                     <span>Mark Completed</span>
@@ -5673,7 +5597,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                     setSelectedReceiptFile(null);
                     setUploadError(null);
                   }}
-                  className="w-full px-3 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-[#111827] text-xs font-mono focus:outline-none focus:border-[#2563EB]"
+                  className="w-full px-3 py-2 bg-[#F6F8FC] border border-[#E2E8F0] rounded-xl text-[#111827] text-xs font-mono focus:outline-none focus:border-[#891337]"
                 />
               </div>
 
@@ -5730,7 +5654,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
           <div className="bg-white border border-[#E2E8F0] rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-6 py-4 bg-[#111C3D] text-white flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2.5">
-                <Database className="w-5 h-5 text-[#2563EB]" />
+                <Database className="w-5 h-5 text-[#891337]" />
                 <div>
                   <h3 className="text-sm font-bold">Supabase &amp; Form Backend Diagnostics</h3>
                   <p className="text-[11px] text-slate-300">
@@ -5763,7 +5687,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                     type="button"
                     onClick={runSupabaseDiagnosticTest}
                     disabled={supabaseDiagnostic?.running}
-                    className="px-3.5 py-2 bg-[#2563EB] hover:bg-blue-700 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    className="px-3.5 py-2 bg-[#891337] hover:bg-[#670e2b] text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${supabaseDiagnostic?.running ? 'animate-spin' : ''}`} />
                     <span>{supabaseDiagnostic?.running ? 'Testing...' : 'Run Diagnostic Test'}</span>
@@ -5857,7 +5781,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
           <div className="bg-white border border-[#E2E8F0] rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-5 py-3.5 border-b border-[#E2E8F0] flex items-center justify-between bg-[#F6F8FC]">
               <div className="flex items-center gap-2 min-w-0">
-                <FileText className="w-4 h-4 text-[#2563EB] shrink-0" />
+                <FileText className="w-4 h-4 text-[#891337] shrink-0" />
                 <h3 className="text-xs font-bold text-[#111827] truncate">
                   {selectedDocPreview.name}
                 </h3>
@@ -5868,7 +5792,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                   download={selectedDocPreview.name}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="px-3 py-1.5 bg-[#2563EB] hover:bg-blue-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1"
+                  className="px-3 py-1.5 bg-[#891337] hover:bg-[#670e2b] text-white text-xs font-semibold rounded-lg flex items-center gap-1"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>Download</span>
@@ -5902,7 +5826,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                 />
               ) : (
                 <div className="text-center p-8 space-y-3">
-                  <FileText className="w-10 h-10 text-[#2563EB] mx-auto" />
+                  <FileText className="w-10 h-10 text-[#891337] mx-auto" />
                   <p className="text-xs font-semibold text-[#111827]">
                     Document is ready for download.
                   </p>
@@ -5981,7 +5905,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                   required
                   value={offlineAmountInput}
                   onChange={(e) => setOfflineAmountInput(Number(e.target.value))}
-                  className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-lg font-mono font-bold text-sm text-[#111827] focus:outline-none focus:border-[#2563EB]"
+                  className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-lg font-mono font-bold text-sm text-[#111827] focus:outline-none focus:border-[#891337]"
                 />
               </div>
 
@@ -5995,7 +5919,7 @@ export default function AdminDashboard({ cafeName, onClose }: AdminDashboardProp
                   value={offlineReceiptInput}
                   onChange={(e) => setOfflineReceiptInput(e.target.value)}
                   placeholder="e.g. REC-123456"
-                  className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-lg font-mono text-xs text-[#111827] focus:outline-none focus:border-[#2563EB]"
+                  className="w-full px-3 py-2 bg-white border border-[#CBD5E1] rounded-lg font-mono text-xs text-[#111827] focus:outline-none focus:border-[#891337]"
                 />
               </div>
 
