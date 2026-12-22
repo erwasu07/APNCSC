@@ -1,3 +1,5 @@
+import {Author,FollowBox,ApplyButton} from './components/ArticleCommunity';
+import {assistedArticle,guideApplication} from './utils/assistedArticle';
 import {createElement} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {ClassicBoard, ClassicHeader} from './components/ClassicPortal';
@@ -194,14 +196,16 @@ function renderFormArticleSubstantiveHtml(item: SarkariItem): string {
     </header>
 
     <div class="la-credit">
-      <i aria-hidden="true">WA</i>
+      <img width="48" height="48" style="border-radius:50%" src="/er-wasu.webp" alt=""/>
       <div>
-        <strong>Wasim Ahmad Khanday · CSC DOST Editorial Desk</strong>
+        <strong>Er. Wasu · CSC DOST Editorial Desk</strong>
         <small>Published ${escapeHtml(publishedDate)} · Last verified ${safeVerified}</small>
       </div>
     </div>
 
-    <div class="la-grid">
+    ${assistedArticle(item) ? renderToStaticMarkup(createElement(ApplyButton,{service:assistedArticle(item)!})) : ''}
+      ${renderToStaticMarkup(createElement(FollowBox))}
+      <div class="la-grid">
       <div>
         <section aria-label="Official links">
           <h2>Official links</h2>
@@ -547,15 +551,17 @@ export function renderPostSubstantiveHtml(
       </header>
 
       <div class="la-credit">
-        <i aria-hidden="true">WA</i>
+        <img width="48" height="48" style="border-radius:50%" src="/er-wasu.webp" alt=""/>
         <div>
-          <strong>Wasim Ahmad Khanday · CSC DOST Editorial Desk</strong>
+          <strong>Er. Wasu · CSC DOST Editorial Desk</strong>
           <small>Published ${escapeHtml(publishedDateText)}${lastUpdatedText && lastUpdatedText !== publishedDateText ? ` · Updated ${escapeHtml(lastUpdatedText)}` : ''}</small>
         </div>
       </div>
 
       ${alertsHtmlParts.length > 0 ? `<div class="la-alert-stack">${alertsHtmlParts.join('')}</div>` : ''}
 
+      ${assistedArticle(item) ? renderToStaticMarkup(createElement(ApplyButton,{service:assistedArticle(item)!})) : ''}
+      ${renderToStaticMarkup(createElement(FollowBox))}
       <div class="la-grid">
         <div>
           ${actions.length > 0 || /^https:\/\//i.test(portalUrl) ? `
@@ -713,7 +719,7 @@ export function renderPostSubstantiveHtml(
 function renderSsrPolicyFooterHtml(): string {
   return `
     <footer style="margin-top:30px; font-size:12px; color:#475569; text-align:center; line-height:1.7; border-top:1px solid #E2E8F0; padding-top:16px;">
-      <p style="margin:0 0 6px 0;">Published by CSC DOST | Operator: Wasim Ahmad Khanday (CSC VLE ID: 212515670018) | Sangran Qazigund, Anantnag, J&amp;K 192221 · +91 70068 33767 · <a href="mailto:urnxtfd@gmail.com" style="color:#101A36; font-weight:600; text-decoration:underline;">urnxtfd@gmail.com</a></p>
+      <p style="margin:0 0 6px 0;">Published by CSC DOST | Operator: Er. Wasu (CSC VLE ID: 212515670018) | Sangran Qazigund, Anantnag, J&amp;K 192221 · +91 70068 33767 · <a href="mailto:urnxtfd@gmail.com" style="color:#101A36; font-weight:600; text-decoration:underline;">urnxtfd@gmail.com</a></p>
       <p style="margin:0;">
         <a href="/about-us" style="color:#101A36; font-weight:600; text-decoration:none;">About</a> •
         <a href="/contact-us" style="color:#101A36; font-weight:600; text-decoration:none;">Contact</a> •
@@ -849,6 +855,7 @@ export function renderServiceSubstantiveHtml(service: ServiceItem): string {
           }
         </div>
         <h1 style="font-size:26px; line-height:1.28; font-weight:800; color:#101A36; margin:0 0 8px 0;">${safeName}</h1>
+          ${renderToStaticMarkup(createElement(Author))}${renderToStaticMarkup(createElement(FollowBox))}
         <p style="font-size:15px; color:#475569; margin:0;">${safeDescription}</p>
       </header>
 
@@ -1005,7 +1012,7 @@ export function renderServiceSubstantiveHtml(service: ServiceItem): string {
         ${
           facts.checkoutBlocked || facts.complianceReviewRequired || facts.officialVerificationPending
             ? `<span style="display:inline-block; background:#FFFBEB; color:#92400E; border:1px solid #F59E0B; font-weight:700; font-size:13px; padding:9px 14px; border-radius:10px;">Online Checkout Paused Pending Review</span>`
-            : `<a href="/apply?service=${encodeURIComponent(service.name)}" style="display:inline-block; background:#F8FAFC; color:#101A36; border:1px solid #CBD5E1; font-weight:700; font-size:14px; padding:9px 16px; border-radius:10px; text-decoration:none;">Request Filing</a>`
+            : renderToStaticMarkup(createElement(ApplyButton,{service:service.name}))
         }
         ${
           facts.officialPortalUrl
@@ -1207,7 +1214,7 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
   ${renderPrimaryCategoryNavHtml()}
   <div style="max-width:960px; margin:0 auto; padding:4px 16px 0 16px; font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
     <aside style="background:#FFFBEB; border:1px solid #FDE68A; border-left:4px solid #F5A623; border-radius:0 10px 10px 0; padding:12px 16px; margin-bottom:14px; font-size:14px; color:#101A36; line-height:1.5;">
-      <strong>Official Transparency Notice:</strong> CSC DOST (cscdost.com) is an independent citizen portal operated by Authorized CSC VLE <strong>Wasim Ahmad Khanday</strong> (VLE ID: <strong>212515670018</strong>). We are <strong>NOT</strong> an official government website.
+      <strong>Official Transparency Notice:</strong> CSC DOST (cscdost.com) is an independent citizen portal operated by Authorized CSC VLE <strong>Er. Wasu</strong> (VLE ID: <strong>212515670018</strong>). We are <strong>NOT</strong> an official government website.
     </aside>
     <nav aria-label="Static Policy Pages" style="display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px;">
       ${navTabs
@@ -1238,7 +1245,7 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
             Verification &amp; Publishing Standards
           </span>
           <h1 style="font-size:28px; font-weight:800; color:#0f172a; margin:0 0 8px 0;">Editorial Policy &amp; Fact-Checking Standards</h1>
-          <p style="font-size:13px; color:#64748b; margin:0;">Editor-in-Chief: Wasim Ahmad Khanday (CSC VLE ID: 212515670018) • Last Reviewed: November 2026</p>
+          <p style="font-size:13px; color:#64748b; margin:0;">Editor-in-Chief: Er. Wasu (CSC VLE ID: 212515670018) • Last Reviewed: November 2026</p>
         </header>
 
         <section style="font-size:15px; color:#334155; line-height:1.75;">
@@ -1253,7 +1260,7 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
 
           <h2 style="font-size:20px; font-weight:700; color:#0f172a; margin:24px 0 10px 0;">2. Human Verification &amp; Plain-Language Value</h2>
           <ul style="padding-left:20px; margin:0 0 16px 0;">
-            <li>Every recruitment notice, date sheet, or scheme guide must be reviewed by a human editor (<strong>Wasim Ahmad Khanday</strong>) before publication.</li>
+            <li>Every recruitment notice, date sheet, or scheme guide must be reviewed by a human editor (<strong>Er. Wasu</strong>) before publication.</li>
             <li>Automated portal monitoring creates internal review drafts only and is strictly prohibited from auto-publishing live articles without human review and original rewriting.</li>
             <li>Each published post includes verified eligibility rules, important schedule milestones, document checklists, step-by-step application guidance, and a direct link to the primary official circular.</li>
             <li>Where an official notice does not specify a value (such as vacancy breakup, fee exemption, or cut-off time), CSC DOST explicitly instructs readers to check the official notification instead of guessing figures.</li>
@@ -1350,7 +1357,7 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
 
           <h2 style="font-size:20px; font-weight:700; color:#0f172a; margin:24px 0 10px 0;">8. Grievance Redressal Officer</h2>
           <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:16px;">
-            <p style="margin:0 0 6px 0;"><strong>Data Grievance Officer:</strong> Wasim Ahmad Khanday</p>
+            <p style="margin:0 0 6px 0;"><strong>Data Grievance Officer:</strong> Er. Wasu</p>
             <p style="margin:0 0 6px 0;"><strong>Designation:</strong> Lead VLE &amp; Operator, CSC DOST (VLE ID: 212515670018)</p>
             <p style="margin:0 0 6px 0;"><strong>Email:</strong> <a href="mailto:urnxtfd@gmail.com" style="color:#2563eb; font-weight:600;">urnxtfd@gmail.com</a></p>
             <p style="margin:0 0 6px 0;"><strong>Helpline:</strong> <a href="tel:+917006833767" style="color:#2563eb;">+91 70068 33767</a></p>
@@ -1386,7 +1393,7 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
           <div style="background:#fffbeb; border:1px solid #fef3c7; border-left:4px solid #f59e0b; padding:16px; border-radius:0 8px 8px 0; margin-bottom:20px;">
             <p style="margin:0; font-weight:700; color:#92400e; font-size:16px;">Independent Digital Facilitation Notice</p>
             <p style="margin:8px 0 0 0; color:#78350f; font-size:14px; line-height:1.6;">
-              CSC DOST (<code>www.cscdost.com</code>) is an independent private digital facilitation center operated by CSC Village Level Entrepreneur (VLE) Wasim Ahmad Khanday (VLE ID: 212515670018). We are <strong>NOT</strong> an official government website and we do not represent any government department, recruitment agency, or university.
+              CSC DOST (<code>www.cscdost.com</code>) is an independent private digital facilitation center operated by CSC Village Level Entrepreneur (VLE) Er. Wasu (VLE ID: 212515670018). We are <strong>NOT</strong> an official government website and we do not represent any government department, recruitment agency, or university.
             </p>
           </div>
 
@@ -1530,7 +1537,7 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
             Operator Profile &amp; Mission
           </span>
           <h1 style="font-size:28px; font-weight:800; color:#0f172a; margin:0 0 8px 0;">About CSC DOST (cscdost.com)</h1>
-          <p style="font-size:13px; color:#64748b; margin:0;">Published by Authorized CSC VLE Wasim Ahmad Khanday • Verified &amp; Active</p>
+          <p style="font-size:13px; color:#64748b; margin:0;">Published by Authorized CSC VLE Er. Wasu • Verified &amp; Active</p>
         </header>
 
         <section style="font-size:15px; color:#334155; space-y:16px;">
@@ -1544,7 +1551,7 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
           <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:18px; margin:20px 0;">
             <h2 style="font-size:18px; font-weight:700; color:#0f172a; margin:0 0 10px 0;">Certified CSC Entrepreneur Details</h2>
             <ul style="list-style:none; padding:0; margin:0; font-size:14px; color:#334155; line-height:1.9;">
-              <li><strong>Lead Operator:</strong> Wasim Ahmad Khanday</li>
+              <li><strong>Lead Operator:</strong> Er. Wasu</li>
               <li><strong>Authorized CSC VLE ID:</strong> 212515670018</li>
               <li><strong>MSME Udyam Registration:</strong> UDYAM-JK-01-0041957</li>
               <li><strong>Physical Facilitation Center:</strong> Sangran Qazigund, District Anantnag, Jammu &amp; Kashmir (PIN: 192221)</li>
@@ -1600,7 +1607,7 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
             <p style="font-size:14px; color:#334155; line-height:1.8; margin:0;">
               <strong>Address:</strong> CSC DOST Facilitation Desk, Sangran Qazigund, District Anantnag, Jammu &amp; Kashmir, PIN: 192221, India<br/>
               <strong>CSC VLE ID:</strong> 212515670018<br/>
-              <strong>Operator:</strong> Wasim Ahmad Khanday<br/>
+              <strong>Operator:</strong> Er. Wasu<br/>
               <strong>Working Hours:</strong> Mon – Sat: 9:00 AM – 7:00 PM IST (Closed Sundays)
             </p>
           </div>
@@ -1611,7 +1618,7 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
               <strong>Helpline / Phone:</strong> <a href="tel:+917006833767" style="color:#2563eb;">+91 70068 33767</a><br/>
               <strong>Alternate Contact:</strong> +91 96821 32895<br/>
               <strong>Support Email:</strong> <a href="mailto:urnxtfd@gmail.com" style="color:#2563eb; font-weight:600;">urnxtfd@gmail.com</a><br/>
-              <strong>Grievance Officer:</strong> Wasim Ahmad Khanday (<a href="mailto:urnxtfd@gmail.com" style="color:#2563eb; font-weight:600;">urnxtfd@gmail.com</a>)<br/>
+              <strong>Grievance Officer:</strong> Er. Wasu (<a href="mailto:urnxtfd@gmail.com" style="color:#2563eb; font-weight:600;">urnxtfd@gmail.com</a>)<br/>
               <strong>Tracking Desk:</strong> <a href="/track" style="color:#2563eb;">cscdost.com/track</a>
             </p>
           </div>
@@ -1620,7 +1627,7 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
         <section style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:18px; margin-top:16px; font-size:14px; color:#334155; line-height:1.7;">
           <h2 style="font-size:17px; font-weight:700; color:#0f172a; margin:0 0 8px 0;">Service Turnaround &amp; Citizen Verification Desk</h2>
           <p style="margin:0 0 10px 0;">
-            Every assisted citizen request received by CSC DOST is reviewed by Authorised CSC VLE Wasim Ahmad Khanday at our Sangran Qazigund facilitation desk during working hours (Monday to Saturday, 9:00 AM to 7:00 PM IST). Enquiries submitted via phone, WhatsApp, or email are typically acknowledged the same working day or on the next working morning.
+            Every assisted citizen request received by CSC DOST is reviewed by Authorised CSC VLE Er. Wasu at our Sangran Qazigund facilitation desk during working hours (Monday to Saturday, 9:00 AM to 7:00 PM IST). Enquiries submitted via phone, WhatsApp, or email are typically acknowledged the same working day or on the next working morning.
           </p>
           <p style="margin:0 0 10px 0;">
             Citizens from Anantnag, Kulgam, Qazigund, and across Jammu &amp; Kashmir can contact our desk for recruitment form assistance (JKSSB, SSC, RRB, Indian Army), university examination or admission queries (University of Kashmir, Cluster University Srinagar, IGNOU), and central or state welfare schemes such as PM-KISAN, Ayushman Bharat PM-JAY, and domicile certificate filings.
@@ -1636,7 +1643,7 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
           </p>
           <h3 style="font-size:15px; font-weight:700; color:#0f172a; margin:14px 0 6px 0;">Escalation, Privacy &amp; Refund Requests</h3>
           <p style="margin:0 0 12px 0;">
-            For personal document deletion requests under DPDP Act 2023 guidelines, delayed UPI reconciliation checks, or duplicate fee refund follow-ups, email <a href="mailto:urnxtfd@gmail.com" style="color:#2563eb; font-weight:600;">urnxtfd@gmail.com</a> with your CSC tracking token and payment reference ID. Grievance enquiries are logged directly by operator Wasim Ahmad Khanday (CSC VLE ID: 212515670018) and receive a written status reply within one to two working days, alongside our full <a href="/refund-policy" style="color:#2563eb; font-weight:600;">Refund &amp; Pricing Policy</a>.
+            For personal document deletion requests under DPDP Act 2023 guidelines, delayed UPI reconciliation checks, or duplicate fee refund follow-ups, email <a href="mailto:urnxtfd@gmail.com" style="color:#2563eb; font-weight:600;">urnxtfd@gmail.com</a> with your CSC tracking token and payment reference ID. Grievance enquiries are logged directly by operator Er. Wasu (CSC VLE ID: 212515670018) and receive a written status reply within one to two working days, alongside our full <a href="/refund-policy" style="color:#2563eb; font-weight:600;">Refund &amp; Pricing Policy</a>.
           </p>
           <h3 style="font-size:15px; font-weight:700; color:#0f172a; margin:14px 0 6px 0;">Quick Citizen Directories &amp; Self-Service Tools</h3>
           <p style="margin:0 0 6px 0;">
@@ -1676,7 +1683,7 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
 
       <section style="font-size:15px; color:#334155; line-height:1.7;">
         <p>
-          At <strong>CSC DOST</strong> (operated by Authorized CSC VLE <strong>Wasim Ahmad Khanday</strong>, VLE ID: <code>212515670018</code>, Sangran Qazigund, Anantnag, J&amp;K), citizens may read all job bulletins, scheme guides, and browser-local document tools free of cost. Charges apply only when you voluntarily request assisted form filing or physical printing at our desk.
+          At <strong>CSC DOST</strong> (operated by Authorized CSC VLE <strong>Er. Wasu</strong>, VLE ID: <code>212515670018</code>, Sangran Qazigund, Anantnag, J&amp;K), citizens may read all job bulletins, scheme guides, and browser-local document tools free of cost. Charges apply only when you voluntarily request assisted form filing or physical printing at our desk.
         </p>
 
         <h2 style="font-size:20px; font-weight:700; color:#0f172a; margin:24px 0 10px 0;">1. Indicative Service Pricing Tiers &amp; Delivery Timeframes</h2>
@@ -1754,44 +1761,7 @@ export function renderLegalPageSubstantiveHtml(pageType: string): string {
 }
 
 function renderPrimaryCategoryNavHtml(activeCategory?: string): string {
-  const categories = [
-    { slug: 'jobs', href: '/jobs', label: 'Jobs' },
-    { slug: 'education', href: '/education', label: 'Admissions' },
-    { slug: 'schemes', href: '/schemes', label: 'Schemes' },
-    { slug: 'services', href: '/services', label: 'Services' },
-    { slug: 'tools', href: '/tools', label: 'Tools' },
-    { slug: 'calculators', href: '/calculators', label: 'Calculators' },
-  ];
-
-  return `
-  <div class="csc-ssr-ticker" role="region" aria-label="Latest notices ticker">
-    <div class="csc-ssr-ticker-inner">
-      <span class="csc-ssr-live-pill">LIVE</span>
-      <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">J&amp;K &amp; All-India Jobs, Admit Cards, Results &amp; CSC Updates</span>
-    </div>
-  </div>
-  <header class="csc-ssr-header">
-    <div class="csc-ssr-header-row">
-      <a href="/" class="csc-ssr-brand">
-        <span class="csc-ssr-logo-box" aria-hidden="true">CD</span>
-        <span>CSC DOST</span>
-      </a>
-      <nav aria-label="Primary Navigation" class="csc-ssr-desk-nav">
-        ${categories
-          .map(
-            (cat) =>
-              `<a href="${cat.href}"${activeCategory === cat.slug ? ' style="color:#2455E6;"' : ''}>${cat.label}</a>`
-          )
-          .join('')}
-      </nav>
-    </div>
-    <div class="csc-ssr-disclosure">
-      <div class="csc-ssr-disclosure-inner">
-        <span>Independent citizen portal — not an official government website.</span>
-        <a href="/disclaimer" style="color:#2455E6; font-weight:700; text-decoration:underline;">Disclaimer →</a>
-      </div>
-    </div>
-  </header>`;
+  return renderToStaticMarkup(createElement(ClassicHeader,{route:'/'+(activeCategory||'')}));
 }
 
 export function renderHomepageSubstantiveHtml(
@@ -1800,7 +1770,7 @@ export function renderHomepageSubstantiveHtml(
   alertsConfig?: { whatsappUrl: string; whatsappType: 'channel' | 'group'; telegramUrl?: string },
   publishedGuides: GuideArticle[] = GUIDE_ARTICLES
 ): string {
-  return renderToStaticMarkup(createElement(ClassicHeader)) +
+  return renderToStaticMarkup(createElement(ClassicHeader,{route:'/'})) +
     '<main>' + renderToStaticMarkup(createElement(ClassicBoard, {
       posts, whatsapp: alertsConfig?.whatsappUrl, telegram: alertsConfig?.telegramUrl,
     })) + '</main>' + renderSsrPolicyFooterHtml();
@@ -1878,7 +1848,7 @@ export function renderArchiveSubstantiveHtml(posts: SarkariItem[]): string {
         <li><strong>Verify renewal documents early:</strong> If you plan to apply in the next recruitment cycle, prepare valid Domicile, RBA/EWS/Category certificates, and compliant photo/signature scans using our <a href="/services" style="color:#1F9D6B; font-weight:600;">J&amp;K Services Directory</a> and <a href="/tools" style="color:#1F9D6B; font-weight:600;">Document Tools</a> well before new forms open.</li>
       </ul>
       <p style="margin:0;">
-        Operated by Wasim Ahmad Khanday (Authorized CSC VLE ID: 212515670018, Sangran Qazigund, Anantnag, J&amp;K 192221). Always verify fresh cycles directly on the official issuing authority website before preparing any documents or fees.
+        Operated by Er. Wasu (Authorized CSC VLE ID: 212515670018, Sangran Qazigund, Anantnag, J&amp;K 192221). Always verify fresh cycles directly on the official issuing authority website before preparing any documents or fees.
       </p>
     </section>
     ${renderSsrPolicyFooterHtml()}
@@ -1930,7 +1900,7 @@ export function renderSchemeSubstantiveHtml(guide: GuideArticle): string {
     }
 
     <aside style="background:#FFFBEB; border-left:4px solid #F5A623; padding:12px 16px; border-radius:0 8px 8px 0; margin-bottom:20px; font-size:14px; color:#101A36;">
-      <strong>Independent Citizen Guide:</strong> CSC DOST (cscdost.com) is an independent portal, not a government website, operated by Wasim Ahmad Khanday (Authorized CSC VLE ID: 212515670018, Sangran Qazigund, Anantnag, J&amp;K 192221). This site does not guarantee scheme approval or benefit sanction. Always verify details on the official portal linked below.
+      <strong>Independent Citizen Guide:</strong> CSC DOST (cscdost.com) is an independent portal, not a government website, operated by Er. Wasu (Authorized CSC VLE ID: 212515670018, Sangran Qazigund, Anantnag, J&amp;K 192221). This site does not guarantee scheme approval or benefit sanction. Always verify details on the official portal linked below.
     </aside>
 
     <article style="background:#ffffff; border:1px solid #E2E8F0; border-radius:14px; padding:24px;">
@@ -1941,9 +1911,11 @@ export function renderSchemeSubstantiveHtml(guide: GuideArticle): string {
         <h1 style="font-size:28px; line-height:1.3; font-weight:800; color:#101A36; margin:0 0 12px 0;">
           ${safeTitle}
         </h1>
+          ${renderToStaticMarkup(createElement(Author))}${guideApplication(guide) ? renderToStaticMarkup(createElement(ApplyButton,{service:guide.title})) : ''}
+          ${renderToStaticMarkup(createElement(FollowBox))}
         <p style="font-size:16px; color:#475569; margin:0 0 10px 0;">${safeSummary}</p>
         <div style="font-size:13px; color:#64748B;">
-          <strong>Official Portal:</strong> ${safePortal} · <strong>Last updated:</strong> ${escapeHtml(guide.lastUpdated)}${guide.reviewedBy ? ` · <strong>Reviewed by:</strong> ${escapeHtml(guide.reviewedBy)}` : ''}
+          <strong>Official Portal:</strong> ${safePortal} · <strong>Last updated:</strong> ${escapeHtml(guide.lastUpdated)}${guide.reviewedBy ? ` · <strong>Reviewed by:</strong> ${escapeHtml(guide.reviewedBy.replace(/Wasim\s+Ahmad\s+Khanday/gi,'Er. Wasu'))}` : ''}
         </div>
       </header>
 
@@ -2040,7 +2012,7 @@ export function renderSchemeSubstantiveHtml(guide: GuideArticle): string {
       <section style="background:#F6F8FC; border:1px solid #E2E8F0; border-radius:12px; padding:18px; display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;">
         <div>
           <div style="font-weight:700; font-size:16px; color:#101A36;">Official Authority Portal &amp; Assisted Filing</div>
-          <div style="font-size:14px; color:#475569;">Verify details on ${safePortal} or contact Wasim Ahmad Khanday (+91 70068 33767).</div>
+          <div style="font-size:14px; color:#475569;">Verify details on ${safePortal} or contact Er. Wasu (+91 70068 33767).</div>
         </div>
         <div style="display:flex; gap:10px; flex-wrap:wrap;">
           <a href="${safeOfficialUrl}" target="_blank" rel="noopener noreferrer" style="display:inline-block; background:#101A36; color:#ffffff; font-weight:700; font-size:14px; padding:10px 18px; border-radius:10px; text-decoration:none;">
@@ -2742,7 +2714,7 @@ export function renderCategorySubstantiveHtml(
   if (categoryType === 'deadlines') {
     const activeDeadlines = getActiveClosingDeadlines(dedupedPosts, { includeAllActive: true });
     return `
-    ${renderPrimaryCategoryNavHtml('jobs')}
+    ${renderPrimaryCategoryNavHtml('deadlines')}
     <main class="ssr-category-wrapper" style="max-width:1100px; margin:0 auto; padding:8px 16px 32px 16px; font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; font-size:16px; color:#101A36; line-height:1.6;">
       <nav aria-label="Breadcrumb" style="font-size:14px; color:#475569; margin-bottom:16px;">
         <a href="/" style="color:#101A36; font-weight:600; text-decoration:none;">Home</a>
@@ -2840,7 +2812,7 @@ export function renderCategorySubstantiveHtml(
       : 'No active recruitment notifications matched your selection.';
 
     return `
-    ${renderPrimaryCategoryNavHtml('jobs')}
+    ${renderPrimaryCategoryNavHtml(isAdmitTab ? 'jobs?tab=admit_cards' : isResultsTab ? 'jobs?tab=results' : isAnswerKeysTab ? 'jobs?tab=answer_keys' : 'jobs')}
     <main class="ssr-category-wrapper" style="max-width:1100px; margin:0 auto; padding:8px 16px 32px 16px; font-family:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; font-size:16px; color:#101A36; line-height:1.6;">
       <nav aria-label="Breadcrumb" style="font-size:14px; color:#475569; margin-bottom:16px;">
         <a href="/" style="color:#101A36; font-weight:600; text-decoration:none;">Home</a>
@@ -3129,7 +3101,7 @@ export function renderCategorySubstantiveHtml(
             : facts.feesFromStoredData
               ? escapeHtml(facts.feesText)
               : '';
-          const waHref = `https://wa.me/917006833767?text=${encodeURIComponent(`Hello Wasim Ahmad Khanday (CSC DOST), I would like to enquire about ${s.name}`)}`;
+          const waHref = `https://wa.me/917006833767?text=${encodeURIComponent(`Hello Er. Wasu (CSC DOST), I would like to enquire about ${s.name}`)}`;
           return `
           <article style="background:#ffffff; border:1px solid #E2E8F0; border-radius:12px; padding:18px; display:flex; flex-direction:column; justify-content:space-between; gap:10px;">
             <div>
@@ -3289,6 +3261,7 @@ export function renderCategorySubstantiveHtml(
 
   // Apply or Track transactional pages (marked noindex in meta)
   return `
+  ${renderPrimaryCategoryNavHtml(categoryType)}
   <main class="ssr-category-wrapper" style="max-width:960px; margin:0 auto; padding:24px 16px; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Oxygen,Ubuntu,sans-serif; color:#0f172a; line-height:1.6;">
     <nav aria-label="Breadcrumb" style="font-size:13px; color:#64748b; margin-bottom:16px;">
       <a href="/" style="color:#1e56c8; text-decoration:none;">Home</a>

@@ -428,7 +428,7 @@ export const LEGAL_SEO_MAP: Record<string, RouteSeoMeta> = {
   about: {
     title: 'About Us | CSC DOST',
     description:
-      'Learn about CSC DOST in Sangran Qazigund, Anantnag, J&K, operated by Authorized CSC VLE Wasim Ahmad Khanday (VLE ID: 212515670018).',
+      'Learn about CSC DOST in Sangran Qazigund, Anantnag, J&K, operated by Authorized CSC VLE Er. Wasu (VLE ID: 212515670018).',
     canonicalUrl: `${SITE_ORIGIN}/about-us`,
     robots: 'index, follow',
     ogType: 'website',

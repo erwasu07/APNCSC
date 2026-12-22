@@ -1,3 +1,4 @@
+import {registerComments} from './src/server/articleComments';
 import 'dotenv/config';
 import { auditNotice, activePortalFailure } from './src/utils/noticeAdAudit';
 import express, { Request, Response, NextFunction } from 'express';
@@ -596,6 +597,7 @@ function getLiveAdminConfig() {
 }
 
 // Request JSON body parsing with extended limits for document uploads & raw body capture for webhook verification
+app.use('/api/article-comments',express.json({limit:'6kb'}));
 app.use(express.json({
   limit: '50mb',
   verify: (req: any, _res: any, buf: Buffer) => {
@@ -993,6 +995,14 @@ app.post('/api/tracker/service-view', (req: Request, res: Response) => {
 });
 
 // Public API: Retrieve active announcements and public info (cached briefly, invalidated automatically on DB edits)
+registerComments(app,getResolvedDbPath,topic=>{
+  const id=topic.slice(topic.indexOf(':')+1);
+  if(topic.startsWith('post:'))return getAllMergedSarkariPosts().some(p=>p.id===id && isPublishedSarkariItem(p) && !p.duplicateOfId);
+  if(topic.startsWith('service:'))return getAllMergedServices().some(s=>s.id===id && s.publicationStatus!=='draft' && s.publicationStatus!=='archived' && !s.duplicateOfId);
+  if(topic.startsWith('scheme:'))return getPublishedMergedGuides(getGuideStates(),ALL_GUIDE_ARTICLES).some(g=>g.id===id);
+  return false;
+},authenticateAdmin);
+
 app.get('/api/public-data', (_req, res) => {
   const cacheKey = `public-data:${getDbRevision()}`;
   const cached = publicApiCache.get(cacheKey);
@@ -10742,7 +10752,7 @@ function renderDynamicMetaHtml(
   const matchService = urlPath.match(/^\/service\/([^/?#]+)/i);
   const matchScheme = urlPath.match(/^\/scheme\/([^/?#]+)/i);
   const postParam = (req.query.post as string) || (req.query.job as string) || (req.query.id as string) || (req.query.notice as string);
-  const serviceParam = req.query.service as string;
+  const serviceParam = urlPath === '/' ? req.query.service as string : undefined;
   const schemeParam = req.query.scheme as string;
 
   // Determine host and protocol dynamically for preview/dev OG images
@@ -11194,7 +11204,7 @@ function renderDynamicMetaHtml(
       : matchedGuide
       ? (toIsoDate(matchedGuide.reviewedAt || matchedGuide.lastUpdated) || articlePublishedDate)
       : articlePublishedDate;
-    const guideReviewer = matchedGuide?.reviewedBy || 'Wasim Ahmad Khanday';
+    const guideReviewer = matchedGuide?.reviewedBy?.replace(/Wasim\s+Ahmad\s+Khanday/gi,'Er. Wasu') || 'Er. Wasu';
     const articleLd = {
       "@context": "https://schema.org",
       "@type": "Article",
@@ -11212,7 +11222,8 @@ function renderDynamicMetaHtml(
         },
         {
           "@type": "Person",
-          "name": guideReviewer
+          "name": guideReviewer,
+          "image": guideReviewer === "Er. Wasu" ? baseOrigin + "/er-wasu.webp" : undefined
         }
       ],
       "publisher": {
@@ -11386,7 +11397,7 @@ ${JSON.stringify(breadcrumbLd, null, 2)}
     );
   }
 
-  if (initialBootstrapData?.route === 'home' || initialBootstrapData?.route === 'post') {
+  if (!adminMatch && !/^\/(apply|track|verify-receipt|dev)(\/|$)/i.test(urlPath)) {
     html = html.replace(/<meta name="viewport" content="[^"]*"/i, '<meta name="viewport" content="width=720"');
   }
 
@@ -11710,7 +11721,7 @@ if (IS_PRODUCTION_RUNTIME) {
         reqPathLower.startsWith('/track') ||
         reqPathLower.startsWith('/verify-receipt') ||
         reqPathLower === '/dev/thumbnails';
-      const cacheKey = `ssr:${getDbRevision()}:${req.originalUrl || req.url}`;
+      const cacheKey = `ssr:classic2:${getDbRevision()}:${req.originalUrl || req.url}`;
 
       if (!isPrivateRoute) {
         const cached = ssrHtmlCache.get(cacheKey);

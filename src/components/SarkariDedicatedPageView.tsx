@@ -1,3 +1,4 @@
+import {assistedArticle} from '../utils/assistedArticle';
 import { noticePortal } from '../data/noticePortals';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -397,7 +398,7 @@ function SarkariLakePostView({
         ) || undefined,
       author: [
         { '@type': 'Organization', name: 'CSC DOST', url: SITE_ORIGIN },
-        { '@type': 'Person', name: 'Wasim Ahmad Khanday' },
+        { '@type': 'Person', name: 'Er. Wasu' },
       ],
       publisher: { '@type': 'Organization', name: 'CSC DOST', url: SITE_ORIGIN },
       mainEntityOfPage: {
@@ -468,19 +469,6 @@ function SarkariLakePostView({
       window.dispatchEvent(new PopStateEvent('popstate'));
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
-  };
-
-  const handleAssistedApply = (e?: React.MouseEvent) => {
-    if (e && !e.metaKey && !e.ctrlKey && e.button === 0) {
-      e.preventDefault();
-    } else if (e) {
-      return;
-    }
-    onApplyService(
-      isEducation
-        ? `Admission / Exam Form Assistance: ${item.title}`
-        : `Filing Application: ${item.title}`
-    );
   };
 
   const handleShareClick = () => {
@@ -631,6 +619,7 @@ function SarkariLakePostView({
 
   return (
     <LakeArticle
+      assisted={assistedArticle(item)}
       id={item.id}
       category={lakeCategory}
       title={heroTitle}
@@ -672,7 +661,7 @@ function SarkariLakePostView({
           ))}
         </>
       }
-      author="Wasim Ahmad Khanday · CSC DOST Editorial Desk"
+      author="Er. Wasu · CSC DOST Editorial Desk"
       published={publishedDateText || item.postDate || 'Recent'}
       updated={
         lastUpdatedText && lastUpdatedText !== publishedDateText
@@ -1219,32 +1208,6 @@ function SarkariLakePostView({
             </div>
           </div>
         </>
-      }
-      extra={
-        !statusInfo.isClosed && !statusInfo.isCancelled ? (
-          <section
-            className="la-csc-desk la-no-print"
-            aria-label="Optional CSC Assisted Filing Desk"
-          >
-            <div>
-              <strong>Optional CSC Assisted Desk</strong>
-              <small>
-                Need help formatting photos, PDFs, or submitting via an
-                authorised CSC VLE desk? This is an optional paid citizen
-                service, separate from the free official portal above.
-              </small>
-            </div>
-            <button
-              type="button"
-              onClick={() => handleAssistedApply()}
-              className="la-csc-btn"
-            >
-              {isOfflineMode
-                ? 'Request Form Assistance (Optional)'
-                : 'CSC Assisted Filing (Optional)'}
-            </button>
-          </section>
-        ) : undefined
       }
       faq={faqItems.map((fq) => [fq.question, fq.answer] as [string, string])}
       related={relatedNotices.map((rel) => ({

@@ -294,7 +294,7 @@ export default function ExploreServicesDesk({
                 ? item.requirements.filter((r) => Boolean(r && r.trim() && !/\[VERIFY\]/i.test(r)))
                 : [];
               const whatsappEnquiryUrl = `https://wa.me/917006833767?text=${encodeURIComponent(
-                `Hello Wasim Ahmad Khanday (CSC DOST), I would like to enquire about: ${item.name} (https://www.cscdost.com/service/${item.id})`
+                `Hello Er. Wasu (CSC DOST), I would like to enquire about: ${item.name} (https://www.cscdost.com/service/${item.id})`
               )}`;
 
               return (

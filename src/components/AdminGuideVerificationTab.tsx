@@ -58,7 +58,7 @@ export default function AdminGuideVerificationTab({ adminToken }: AdminGuideVeri
   const [stepByStepText, setStepByStepText] = useState('');
   const [faqsState, setFaqsState] = useState<GuideArticle['faqs']>([]);
   const [checkedMarkers, setCheckedMarkers] = useState<Record<string, boolean>>({});
-  const [verifierName, setVerifierName] = useState('Wasim Ahmad Khanday (CSC VLE)');
+  const [verifierName, setVerifierName] = useState('Er. Wasu (CSC VLE)');
   const [verifiedDate, setVerifiedDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [confirmVerified, setConfirmVerified] = useState(false);
   const [reviewNotes, setReviewNotes] = useState('');

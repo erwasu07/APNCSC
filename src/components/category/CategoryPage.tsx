@@ -217,27 +217,6 @@ export default function CategoryPage({
     setActiveStatus(resolveStatusFromSearch(rawSearch));
   }, [category, educationSubRoute, rawSearch]);
 
-  // Load Manrope + Instrument Serif dynamically ONLY while CategoryPage is mounted
-  useEffect(() => {
-    if (typeof document === 'undefined') return;
-    const linkId = 'cm-google-fonts';
-    let link = document.getElementById(linkId) as HTMLLinkElement | null;
-    if (!link) {
-      link = document.createElement('link');
-      link.id = linkId;
-      link.rel = 'stylesheet';
-      link.href =
-        'https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Instrument+Serif:ital@1&display=swap';
-      document.head.appendChild(link);
-    }
-    return () => {
-      try {
-        const el = document.getElementById(linkId);
-        if (el && el.parentNode) el.parentNode.removeChild(el);
-      } catch {}
-    };
-  }, []);
-
   const dataset = useMemo(
     () => buildCategoryDataset(category, syncedPosts, educationSubRoute, publishedGuides),
     [category, syncedPosts, educationSubRoute, publishedGuides]
@@ -618,58 +597,8 @@ export default function CategoryPage({
 
   return (
     <div className="cat-midnight">
-      {/* 1. LIVE STRIP (Deadlines categories: jobs, education — hidden on pure Admit Cards / Results tabs) */}
-      {dataset.hero.hasDeadlines && !isStrictDedicatedNoticeTab && dataset.liveStripItem && (
-        <div className="cm-live-strip">
-          <div className="cm-container">
-            <a
-              href={dataset.liveStripItem.href}
-              onClick={(e) => handleOpenItem(e, dataset.liveStripItem!)}
-              className="cm-live-strip-link"
-            >
-              <span className="cm-live-strip-dot" aria-hidden="true" />
-              <span className="cm-live-strip-days">
-                {dataset.liveStripItem.daysRemaining === 0
-                  ? 'Closes today'
-                  : `${dataset.liveStripItem.daysRemaining} days left`}
-              </span>
-              <span className="cm-live-strip-text">
-                {dataset.liveStripItem.title} closes {dataset.liveStripItem.dateDisplay} →
-              </span>
-            </a>
-          </div>
-        </div>
-      )}
-
-      {/* 2. HERO */}
       <header className="cm-hero">
-        <div className="cm-hero-grid" aria-hidden="true" />
-        <div className="cm-container cm-hero-inner">
-          {/* Top Brand + Apply Pill Row */}
-          <div className="cm-hero-topbar cm-anim">
-            <a
-              href="/"
-              onClick={(e) => navigateRoute(e, '/')}
-              className="cm-brand"
-              aria-label="CSC DOST Homepage"
-            >
-              <span className="cm-brand-mark" aria-hidden="true">
-                CD
-              </span>
-              <span className="cm-brand-name">CSC DOST</span>
-            </a>
-
-            <a
-              href="/apply"
-              onClick={handleApplyClick}
-              className="cm-btn-primary cm-btn-sm"
-            >
-              <span>Apply Now</span>
-              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-            </a>
-          </div>
-
-          {/* Scrollable 6-Category Pill Navigation */}
+        <div className="cm-container">
           <nav aria-label="Portal Categories" className="cm-catnav cm-anim cm-delay-1">
             {CATEGORY_NAV_PILLS.map((pill) => {
               const isActive = pill.slug === category;
@@ -687,15 +616,8 @@ export default function CategoryPage({
             })}
           </nav>
 
-          {/* Live Bulletin Status Pill */}
-          <div className="cm-live-tag cm-anim cm-delay-2">
-            <span className="cm-live-tag-dot" aria-hidden="true" />
-            <span>Live bulletin · updated {dataset.updatedLabel}</span>
-          </div>
-
-          {/* Hero Title (up to 76px with Instrument Serif italic accent) */}
           <h1 className="cm-h1 cm-anim cm-delay-2">
-            {effectiveHeroLead}
+            {effectiveHeroLead}{' '}
             <em className="cm-h1-accent">{effectiveHeroAccent}</em>
           </h1>
 
@@ -1076,7 +998,7 @@ export default function CategoryPage({
         {/* 9. PUBLISHER BLOCK */}
         <section aria-label="Publisher Disclosure" className="cm-publisher">
           <p>
-            Wasim Ahmad Khanday, Authorised CSC VLE ID 212515670018, Sangran Qazigund, Anantnag,
+            Er. Wasu, Authorised CSC VLE ID 212515670018, Sangran Qazigund, Anantnag,
             J&amp;K 192221, +91 70068 33767
           </p>
           <p>CSC DOST is not a government website.</p>
@@ -1094,18 +1016,7 @@ export default function CategoryPage({
         </section>
       </div>
 
-      {/* 10. MOBILE FIXED BOTTOM BAR (hidden >= 768px) */}
-      <div className="cm-mobile-bar">
-        <div className="cm-mobile-bar-inner">
-          <span className="cm-mobile-bar-text">
-            Need help applying? Visit our assisted desk
-          </span>
-          <a href="/apply" onClick={handleApplyClick} className="cm-btn-primary cm-btn-sm">
-            <span>Apply Now</span>
-            <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-          </a>
-        </div>
-      </div>
+
     </div>
   );
 }

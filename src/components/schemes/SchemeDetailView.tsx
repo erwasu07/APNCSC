@@ -1,3 +1,5 @@
+import {guideApplication} from '../../utils/assistedArticle';
+import {Author, ApplyButton, FollowBox, Comments} from '../ArticleCommunity';
 import React, { useEffect, useMemo } from 'react';
 import {
   AlertCircle,
@@ -80,7 +82,7 @@ export default function SchemeDetailView({
     if (article.reviewedBy) {
       authors.push({
         '@type': 'Person',
-        name: article.reviewedBy,
+        name: article.reviewedBy.replace(/Wasim\s+Ahmad\s+Khanday/gi,'Er. Wasu'),
       });
     }
     authors.push({
@@ -292,12 +294,14 @@ export default function SchemeDetailView({
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-medium text-[var(--text-muted)] pt-1">
               <span>Last updated: {article.lastUpdated}</span>
               <span aria-hidden="true">·</span>
-              <span>Reviewed by: {article.reviewedBy || article.author}</span>
+              <Author/>
               <span aria-hidden="true">·</span>
               <span>{t.independentChip}</span>
             </div>
           </div>
 
+          <FollowBox/>
+          {guideApplication(article) && <ApplyButton service={article.title}/>}
           {/* Primary Actions Bar */}
           <div className="pt-3 border-t border-[var(--border-default)] flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2.5">
@@ -692,8 +696,9 @@ export default function SchemeDetailView({
         officialUrl={article.officialUrl}
         officialLabel={t.schemesOfficialPortalBtn}
         shareWhatsAppUrl={whatsappShareUrl}
-        aboveBottomNav={true}
+        aboveBottomNav={false}
       />
+      <Comments key={article.id} topic={'scheme:'+article.id}/>
     </article>
   );
 }

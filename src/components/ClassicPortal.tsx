@@ -49,12 +49,17 @@ const navigation = [
 ];
 type Result = { label: string; href: string };
 export function ClassicHeader({
+  route,
   onAlerts,
   unread = 0,
 }: {
+  route?: string;
   onAlerts?: () => void;
   unread?: number;
 }) {
+  const [pathname,query] = (route || '').split('?');
+  const tab = new URLSearchParams(query).get('tab');
+  const current = tab ? pathname + '?tab=' + tab : pathname;
   const modal = useRef<HTMLDialogElement>(null);
   const request = useRef(0);
   const [title, setTitle] = useState('');
@@ -162,7 +167,7 @@ export function ClassicHeader({
         <div className="cd-nav">
           <nav className="cd-width" aria-label="Main">
             {navigation.map(([name, url]) => (
-              <a key={name} href={url}>
+              <a key={name} href={url} aria-current={current === url ? 'page' : undefined}>
                 {name}
               </a>
             ))}
