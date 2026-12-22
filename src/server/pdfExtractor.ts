@@ -1,3 +1,4 @@
+import { timing } from './publishingV8';
 import {noticeDates} from './noticeDates';
 import {reader,readPages} from './pageOcr';
 import crypto from 'crypto';
@@ -69,6 +70,7 @@ export interface RawDiscoveredNotice {
 }
 
 export interface ExtractedNoticeCandidate {
+  v8VerifiedDetail?: boolean;
   verifiedDates?:ReturnType<typeof noticeDates>;
   sourceId: string;
   sourceName: string;
@@ -819,7 +821,7 @@ export async function tryMultiLangOcrOnPdfBuffer(buffer: Buffer,pageLimit=MAX_OC
     const native=getNativeTesseractLanguages();
     const languages=native.length?native:prepareLocalTesseractJsLangDir().langs;
     const result=await readPages(imageBuffers,reader(tmpDir,native,prepareLocalTesseractJsLangDir));
-    const used=result.confidence>=80 && isReadableExtractedText(result.text);
+    const used=result.confidence>=85 && isReadableExtractedText(result.text);
     return {...result,languages,used,text:used?result.text:undefined,
       error:used?undefined:'Incomplete or low-confidence OCR ('+result.confidence+'%)'};
   } catch (err: any) {
@@ -849,6 +851,7 @@ export interface PdfExtractionResult {
   ocrConfidence?: number;
   ocrLanguages?: string[];
   ocrError?: string;
+  completeText?: boolean;
   extractionMethod: 'pdfjs' | 'bt_et_stream' | 'ocr' | 'image_only_no_ocr' | 'invalid_pdf';
 }
 
@@ -902,6 +905,7 @@ export async function extractTextAndHashFromPdfBuffer(
     try {
       const pdfjs: any = await import('pdfjs-dist/legacy/build/pdf.mjs').catch(() => null);
       if (pdfjs && typeof pdfjs.getDocument === 'function') {
+        let readablePages = 0;
         const joined = await withTimeoutGuard(
           (async () => {
             const loadingTask = pdfjs.getDocument({
@@ -921,6 +925,7 @@ export async function extractTextAndHashFromPdfBuffer(
                 const pageText = (content.items || [])
                   .map((item: any) => (typeof item?.str === 'string' ? item.str : ''))
                   .join(' ');
+                if (isReadableExtractedText(pageText)) readablePages++;
                 if (pageText.trim()) chunks.push(pageText.trim());
               }
               return chunks.join('\n').replace(/\s+/g, ' ').trim();
@@ -939,6 +944,7 @@ export async function extractTextAndHashFromPdfBuffer(
         if (joined.length >= 35 && isReadableExtractedText(joined)) {
           return {
             sha256,
+            completeText: readablePages === detectedPages && joined.length <= 25000,
             text: joined.slice(0, 35_000),
             pages: detectedPages,
             pdfCreationDate,
@@ -1551,7 +1557,7 @@ export function buildExtractedNoticeCandidate(params: {
           ? `Scanned/image-only PDF OCR did not produce verified text (${ocrError}) — manual review required`
           : 'Scanned/image-only PDF detected without OCR text layer — verify printed details manually'
       );
-    } else if (typeof ocrConfidence === 'number' && ocrConfidence < 65) {
+    } else if (typeof ocrConfidence === 'number' && ocrConfidence < 85) {
       confidence -= 12;
       uncertainReasons.push(`Scanned PDF OCR confidence is low (${ocrConfidence}%) — verify dates and eligibility manually`);
     }
@@ -1564,23 +1570,12 @@ export function buildExtractedNoticeCandidate(params: {
   if (advertisementNo) confidence += 6;
 
   // Differentiate deadline requirement cleanly by notice stage & canonical type
-  const stageRequiresDeadline =
-    (classification.stage === 'recruitment' ||
-      classification.stage === 'admission' ||
-      classification.stage === 'exam_form' ||
-      classification.stage === 'correction') &&
-    classification.canonicalType !== 'general_notice' &&
-    classification.canonicalType !== 'syllabus';
-
-  if (
-    fields.lastDate ||
-    (classification.stage === 'correction' && fields.correctionWindow) ||
-    !stageRequiresDeadline
-  ) {
-    confidence += 6;
-  } else {
-    uncertainReasons.push('Closing/deadline date was not clearly extracted from the official document');
-  }
+  const policy = timing({ title: cleanTitle, stage: classification.stage,
+    canonicalType: classification.canonicalType, verifiedDates, lastDate: fields.lastDate,
+    correctionWindow: fields.correctionWindow }, params.now);
+  if (policy.issues.length) uncertainReasons.push(...policy.issues.map(issue =>
+    issue.startsWith('Missing verified closing deadline') ? 'Closing/deadline date was not clearly extracted from the official document' : issue));
+  else confidence += 6;
 
   if (/click\s+here|view\s+more|read\s+more|download\s+pdf|new\s+notice|notification$/i.test(cleanTitle)) {
     confidence -= 25;
@@ -1603,7 +1598,7 @@ export function buildExtractedNoticeCandidate(params: {
     );
   }
 
-  if (isImageOnlyPdf && (!ocrUsed || Boolean(ocrError) || (typeof ocrConfidence === 'number' && ocrConfidence < 65))) {
+  if (isImageOnlyPdf && (!ocrUsed || Boolean(ocrError) || (typeof ocrConfidence === 'number' && ocrConfidence < 85))) {
     confidence = Math.min(confidence, 74);
   }
 
