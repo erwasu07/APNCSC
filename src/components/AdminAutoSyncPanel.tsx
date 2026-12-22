@@ -325,6 +325,10 @@ export default function AdminAutoSyncPanel() {
   const [auditProgress, setAuditProgress] = useState('');
   const [runningDraftAudit, setRunningDraftAudit] = useState(false);
   const [repairingCategories, setRepairingCategories] = useState(false);
+  const [recovery,setRecovery] = useState<{token:string;actions:import('../server/recoveryV9').Action[]}|null>(null);
+  const [selected,setSelected] = useState<string[]>([]);
+  const [showHeld,setShowHeld] = useState(false);
+  const [receipt,setReceipt] = useState('');
   const [draftAuditLiveCheck, setDraftAuditLiveCheck] = useState(false);
   const [repairPreviewingId, setRepairPreviewingId] = useState<string | null>(null);
   const [repairPreview, setRepairPreview] = useState<any>(null);
@@ -569,6 +573,7 @@ export default function AdminAutoSyncPanel() {
   };
 
   const runDraftReAudit = async (liveCheck = draftAuditLiveCheck) => {
+    setRecovery(null);
     setRunningDraftAudit(true);
     setBanner(null);
     setDraftAuditReport(null);
@@ -592,7 +597,7 @@ export default function AdminAutoSyncPanel() {
             const index = cursor++;
             const row = report.drafts[index];
             const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), 20000);
+            const timer = setTimeout(() => controller.abort(), 36000);
             const checked = await safeFetchApiJson(
               endpoint + '?live=1&index=' + index + '&snapshot=' + encodeURIComponent(report.snapshot),
               {headers:getStaffAuthHeaders(), signal:controller.signal}
@@ -706,25 +711,30 @@ export default function AdminAutoSyncPanel() {
     }
   };
 
-  const runCategoryRepair = async () => {
+  const runRecovery = async (apply:boolean) => {
+    if (apply && (!selected.length || !recovery || !window.confirm(
+      'Back up the database and apply '+selected.length+' selected draft changes? No article will be published or deleted.'))) return;
     setRepairingCategories(true);
     setBanner(null);
-    const result = await safeFetchApiJson('/api/staff/category-audit/apply', {
-      method: 'POST',
-      headers: getStaffAuthHeaders(true),
-    });
-    if (result.ok && result.data?.success && result.data?.report) {
-      const r = result.data.report;
-      setBanner({
-        type: 'success',
-        text: `Category integrity repair complete (backup ${r.backupPath ? 'created' : 'not needed'}): ${r.correctedPostsCount} dynamic post(s)/draft(s) and ${r.correctedReviewQueueCount} review queue item(s) corrected; ${r.ambiguousPostsCount} ambiguous notice(s) flagged for manual review.`,
+    setReceipt('');
+    setRepairPreview(null);
+    try {
+      const r=await safeFetchApiJson('/api/staff/auto-sync/recovery-v9',{
+        method:'POST',headers:getStaffAuthHeaders(true),
+        body:JSON.stringify(apply?{action:'apply',approve:true,token:recovery?.token,ids:selected}:{action:'preview'})
       });
+      setSelected([]);
+      if (!r.ok || !r.data?.success) {
+        setRecovery(null);
+        setBanner({type:'error',text:r.error||'Recovery unavailable. Refresh and preview again.'});
+        return;
+      }
+      if (!apply) { setRecovery(r.data.result); return; }
+      setRecovery(null);
+      setReceipt('Saved '+r.data.result.count+' draft changes. Backup saved in recovery-backups/'+r.data.result.backup);
       await runDraftReAudit(draftAuditLiveCheck);
       await loadStatus(true);
-    } else {
-      setBanner({ type: 'error', text: result.error || 'Failed to apply category integrity repair.' });
-    }
-    setRepairingCategories(false);
+    } finally { setRepairingCategories(false); }
   };
 
   const previewDraftRepair = async (postId: string) => {
@@ -1694,12 +1704,12 @@ export default function AdminAutoSyncPanel() {
                   </label>
                   <button
                     type="button"
-                    onClick={runCategoryRepair}
+                    onClick={()=>runRecovery(false)}
                     disabled={repairingCategories || runningDraftAudit}
                     className="px-3 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     {repairingCategories ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-                    <span>Repair Categories (With Backup)</span>
+                    <span>Preview V9 Recovery</span>
                   </button>
                   <button
                     type="button"
@@ -1726,6 +1736,34 @@ export default function AdminAutoSyncPanel() {
                     link.remove();
                     setTimeout(() => URL.revokeObjectURL(link.href),1000);
                   }}>Export Draft Audit JSON</button>
+              )}
+              {receipt && <p role="status" className="text-xs text-emerald-800 break-all">{receipt}</p>}
+              {recovery && (
+                <section className="rounded-xl border border-[#841437]/30 bg-white text-xs overflow-hidden">
+                  <div className="flex items-center justify-between bg-[#841437] text-white px-4 py-3">
+                    <strong>Draft recovery · {recovery.actions.length} available</strong>
+                    <button type="button" disabled={repairingCategories} onClick={()=>setRecovery(null)}>Close</button>
+                  </div>
+                  <p className="p-3 text-slate-700">Select the changes you approve. Archive and quarantine hide drafts from the active audit list. Use Restore here to bring them back. Dates and article text require individual review.</p>
+                  <div className="max-h-[50vh] overflow-y-auto divide-y divide-slate-200">
+                    {recovery.actions.map(a=>(
+                      <label key={a.id} className="flex gap-3 p-3 hover:bg-rose-50 cursor-pointer items-start">
+                        <input type="checkbox" className="mt-1 w-4 h-4 shrink-0 accent-[#841437]" disabled={repairingCategories}
+                          checked={selected.includes(a.id)} onChange={()=>setSelected(prev=>prev.includes(a.id)?prev.filter(x=>x!==a.id):[...prev,a.id])}/>
+                        <span className="min-w-0 break-words">
+                          <strong className="text-[#841437]">{a.kind} · </strong><b>{a.title}</b>
+                          <span className="block text-slate-600 my-1">{a.reason}</span>
+                          {a.changes.map(c=><span className="block font-mono text-[11px]" key={c.field}>{c.field} · {c.before??'—'} → {c.after??'—'}</span>)}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap gap-3 items-center p-3 border-t">
+                    <button type="button" disabled={!selected.length||repairingCategories} onClick={()=>runRecovery(true)}
+                      className="rounded-lg bg-[#841437] px-4 py-3 text-white font-bold disabled:opacity-50">Back up &amp; apply selected ({selected.length})</button>
+                    <button type="button" disabled={repairingCategories} onClick={()=>setSelected([])}>Clear selection</button>
+                  </div>
+                </section>
               )}
               {runningDraftAudit && <div role="status"  className="text-sm text-blue-800">{auditProgress}</div>}
               {draftAuditReport ? (
@@ -1951,11 +1989,16 @@ export default function AdminAutoSyncPanel() {
                   )}
 
                   <div className="space-y-2 max-h-96 overflow-y-auto">
+                    {draftAuditReport.drafts?.some((d:any)=>d.v9Hold) && (
+                      <button type="button" onClick={()=>setShowHeld(!showHeld)} className="text-xs font-bold p-2 text-[#841437]">
+                        {showHeld?'Show active drafts':'Include archived and quarantined drafts'} · {draftAuditReport.drafts.filter((d:any)=>d.v9Hold).length} held
+                      </button>
+                    )}
                     {(!draftAuditReport.drafts || draftAuditReport.drafts.length === 0) ? (
                       <p className="text-xs text-slate-400 py-5 text-center">No drafts currently exist in persistent storage.</p>
                     ) : (
-                      draftAuditReport.drafts.map((d: any) => {
-                        const rec = formatDraftRecommendation(d.recommendation);
+                      draftAuditReport.drafts.filter((d:any)=>!d.v9Hold||showHeld).map((d: any) => {
+                        const rec = d.v9Hold ? {label:'Held · '+d.v9Hold,cls:'bg-slate-100 text-slate-800'} : formatDraftRecommendation(d.recommendation);
                         return (
                           <div
                             key={d.postId}
@@ -2011,7 +2054,7 @@ export default function AdminAutoSyncPanel() {
                             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                               <button
                                 type="button"
-                                disabled={repairPreviewingId === d.postId || applyingRepair}
+                                disabled={!!d.v9Hold || repairingCategories || repairPreviewingId === d.postId || applyingRepair}
                                 onClick={() => previewDraftRepair(d.postId)}
                                 className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-900 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50"
                               >

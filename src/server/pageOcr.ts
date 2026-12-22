@@ -38,7 +38,7 @@ export async function preparePage(input: Buffer, binary: boolean) {
   return sharp(frame.data, { raw }).png().toBuffer();
 }
 
-type Read = (img: Buffer, psm: '6' | '11', timeout: number) => Promise<{ text: string; confidence: number }>;
+type Read = (img: Buffer, psm: '6' | '11' | '3', timeout: number) => Promise<{ text: string; confidence: number }>;
 export function reader(dir: string, langs: string[], local: () => { dir: string; langs: string[] }): Read {
   return async (img, psm, timeout) => {
     if (langs.length) {
@@ -91,15 +91,17 @@ export async function readPages(images: Buffer[], read: Read, prepare = prepareP
     const start = Date.now();
     let best = { text: '', confidence: 0 };
     const attempts = [];
-    for (const psm of ['6', '11'] as const) {
+    // Automatic layout analysis can recover multi-column notices. Keep one shared page budget.
+    for (const psm of ['6', '11', '3'] as const) {
+      if (psm === '3' && (!best.text || best.confidence >= 85)) break;
       try {
-        const prepared = await prepare(img, psm === '11').catch(() => img);
+        const prepared = psm === '3' ? img : await prepare(img, psm === '11').catch(() => img);
         const remaining = timeout - (Date.now() - start);
         if (remaining <= 0) throw Error('Timeout');
         const r = await read(
           prepared,
           psm,
-          Math.min(remaining, psm === '6' ? Math.floor(timeout * 0.65) : timeout),
+          Math.min(remaining, Math.floor(timeout * (psm==='6' ? 0.55 : psm==='11' ? 0.35 : 1))),
         );
         attempts.push({ psm, confidence: r.confidence });
         if (

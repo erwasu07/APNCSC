@@ -816,6 +816,35 @@ function writeDbToDiskSilent(data: DatabaseSchema): void {
   }
 }
 
+// Caller holds withAutoSyncDbLock. Keep recovery writes fail-closed even on read-only storage.
+export function saveReviewedDrafts(expected: any[], next: any[]) {
+  const db = getDb();
+  const bytes = fs.readFileSync(DB_PATH);
+  const disk = JSON.parse(bytes.toString());
+  if (JSON.stringify(expected)!==JSON.stringify(disk.customPosts) ||
+      JSON.stringify(expected)!==JSON.stringify(db.customPosts) ||
+      expected.length!==next.length || next.some((p,i)=>p.id!==expected[i].id ||
+        (p!==expected[i] && (p.publicationStatus!=='draft'||expected[i].publicationStatus!=='draft'))))
+    throw Error('Drafts changed. Preview again.');
+  const folder = path.join(DATA_DIR,'recovery-backups');
+  fs.mkdirSync(folder,{recursive:true,mode:0o700});
+  const name = 'v9-'+new Date().toISOString().replace(/:/g,'-')+'-'+process.pid+'.json';
+  const backup = path.join(folder,name);
+  fs.writeFileSync(backup,bytes,{flag:'wx',mode:0o600,flush:true});
+  if (!fs.readFileSync(backup).equals(bytes)) throw Error('Unverified backup');
+  const temp = DB_PATH+'.'+name+'.tmp';
+  try {
+    fs.writeFileSync(temp,JSON.stringify({...disk,customPosts:next},null,2),{flag:'wx',mode:0o600,flush:true});
+    if (!fs.readFileSync(DB_PATH).equals(bytes)) throw Error('Concurrent update');
+    fs.renameSync(temp,DB_PATH);
+  } finally { fs.rmSync(temp,{force:true}); }
+  db.customPosts = next;
+  lastStatCheckedAt = 0;
+  lastLoadedMtimeMs = -1;
+  notifyDbMutated();
+  return name;
+}
+
 export function saveDb(data: DatabaseSchema): void {
   memoryDb = data;
   if (deferredMetricsFlushTimer) {
@@ -1272,6 +1301,8 @@ export function upsertCustomSarkariPost(post: any) {
   if (!Array.isArray(db.customPosts)) db.customPosts = [];
   const idx = db.customPosts.findIndex((p: any) => p && p.id === post.id);
   if (idx !== -1) {
+    if (db.customPosts[idx].v9Hold && (post.publicationStatus !== 'draft' || 'v9Hold' in post && post.v9Hold!==db.customPosts[idx].v9Hold))
+      throw Error('Restore the held draft in V9 Recovery before publishing.');
     db.customPosts[idx] = { ...db.customPosts[idx], ...post };
   } else {
     db.customPosts.unshift(post);
@@ -3586,6 +3617,9 @@ export async function commitAutoSyncPostAtomic(params: {
     } else {
       const existingIdx = db.customPosts.findIndex((p: any) => p && String(p.id).toLowerCase() === targetSlugKey);
       if (existingIdx !== -1) {
+        if (db.customPosts[existingIdx].v9Hold) return {
+          committed:false,conflictPostId:targetId,conflictReason:'Draft held in V9 Recovery',postId:targetId
+        };
         db.customPosts[existingIdx] = {
           ...db.customPosts[existingIdx],
           ...params.post,
