@@ -71,7 +71,7 @@ export default function Footer({ cafeName = 'CSC DOST' }: FooterProps) {
                   {cafeName} © {currentYear}
                 </div>
                 <div className="text-[11px] lg:text-[12.5px] text-slate-300 mt-0.5 leading-snug">
-                  Wasim Ahmad Khanday · VLE ID: 212515670018
+                  Er. Wasu · VLE ID: 212515670018
                 </div>
               </div>
 

@@ -1,3 +1,4 @@
+import {assistedArticle} from '../../utils/assistedArticle';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
@@ -197,7 +198,7 @@ export default function FormArticleView({
       dateModified: toIsoDate(item.updatedAt || item.postDate) || '2026-12-12',
       author: [
         { '@type': 'Organization', name: 'CSC DOST', url: SITE_ORIGIN },
-        { '@type': 'Person', name: 'Wasim Ahmad Khanday' },
+        { '@type': 'Person', name: 'Er. Wasu' },
       ],
       publisher: {
         '@type': 'Organization',
@@ -497,6 +498,7 @@ export default function FormArticleView({
 
   return (
     <LakeArticle
+      assisted={assistedArticle(item)}
       id={item.id}
       category="Government Schemes · Jammu & Kashmir"
       title={item.title}
@@ -531,7 +533,7 @@ export default function FormArticleView({
           <span>{cfg.documentMeta.documentName}</span>
         </>
       }
-      author="Wasim Ahmad Khanday · CSC DOST Editorial Desk"
+      author="Er. Wasu · CSC DOST Editorial Desk"
       published={publishedDateText}
       updated={updatedDateText}
       controls={

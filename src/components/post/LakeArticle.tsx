@@ -1,3 +1,4 @@
+import {ApplyButton, FollowBox, Comments} from '../ArticleCommunity';
 import React, { useState, type ReactNode } from 'react';
 import {
   ArrowUpRight,
@@ -28,6 +29,7 @@ export interface LakeProps {
   accent?: string;
   subtitle: string;
   trail: ReactNode;
+  assisted?: string;
   author?: string;
   published: string;
   updated?: string;
@@ -92,16 +94,6 @@ export function LakeArticle(p: LakeProps) {
   const icons = [CalendarDays, Landmark, ClipboardList, MapPin];
   const actions = p.actions.filter((a) => isAllowedActionHref(a.href, p.demo));
 
-  const authorInitials = p.author
-    ? p.author
-        .split(/\s+/)
-        .filter(Boolean)
-        .map((s) => s[0])
-        .join('')
-        .slice(0, 2)
-        .toUpperCase()
-    : 'CD';
-
   const handleInternalLink = (
     e: React.MouseEvent<HTMLAnchorElement>,
     href: string
@@ -141,7 +133,7 @@ export function LakeArticle(p: LakeProps) {
         </header>
 
         <div className="la-credit">
-          {p.author && <i aria-hidden="true">{authorInitials}</i>}
+          {p.author && <img width="48" height="48" style={{borderRadius:"50%"}} src="/er-wasu.webp" alt=""/>}
           <div>
             {p.author && <strong>{p.author}</strong>}
             <small>
@@ -163,6 +155,8 @@ export function LakeArticle(p: LakeProps) {
           </div>
         )}
 
+        {!p.demo && p.assisted && <ApplyButton service={p.assisted}/>}
+        {!p.demo && <FollowBox/>}
         <div className="la-grid">
           <div>
             {!!(actions.length || p.source) && (
@@ -325,6 +319,7 @@ export function LakeArticle(p: LakeProps) {
             </section>
           </aside>
         </div>
+        {!p.demo && <Comments key={p.id} topic={'post:'+p.id}/>}
       </article>
     </div>
   );

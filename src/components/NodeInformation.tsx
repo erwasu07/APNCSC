@@ -192,7 +192,7 @@ export default function NodeInformation() {
               <div>
                 <h3 className="text-base font-bold text-[#102A43]">Meet Your Operator</h3>
                 <p className="text-sm font-bold text-[#2563EB] mt-0.5">
-                  Wasim Ahmad Khanday
+                  Er. Wasu
                 </p>
                 <p className="text-xs text-[#64748B] mt-1.5 leading-relaxed">
                   Dedicated Village Level Entrepreneur (VLE) helping citizens, students, and job applicants across Anantnag and Jammu &amp; Kashmir prepare accurate online submissions.
@@ -300,7 +300,7 @@ export default function NodeInformation() {
         <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#F6F8FC] border border-[#E2E8F0] text-xs text-[#64748B]">
           <Info className="w-4 h-4 text-[#2563EB] shrink-0 mt-0.5" aria-hidden="true" />
           <p className="leading-relaxed">
-            <strong className="text-[#102A43]">Independent Citizen Service Portal:</strong> CSC DOST (<span className="font-medium text-[#102A43]">cscdost.com</span>) is an independent digital service assistance portal operated by Authorised CSC VLE Wasim Ahmad Khanday and is not an official government department website. Official government portal links are provided across our notices for direct verification.
+            <strong className="text-[#102A43]">Independent Citizen Service Portal:</strong> CSC DOST (<span className="font-medium text-[#102A43]">cscdost.com</span>) is an independent digital service assistance portal operated by Authorised CSC VLE Er. Wasu and is not an official government department website. Official government portal links are provided across our notices for direct verification.
           </p>
         </div>
       </div>
@@ -444,7 +444,7 @@ export default function NodeInformation() {
                   </h3>
                   <p className="text-xs text-slate-300">
                     {selectedCertificate === 'csc'
-                      ? 'VLE: Wasim Ahmad Khanday | CSC ID: 212515670018'
+                      ? 'VLE: Er. Wasu | CSC ID: 212515670018'
                       : 'Enterprise: CSC DOST | Reg: UDYAM-JK-01-0041957'}
                   </p>
                 </div>
@@ -468,7 +468,7 @@ export default function NodeInformation() {
                 }
                 alt={
                   selectedCertificate === 'csc'
-                    ? 'CSC VLE Certificate - Wasim Ahmad Khanday'
+                    ? 'CSC VLE Certificate - Er. Wasu'
                     : 'Udyam Registration Certificate - UDYAM-JK-01-0041957'
                 }
                 width={800}

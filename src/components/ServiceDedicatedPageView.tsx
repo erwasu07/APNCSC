@@ -1,3 +1,4 @@
+import {Author, ApplyButton, FollowBox, Comments} from './ArticleCommunity';
 import React, { useEffect, useMemo } from 'react';
 import {
   AlertTriangle,
@@ -61,7 +62,7 @@ export default function ServiceDedicatedPageView({
   );
 
   const whatsappEnquiryUrl = useMemo(() => {
-    const msg = `Hello Wasim Ahmad Khanday (CSC DOST), I would like to enquire about ${service.name}: https://www.cscdost.com/service/${service.id}`;
+    const msg = `Hello Er. Wasu (CSC DOST), I would like to enquire about ${service.name}: https://www.cscdost.com/service/${service.id}`;
     return `https://wa.me/917006833767?text=${encodeURIComponent(msg)}`;
   }, [service]);
 
@@ -234,11 +235,13 @@ export default function ServiceDedicatedPageView({
             >
               {service.name}
             </h1>
+            <Author/>
             <p className="text-sm text-[var(--text-secondary)] leading-relaxed m-0 break-words">
               {service.description}
             </p>
           </div>
 
+          <FollowBox/>
           {hasSummaryGrid && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-2.5 pt-1">
               {facts.authorityFromStoredData && (
@@ -324,14 +327,7 @@ export default function ServiceDedicatedPageView({
                   <span>Online Checkout Paused</span>
                 </span>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => onApplyService(service.name)}
-                  className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-default)] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
-                >
-                  <span>{t.servicesApplyOnline}</span>
-                  <ArrowRight className="w-4 h-4 rtl:rotate-180 shrink-0" aria-hidden="true" />
-                </button>
+                <ApplyButton service={service.name}/>
               )}
             </div>
 
@@ -594,13 +590,7 @@ export default function ServiceDedicatedPageView({
                   </span>
                 </a>
 
-                <button
-                  type="button"
-                  onClick={() => onApplyService(service.name)}
-                  className="w-full min-h-[44px] px-4 py-2.5 rounded-xl bg-[var(--bg-subtle)] hover:bg-[var(--bg-surface)] text-[var(--text-primary)] border border-[var(--border-default)] font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
-                >
-                  <span>{t.servicesApplyOnline}</span>
-                </button>
+
               </div>
             </Card>
 
@@ -652,8 +642,9 @@ export default function ServiceDedicatedPageView({
         officialUrl={whatsappEnquiryUrl}
         officialLabel={t.servicesEnquireWhatsapp}
         shareWhatsAppUrl={whatsappShareUrl}
-        aboveBottomNav={true}
+        aboveBottomNav={false}
       />
+      <Comments key={service.id} topic={'service:'+service.id}/>
     </article>
   );
 }

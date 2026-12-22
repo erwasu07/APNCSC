@@ -30,7 +30,7 @@ export const FAQS: FAQItem[] = [
   },
   {
     q: 'How does CSC DOST relate to official government portals?',
-    a: 'CSC DOST (cscdost.com) is an independent citizen service assistance portal operated by Authorised CSC VLE Wasim Ahmad Khanday (CSC ID: 212515670018) and is not a government department. Submitting a request on CSC DOST initiates operator assistance at our centre, while final application approval and certificate issuance are always performed by the respective official government authority.',
+    a: 'CSC DOST (cscdost.com) is an independent citizen service assistance portal operated by Authorised CSC VLE Er. Wasu (CSC ID: 212515670018) and is not a government department. Submitting a request on CSC DOST initiates operator assistance at our centre, while final application approval and certificate issuance are always performed by the respective official government authority.',
     category: 'Portal & Official Links',
   },
 ];

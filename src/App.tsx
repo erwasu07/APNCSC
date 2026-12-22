@@ -2,8 +2,6 @@ import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { ClassicHeader, ClassicBoard } from './components/ClassicPortal';
 import { usePublicAlertsConfig } from './components/ui/AlertsBox';
 import { AdSlot } from './components/ui/AdSlot';
-import Navbar from './components/Navbar';
-import MobileBottomNav, { BottomNavTab } from './components/MobileBottomNav';
 import type { PolicyTab } from './components/PrivacyPolicyModal';
 import { WebsiteSettings, Announcement, GalleryItem } from './types';
 import { SarkariItem, isPublishedSarkariItem } from './data/sarkariMeta';
@@ -1423,88 +1421,12 @@ export default function App() {
     } catch {}
   };
 
-  const [activeBottomTab, setActiveBottomTab] = useState<BottomNavTab>('home');
-
-  useEffect(() => {
-    const searchLower = routeSearch.toLowerCase();
-    const pathLower = typeof window !== 'undefined' ? window.location.pathname : '';
-    if (isNotificationCenterOpen) {
-      setActiveBottomTab('alerts');
-    } else if (
-      (categoryView === 'jobs' || pathLower === '/jobs') &&
-      searchLower.includes('tab=results') &&
-      !searchLower.includes('filter=answer_key')
-    ) {
-      setActiveBottomTab('results');
-    } else if (categoryView === 'jobs' || pathLower === '/jobs' || categoryView === 'deadlines') {
-      setActiveBottomTab('jobs');
-    } else if (categoryView === 'services' || pathLower === '/services' || activeServicePost) {
-      setActiveBottomTab('services');
-    } else {
-      setActiveBottomTab('home');
-    }
-  }, [isNotificationCenterOpen, categoryView, routeSearch, activeServicePost, isTrackView, isToolsView, isApplyView, activeJobPost, activeLegalPage]);
-
-  const handleBottomNavNavigate = (tab: BottomNavTab) => {
-    setActiveBottomTab(tab);
-    if (tab === 'home') {
-      handleGoHome();
-    } else if (tab === 'jobs') {
-      navigateToPath('/jobs');
-    } else if (tab === 'results') {
-      navigateToPath('/jobs?tab=results');
-    } else if (tab === 'services') {
-      navigateToPath('/services');
-    } else if (tab === 'alerts') {
-      setIsNotificationCenterOpen(true);
-      refreshUnreadCount();
-    }
-  };
-
-  const currentNavPath = activeLegalPage
-    ? LEGAL_PAGE_CONFIG[activeLegalPage].path
-    : isArchiveView
-    ? '/archive'
-    : activeJobPost
-    ? `/post/${activeJobPost.id}`
-    : activeClusterId
-    ? `/services/cluster/${activeClusterId}`
-    : activeServicePost
-    ? `/service/${activeServicePost.id}`
-    : isToolsView
-    ? activeToolId
-      ? `/tools/${activeToolId}`
-      : '/tools'
-    : activeSchemeId
-    ? `/scheme/${activeSchemeId}`
-    : categoryView === 'education' && educationSubRoute === 'ignou'
-    ? '/education/ignou'
-    : categoryView
-    ? `/${categoryView}`
-    : '/';
-
-  const isHomepageView =
-    !isAdminView &&
-    !isArchiveView &&
-    !isDevThumbnailsView &&
-    !activeLegalPage &&
-    !isApplyView &&
-    !isTrackView &&
-    verifyReceiptToken === null &&
-    !activeJobPost &&
-    !loadingPostSlug &&
-    !activeServicePost &&
-    !activeClusterId &&
-    !isToolsView &&
-    !isNotFoundView &&
-    !categoryView &&
-    activeSchemeId === null;
-
-  const classic = isHomepageView || Boolean(activeJobPost || loadingPostSlug);
+  const classic = !isAdminView && !isDevThumbnailsView;
+  const desktopBoard = classic && !isApplyView && !isTrackView && verifyReceiptToken === null;
   React.useLayoutEffect(() => {
     const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
-    if (viewport) viewport.content = classic ? 'width=720' : 'width=device-width, initial-scale=1.0, viewport-fit=cover';
-  }, [classic]);
+    if (viewport) viewport.content = desktopBoard ? 'width=720' : 'width=device-width, initial-scale=1.0, viewport-fit=cover';
+  }, [desktopBoard]);
   const calcSearchParams = new URLSearchParams(
     routeSearch || (typeof window !== 'undefined' ? window.location.search : '')
   );
@@ -1555,24 +1477,10 @@ export default function App() {
             : 'max-w-[480px] sm:max-w-[720px] lg:max-w-none w-full mx-auto min-h-screen bg-[#F4F6FB] dark:bg-[#0B1120] text-[#101A36] dark:text-[#F1F5F9] text-[14px] flex flex-col justify-between shadow-[0_0_32px_rgba(16,26,54,0.12)] lg:shadow-none relative overflow-x-clip'
         }
       >
-        {classic && <ClassicHeader unread={unreadNotificationCount} onAlerts={() => {
+        {classic && <ClassicHeader route={window.location.pathname + window.location.search} unread={unreadNotificationCount} onAlerts={() => {
           setIsNotificationCenterOpen(true);
           refreshUnreadCount();
         }} />}
-        {!classic && !isAdminView && !isApplyView && !isTrackView && verifyReceiptToken === null && (
-          <Navbar
-            cafeName={settings.cafeName}
-            currentPath={currentNavPath}
-            onOpenPrivacyPolicy={(tab) => openLegalModal(tab)}
-            onHomeClick={handleGoHome}
-            onOpenNotificationCenter={() => {
-              setIsNotificationCenterOpen(true);
-              refreshUnreadCount();
-            }}
-            unreadNotificationCount={unreadNotificationCount}
-          />
-        )}
-
         {/* Inline Non-Obstructive Cookie Notice (normal document flow, never overlaps content or controls) */}
         {!isAdminView && (
           <CookieNotice onOpenPrivacy={() => navigateToPath('/privacy-policy')} />
@@ -2076,15 +1984,6 @@ export default function App() {
             </div>
           </div>
         </div>
-      )}
-
-      {/* Fixed Mobile Bottom Navigation Bar (hidden on category listing pages with their own fixed bar) */}
-      {!classic && !isAdminView && !activeJobPost && !isCategoryListingView && (
-        <MobileBottomNav
-          activeTab={activeBottomTab}
-          onNavigate={handleBottomNavNavigate}
-          unreadAlertsCount={unreadNotificationCount}
-        />
       )}
 
       </div>

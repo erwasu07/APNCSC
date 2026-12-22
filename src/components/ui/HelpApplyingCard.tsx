@@ -17,8 +17,8 @@ export function HelpApplyingCard({
   const { t } = useLanguage();
 
   const whatsappMessage = contextTitle
-    ? `Hello Wasim Ahmad Khanday (CSC DOST), I need help applying for: ${contextTitle}`
-    : 'Hello Wasim Ahmad Khanday (CSC DOST), I need help with an online application or service.';
+    ? `Hello Er. Wasu (CSC DOST), I need help applying for: ${contextTitle}`
+    : 'Hello Er. Wasu (CSC DOST), I need help with an online application or service.';
   const whatsappUrl = `https://wa.me/917006833767?text=${encodeURIComponent(whatsappMessage)}`;
 
   return (
@@ -56,7 +56,7 @@ export function HelpApplyingCard({
                   {t.helpOperatorLabel}
                 </span>
                 <span className="font-bold text-[var(--text-primary)] block truncate">
-                  Wasim Ahmad Khanday
+                  Er. Wasu
                 </span>
               </div>
             </div>

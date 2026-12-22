@@ -1193,29 +1193,7 @@ export default function ApplyDedicatedPageView({
       {/* Compact Header with Existing CSC DOST Logo & Back to Portal */}
       <header className="w-full bg-white border-b border-[#E2E8F0]">
         <div className="max-w-3xl mx-auto px-4 py-3 flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={handleSafeBack}
-            className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB]"
-            aria-label="CSC DOST - Back to Portal"
-          >
-            <img
-              src="/favicon.svg"
-              alt="CSC DOST Emblem"
-              width={32}
-              height={32}
-              decoding="async"
-              className="w-8 h-8 max-h-[120px] rounded-lg shrink-0 object-contain"
-            />
-            <div className="min-w-0">
-              <span className="text-sm sm:text-base font-extrabold tracking-tight text-[#102A43] block leading-none">
-                CSC <span className="text-[#2563EB]">DOST</span>
-              </span>
-              <span className="text-[11px] text-[#64748B] block mt-0.5 truncate">
-                Citizen Service Portal
-              </span>
-            </div>
-          </button>
+
 
           <div className="flex items-center gap-2">
             <button

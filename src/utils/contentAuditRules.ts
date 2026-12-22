@@ -37,7 +37,7 @@ export function stripBoilerplateForAudit(htmlOrText: string): string {
     .replace(/&[a-z0-9#]+;/gi, ' ')
     // Strip recurring shared editorial & legal boilerplate sentences so distinct notices do not collide on template text
     .replace(/CSC DOST[^.]*independent[^.]*\./gi, ' ')
-    .replace(/Wasim Ahmad Khanday[^.]*\./gi, ' ')
+    .replace(/(?:Wasim Ahmad Khanday|Er\. Wasu)[^.]*\./gi, ' ')
     .replace(/Sangran Qazigund[^.]*\./gi, ' ')
     .replace(/Authorized CSC VLE[^.]*\./gi, ' ')
     .replace(/We are NOT an official government website[^.]*\./gi, ' ')

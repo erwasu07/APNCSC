@@ -13,7 +13,7 @@ import {
 } from './postHelpers';
 
 export const EDITORIAL_AUTHOR_TEXT =
-  'Written and reviewed by CSC DOST editorial desk, Authorized CSC VLE Wasim Ahmad Khanday';
+  'Written and reviewed by CSC DOST editorial desk, Authorized CSC VLE Er. Wasu';
 
 export interface PostEnrichmentData {
   quickSummary: string[];

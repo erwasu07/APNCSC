@@ -96,7 +96,7 @@ export default function LegalPageView({
               <strong className="text-[var(--text-primary)]">CSC DOST (cscdost.com)</strong> is an
               independent digital facilitation and citizen information portal operated by authorized
               CSC Village Level Entrepreneur (VLE){' '}
-              <strong className="text-[var(--text-primary)]">Wasim Ahmad Khanday</strong> (VLE ID:{' '}
+              <strong className="text-[var(--text-primary)]">Er. Wasu</strong> (VLE ID:{' '}
               <strong className="text-[var(--text-primary)]">212515670018</strong>). We are{' '}
               <strong className="text-[var(--text-primary)]">NOT</strong> an official government
               website or a representative of any government department. All official recruitment and
@@ -166,7 +166,7 @@ function AboutContent() {
           About CSC DOST (cscdost.com)
         </h1>
         <p className="text-[var(--text-muted)] text-sm mt-2 m-0">
-          Last Reviewed &amp; Verified: October 2026 • Published by CSC VLE Wasim Ahmad Khanday
+          Last Reviewed &amp; Verified: October 2026 • Published by CSC VLE Er. Wasu
         </p>
       </header>
 
@@ -198,8 +198,7 @@ function AboutContent() {
             </div>
             <ul className="text-sm space-y-1.5 text-[var(--text-secondary)] list-none p-0 m-0">
               <li>
-                <strong className="text-[var(--text-primary)]">Lead Operator:</strong> Wasim Ahmad
-                Khanday
+                <strong className="text-[var(--text-primary)]">Lead Operator:</strong> Er. Wasu
               </li>
               <li>
                 <strong className="text-[var(--text-primary)]">CSC VLE ID:</strong> 212515670018
@@ -284,8 +283,7 @@ function AboutContent() {
           Strict Non-Affiliation Declaration
         </h2>
         <p>
-          CSC DOST is operated as an independent Common Services Center (CSC) digital kiosk by Wasim
-          Ahmad Khanday. We are <strong className="text-[var(--text-primary)]">not</strong> an
+          CSC DOST is operated as an independent Common Services Center (CSC) digital kiosk by Er. Wasu. We are <strong className="text-[var(--text-primary)]">not</strong> an
           agency, affiliate, branch, or representative of the Government of India, the Government of
           Jammu &amp; Kashmir, or any recruitment board (including UPSC, SSC, RRB, or JKSSB). For
           official policies, visit the central CSC portal at{' '}
@@ -353,7 +351,7 @@ function ContactContent() {
             <p className="flex items-center gap-2 m-0">
               <Info className="w-4 h-4 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
               <span>
-                <strong className="text-[var(--text-primary)]">Operator:</strong> Wasim Ahmad Khanday
+                <strong className="text-[var(--text-primary)]">Operator:</strong> Er. Wasu
               </span>
             </p>
             <p className="m-0">
@@ -397,8 +395,7 @@ function ContactContent() {
             <p className="flex items-center gap-2 m-0">
               <ShieldCheck className="w-4 h-4 text-[var(--text-muted)] shrink-0" aria-hidden="true" />
               <span>
-                <strong className="text-[var(--text-primary)]">Grievance Officer:</strong> Wasim Ahmad
-                Khanday (
+                <strong className="text-[var(--text-primary)]">Grievance Officer:</strong> Er. Wasu (
                 <a
                   href="mailto:urnxtfd@gmail.com"
                   className="text-[#1F9D6B] font-semibold hover:underline"
@@ -472,7 +469,7 @@ function ContactContent() {
             >
               urnxtfd@gmail.com
             </a>{' '}
-            are acknowledged within 24 hours and resolved by Grievance Officer Wasim Ahmad Khanday
+            are acknowledged within 24 hours and resolved by Grievance Officer Er. Wasu
             within 3 to 5 business days.
           </li>
         </ul>
@@ -869,7 +866,7 @@ function PrivacyContent() {
         </p>
         <div className="bg-[var(--bg-subtle)] border border-[var(--border-default)] p-4 rounded-xl text-sm space-y-1">
           <p className="m-0">
-            <strong className="text-[var(--text-primary)]">Officer:</strong> Wasim Ahmad Khanday
+            <strong className="text-[var(--text-primary)]">Officer:</strong> Er. Wasu
           </p>
           <p className="m-0">
             <strong className="text-[var(--text-primary)]">Designation:</strong> Lead VLE &amp;
@@ -1040,7 +1037,7 @@ function DisclaimerContent() {
             <strong className="text-[var(--text-primary)]">CSC DOST (cscdost.com)</strong> is{' '}
             <strong className="text-[var(--text-primary)]">NOT</strong> an official government
             website, agency, or department. It is an independent private educational and digital
-            facilitation website operated by authorized CSC VLE Wasim Ahmad Khanday (CSC VLE ID:
+            facilitation website operated by authorized CSC VLE Er. Wasu (CSC VLE ID:
             212515670018).
           </p>
         </div>
@@ -1225,7 +1222,7 @@ function RefundContent() {
       <section className="space-y-6 text-[var(--text-secondary)] leading-relaxed text-base">
         <p>
           At <strong className="text-[var(--text-primary)]">CSC DOST</strong> (operated by
-          Authorized CSC VLE Wasim Ahmad Khanday, VLE ID 212515670018), citizens can browse free
+          Authorized CSC VLE Er. Wasu, VLE ID 212515670018), citizens can browse free
           educational guides and use browser-based document tools without any fee, or optionally
           request paid assisted form submission. Below is our transparent service fee schedule,
           inclusions, delivery timelines, and refund terms.
@@ -1396,7 +1393,7 @@ function EditorialContent({ onNavigate }: { onNavigate: (type: LegalPageType) =>
           Editorial &amp; Corrections Policy
         </h1>
         <p className="text-[var(--text-muted)] text-sm mt-2 m-0">
-          Published: November 2026 • Last Reviewed by Wasim Ahmad Khanday (CSC VLE ID: 212515670018)
+          Published: November 2026 • Last Reviewed by Er. Wasu (CSC VLE ID: 212515670018)
         </p>
       </header>
 
