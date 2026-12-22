@@ -1,3 +1,5 @@
+import {planRecovery, reviewedPosts, readerDescription, recoverClosing} from './recoveryV9';
+import {saveReviewedDrafts} from '../dbServer';
 import { createHash } from 'node:crypto';
 import { timing, effectiveMode, oncePerScan, verifiedSummary } from './publishingV8';
 import {context, scans, regional, report, publicUrl, setting} from './scanDiagnostics';
@@ -1136,7 +1138,7 @@ async function safeFetchOfficialResource(params: {
           if(challengeHeader)return {ok:false,finalUrl:currentUrl,status:resStatus,attempts:attempt,restricted:true,errorCategory:'http_restricted',error:'Browser challenge indicated by response header'};
           lastError = `HTTP ${resStatus} (${resStatus === 429 ? 'Rate limited' : 'Remote server error'})`;
           lastErrorCategory = resStatus === 429 ? 'http_restricted' : 'http_error';
-          attemptRetryable = true;
+          attemptRetryable = resStatus !== 429;
           break;
         }
 
@@ -2789,6 +2791,14 @@ export function evaluateSmartAutoPublishEligibility(params: {
     failedChecks.push('Selective publishing requires a fresh verified document and a matching, new result, key, schedule or admit card');
   }
 
+  // Independent of older helper versions. Do not allow protected feeds through regional mirrors.
+  const origin = [candidate.sourceId,candidate.sourceName,candidate.org,candidate.officialLink,
+    candidate.officialNotificationUrl,candidate.title,candidate.category,candidate.stage,strictCls.canonicalType]
+    .join(' ').replace(/[_-]/g,' ');
+  if (candidate.rrbRegionTag || /\b(?:rrb[a-z0-9]*|railway recruitment boards?|(?:join\s*)?indian\s*army|jobs?|recruitment|vacancies|vacancy|hiring|apprenticeships?|apprentices?)\b/i.test(origin)) {
+    if (!failedChecks.some(x=>x.startsWith('Manual approval required')))
+      failedChecks.push('Manual approval required for RRB, Indian Army and jobs');
+  }
   // 8. Complete, original article
   if (articleWordCount >= 140 && candidate.shortInfo.length >= 90 && !candidate.isImageOnlyPdf) {
     passedChecks.push(`Complete structured article (${articleWordCount} words, readable source text)`);
@@ -2816,6 +2826,7 @@ export function evaluateSmartAutoPublishEligibility(params: {
 }
 
 export interface DraftAuditFinding {
+  v9Hold?: string;
   postId: string;
   title: string;
   org: string;
@@ -3055,8 +3066,8 @@ export async function auditExistingAutoSyncDrafts(options?: {
             allowedHosts,
             maxBytes: expectPdf ? pdfPreviewBytes() : MAX_HTML_BYTES,
             expectBinary: expectPdf,
-            maxAttempts: 1,
-            timeoutMs: 10000,
+            maxAttempts: 2,
+            timeoutMs: 11000,
             fetchImpl: options.fetchImpl,
           });
           if (res.ok && res.buffer && res.buffer.length > getAutoSyncMaxPdfBytes()) {
@@ -3085,6 +3096,8 @@ export async function auditExistingAutoSyncDrafts(options?: {
       issues.push(`Thin summary (${bodyWordCount} words) — needs verified official details before publishing`);
     }
 
+    const hold = (draft as any).v9Hold;
+    if (hold) issues.push('In recovery '+hold+'. Restore before reviewing for publication.');
     // Compute clear non-destructive recommendation
     let recommendation: DraftAuditFinding['recommendation'] = 'ready_to_publish';
     if (fpCheck.reject || procurementCheck.isProcurement) {
@@ -3098,6 +3111,7 @@ export async function auditExistingAutoSyncDrafts(options?: {
     }
 
     findings.push({
+      v9Hold: hold,
       postId: draft.id,
       title: draft.title || draft.id,
       org: draft.org || draft.institution || 'Official Portal',
@@ -4205,7 +4219,25 @@ async function scanPortalInner(params: {
       candidate.v8VerifiedDetail = verifiedDetail;
       if (verifiedDetail && candidate.postDate && AUTHORITATIVE_AUTO_PUBLISH_DATE_SOURCES.has(candidate.publishedDateSource)
           && !candidate.isAmbiguous && !candidate.isProcurementOrVendor) {
-        const lead = verifiedSummary(candidate, candidate.org, now);
+        if (['admission','exam_form','re_registration','recruitment'].includes(candidate.stage) &&
+            !candidate.lastDate && !candidate.verifiedDates?.multiple) {
+          const recovered = recoverClosing(fetchedText,now);
+          if (recovered) {
+            candidate.lastDate = recovered.value;
+            const evidence=noticeDates('Last date '+recovered.value,now);
+            if (evidence.selected) {
+              evidence.selected.snippet=recovered.snippet;
+              evidence.evidence=[...(candidate.verifiedDates?.evidence||[]),evidence.selected];
+              candidate.verifiedDates=evidence;
+            }
+            // Never use a newly recovered date to promote an item automatically.
+            candidate.uncertainReasons=candidate.uncertainReasons.filter(x=>!x.startsWith('Closing/deadline date'));
+            candidate.uncertainReasons.push('Check the recovered application deadline against the official document.');
+          }
+        }
+        const description = readerDescription(candidate.title,candidate.org,fetchedText,candidate.canonicalType);
+        if (description && candidate.shortInfo.trim().split(/\s+/).length<15) candidate.shortInfo=description;
+        const lead = description ? undefined : verifiedSummary(candidate, candidate.org, now);
         if (lead) candidate.summary = [lead, candidate.summary].filter(Boolean).join(' ');
       }
       if(limitedPreview){
@@ -6613,7 +6645,25 @@ export { safeFetchOfficialResource };
 // PREVIEW & ADMIN-APPROVED EXISTING DRAFT METADATA REPAIR
 // ============================================================
 
+export async function recoverDraftsV9(request?:any) {
+  const compute = async () => {
+    const report = await auditExistingAutoSyncDrafts({liveCheckUrls:false});
+    const posts = getCustomSarkariPosts();
+    if (createHash('sha256').update(JSON.stringify(posts)).digest('hex')!==report.snapshot)
+      throw Error('Drafts changed during review.');
+    return {posts,plan:planRecovery(report.drafts,posts)};
+  };
+  if (request===undefined) return (await compute()).plan;
+  return withAutoSyncDbLock('v9-draft-recovery',async()=>{
+    const {posts,plan} = await compute();
+    const updated = reviewedPosts(plan,posts,request);
+    const backup = saveReviewedDrafts(posts,updated);
+    return {backup,count:request.ids.length};
+  });
+}
+
 export interface DraftRepairMetadataSnapshot {
+  shortInfo?:string;
   title: string;
   category: string;
   noticeCategoryLabel?: string;
@@ -6683,6 +6733,7 @@ export interface DraftMetadataRepairPreview {
 
 const REPAIR_FIELD_LABELS: Array<{ key: keyof DraftRepairMetadataSnapshot; label: string }> = [
   { key: 'title', label: 'Cleaned Title' },
+  { key: 'shortInfo', label: 'Article overview' },
   { key: 'category', label: 'Category' },
   { key: 'noticeCategoryLabel', label: 'Notice Category Label' },
   { key: 'stage', label: 'Workflow Stage' },
@@ -6707,6 +6758,7 @@ const REPAIR_FIELD_LABELS: Array<{ key: keyof DraftRepairMetadataSnapshot; label
 function snapshotFromDraft(draft: SarkariItem & Record<string, any>): DraftRepairMetadataSnapshot {
   return {
     title: String(draft.title || ''),
+    shortInfo:draft.shortInfo,
     category: String(draft.category || 'jobs'),
     noticeCategoryLabel: draft.noticeCategoryLabel ? String(draft.noticeCategoryLabel) : undefined,
     stage: draft.stage ? String(draft.stage) : undefined,
@@ -6763,6 +6815,7 @@ export async function previewDraftMetadataRepair(
   let analyzedText = [draft.sourceExcerpt, draft.summary, draft.shortInfo].filter(Boolean).join('\n');
   let pdfSha256 = currentMetadata.pdfSha256;
   let pdfCreationDate: string | undefined;
+  let completePdf=false;
   let limitedPreview=false;
   let isImageOnlyPdf = Boolean(currentMetadata.isImageOnlyPdf);
   let ocrUsed = Boolean((draft as any).ocrUsed);
@@ -6778,7 +6831,7 @@ export async function previewDraftMetadataRepair(
       allowedHosts,
       maxBytes: expectPdf ? pdfPreviewBytes() : MAX_HTML_BYTES,
       expectBinary: expectPdf,
-      maxAttempts: 1,
+      maxAttempts: 2,
       timeoutMs: 14_000,
       fetchImpl: options?.fetchImpl,
     });
@@ -6795,6 +6848,7 @@ export async function previewDraftMetadataRepair(
       if (isPdfResponse && res.buffer) {
         limitedPreview=res.buffer.length>getAutoSyncMaxPdfBytes();
         const parsed = await extractTextAndHashFromPdfBuffer(res.buffer,limitedPreview?setting('CSC_PDF_PREVIEW_PAGES',2,1,3):undefined);
+        completePdf = !limitedPreview && parsed.completeText===true && parsed.extractionMethod==='pdfjs';
         extractionMethod = parsed.extractionMethod;
         pdfSha256 = parsed.sha256 || pdfSha256;
         pdfCreationDate = parsed.pdfCreationDate;
@@ -6880,6 +6934,22 @@ export async function previewDraftMetadataRepair(
     isImageOnlyPdf,
   };
 
+  proposedMetadata.shortInfo = currentMetadata.shortInfo;
+  if ((draft as any).v9Hold) reviewWarnings.push('Restore this held draft before repair.');
+  if (completePdf && !strictCls.isAmbiguous && !procCheck.isProcurement && !fpCheck.reject) {
+    if (['admission','exam_form','re_registration','recruitment'].includes(strictCls.stage) &&
+        !currentMetadata.lastDate && !proposedMetadata.lastDate) {
+      const closing = recoverClosing(analyzedText);
+      if (closing) {
+        proposedMetadata.lastDate=closing.value;
+        fields.evidenceSnippets.deadlineSnippets.push(closing.snippet);
+      }
+    }
+    if ((currentMetadata.shortInfo||'').trim().split(/\s+/).length<15) {
+      proposedMetadata.shortInfo=readerDescription(sanitizedTitle,draft.org||draft.institution,analyzedText,
+        strictCls.canonicalType) || currentMetadata.shortInfo;
+    }
+  }
   if (reviewWarnings.length) {
     Object.assign(proposedMetadata, currentMetadata);
   }
@@ -7030,6 +7100,7 @@ export async function applyApprovedDraftMetadataRepair(params: {
       throw new Error(`Post "${params.postId}" is "${existing.publicationStatus}" (repair applies only to drafts).`);
     }
 
+    if ((existing as any).v9Hold) throw Error('Restore this held draft before repair.');
     if (params.expectedSnapshot && JSON.stringify(snapshotFromDraft(existing)) !== JSON.stringify(params.expectedSnapshot)) {
       throw new Error('Draft changed during verification. Preview again.');
     }
@@ -7075,6 +7146,7 @@ export async function applyApprovedDraftMetadataRepair(params: {
           ? 'education'
           : 'jobs';
     }
+    setField('shortInfo', approved.shortInfo);
     setField('noticeCategoryLabel', approved.noticeCategoryLabel);
     setField('stage', approved.stage);
     setField('noticeType', approved.noticeType);

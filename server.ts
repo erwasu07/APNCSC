@@ -1,3 +1,4 @@
+import {recoverDraftsV9} from './src/server/dailyAutoUpdater';
 import {registerComments} from './src/server/articleComments';
 import 'dotenv/config';
 import { auditNotice, activePortalFailure } from './src/utils/noticeAdAudit';
@@ -5607,6 +5608,20 @@ app.get('/api/staff/auto-sync/diagnostics/export', authenticateAdmin, (req: Requ
   }
 });
 
+app.post('/api/staff/auto-sync/recovery-v9', authenticateAdmin, async (req:Request,res:Response)=>{
+  res.setHeader('Cache-Control','private, no-store');
+  const action=req.body?.action;
+  if (action!=='preview' && (action!=='apply'||req.body?.approve!==true))
+    return res.status(400).json({success:false,error:'Explicit approval required.'});
+  try {
+    const result=await recoverDraftsV9(action==='apply'?req.body:undefined);
+    return res.json({success:true,result});
+  } catch (error) {
+    console.warn('[Recovery V9]',error instanceof Error?error.name:'unexpected error');
+    return res.status(409).json({success:false,error:'Recovery stopped. Refresh the preview and check backup storage before retrying.'});
+  }
+});
+
 app.get('/api/staff/auto-sync/draft-audit', authenticateAdmin, async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -5945,6 +5960,7 @@ app.post('/api/staff/auto-sync/publish-draft/:postId', authenticateAdmin, (req: 
     const dd = String(todayIst.getUTCDate()).padStart(2, '0');
     const mm = String(todayIst.getUTCMonth() + 1).padStart(2, '0');
     const yyyy = todayIst.getUTCFullYear();
+    if (target.v9Hold) return res.status(409).json({success:false,error:'Restore the held draft in V9 Recovery before publishing.'});
     const prevStatus = target.publicationStatus || 'draft';
     const nowIso = new Date().toISOString();
     const updatedPost = upsertCustomSarkariPost({
