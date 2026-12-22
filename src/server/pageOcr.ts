@@ -109,14 +109,15 @@ export async function readPages(images: Buffer[], read: Read, prepare = prepareP
           r.text.trim().length >= best.text.trim().length * 0.9
         )
           best = r;
-        if (best.confidence >= 85) break;
+        // Retry sparse or borderline reads with the second segmentation mode.
+        if (best.confidence >= 90 && best.text.trim().length >= 80) break;
       } catch (e: any) {
         attempts.push({ psm, error: e.killed || /timeout/i.test(e.message) ? 'timeout' : 'ocr_error' });
       }
     }
     pages.push({ ...best, page: i + 1, elapsedMs: Date.now() - start, attempts });
   }
-  const confidence = Math.min(...pages.map((p) => p.confidence), 100);
+  const confidence = pages.length ? Math.min(...pages.map((p) => p.confidence), 100) : 0;
   return {
     text: pages
       .map((p) => p.text)

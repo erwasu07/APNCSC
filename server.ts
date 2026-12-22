@@ -5819,6 +5819,10 @@ app.post('/api/staff/auto-sync/settings', authenticateAdmin, (req: Request, res:
     } else if (typeof body.autoPublishEnabled === 'boolean') {
       patch.autoPublishEnabled = body.autoPublishEnabled;
     }
+    if ((patch.publishMode === 'smart_auto_publish' || patch.autoPublishEnabled === true) &&
+        process.env.CSC_V8_SELECTIVE_PUBLISH !== '1') {
+      return res.status(409).json({success:false, error:'V8 publishing is locked on the server. Keep Draft Only enabled.'});
+    }
     if (body.overlapHours !== undefined) {
       patch.overlapHours = Number(body.overlapHours);
     }

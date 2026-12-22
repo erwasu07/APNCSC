@@ -1,3 +1,4 @@
+import { effectiveMode } from './server/publishingV8';
 import fs from 'fs';
 import path from 'path';
 import { ContactRequest, Appointment, Announcement, GalleryItem, WebsiteSettings, AnalyticsStats } from './types';
@@ -3382,12 +3383,7 @@ export async function withAutoSyncDbLock<T>(
 export function getAutoSyncSettings(): AutoSyncSettings {
   const db = getDb();
   const raw = (db.autoSyncSettings || {}) as Partial<AutoSyncSettings>;
-  const resolvedMode: AutoSyncPublishMode =
-    raw.publishMode === 'smart_auto_publish' || raw.publishMode === 'draft_only' || raw.publishMode === 'paused'
-      ? raw.publishMode
-      : raw.autoPublishEnabled
-      ? 'smart_auto_publish'
-      : 'draft_only';
+  const resolvedMode: AutoSyncPublishMode = effectiveMode(raw.publishMode);
   return {
     ...DEFAULT_AUTO_SYNC_SETTINGS,
     ...raw,
@@ -3410,6 +3406,7 @@ export function updateAutoSyncSettings(partial: Partial<AutoSyncSettings>): Auto
   } else if (typeof partial.autoPublishEnabled === 'boolean') {
     nextMode = partial.autoPublishEnabled ? 'smart_auto_publish' : 'draft_only';
   }
+  nextMode = effectiveMode(nextMode);
   const next: AutoSyncSettings = {
     ...current,
     ...partial,
@@ -3930,6 +3927,7 @@ export function runCategoryIntegrityMigration(options?: {
 
     const audit = auditAndNormalizePostCategory(post);
     const cls = audit.classification;
+    if (cls.isProcurementOrVendor) continue;
 
     if (cls.isGenuineAdmitCard && !cls.isAmbiguous) genuineAdmitCardsCount++;
     if (cls.isGenuineResult && !cls.isAmbiguous) genuineResultsCount++;

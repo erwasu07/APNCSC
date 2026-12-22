@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { timing, effectiveMode, oncePerScan, verifiedSummary } from './publishingV8';
 import {context, scans, regional, report, publicUrl, setting} from './scanDiagnostics';
 import {noticeDates,isoDay,istDay} from './noticeDates';
 import {
@@ -119,6 +121,8 @@ export function getAutoSyncMaxPdfBytes(): number {
   return Math.max(1_048_576, Math.min(25 * 1024 * 1024, Math.round(raw)));
 }
 
+const pdfPreviewBytes = () => Math.max(getAutoSyncMaxPdfBytes(),setting('CSC_PDF_PREVIEW_MB',24,10,32)*1048576);
+
 export function formatAutoSyncTriggerLabel(trigger: AutoSyncTriggerType | string | undefined): string {
   switch (trigger) {
     case 'external_cron':
@@ -223,6 +227,7 @@ interface RunScanSharedContext {
   /** Per-run shared cache for central fallback feeds (e.g. rrb.indianrailways.gov.in fetched ONCE for all 21 RRBs) */
   sharedFetchCache: Map<string, Promise<SafeFetchResult>>;
   /** Per-run shared cache for notice detail pages & PDFs (avoids downloading the same central CEN PDF 21 times) */
+  pdfReads: Map<string, ReturnType<typeof extractTextAndHashFromPdfBuffer>>;
   sharedDetailCache: Map<string, Promise<SafeFetchResult>>;
   /** Persistent verified publication dates loaded once per run + updated atomically */
   verifiedDates: Record<string, AutoSyncVerifiedDateRecord>;
@@ -238,6 +243,7 @@ function createRunScanSharedContext(): RunScanSharedContext {
   return {
     sharedFetchCache: new Map(),
     sharedDetailCache: new Map(),
+    pdfReads: new Map(),
     verifiedDates: getAutoSyncVerifiedDates(),
     pendingVerifiedDateUpdates: {},
     httpCache: getAutoSyncHttpCache(),
@@ -2489,7 +2495,7 @@ export function buildSarkariItemFromCandidate(params: {
     id: slug,
     slug,
     title: candidate.title,
-    ...{verifiedDates:candidate.verifiedDates},
+    ...{verifiedDates:candidate.verifiedDates,ocrConfidence:candidate.ocrConfidence,ocrUsed:candidate.ocrUsed},
     category: resolvedCategory,
     section,
     type: structuredType,
@@ -2769,25 +2775,18 @@ export function evaluateSmartAutoPublishEligibility(params: {
   }
 
   // 7. Verified deadlines where applicable to active submission/correction stages
-  const stageRequiresDeadline =
-    candidate.stage === 'recruitment' ||
-    candidate.stage === 'admission' ||
-    candidate.stage === 'exam_form' ||
-    candidate.stage === 'correction' ||
-    candidate.stage === 're_registration';
-  const closing = candidate.stage === 'correction' && candidate.correctionWindow
-    ? candidate.correctionWindow.split(/\s+to\s+/i)[1] : candidate.lastDate;
-  const closeMs = ddMmYyyyToIstMidnightMs(closing);
-  const validDate = closeMs !== undefined && getTodayIstDdMmYyyy(new Date(closeMs)) === closing &&
-    closeMs + 86400000 > Date.now();
-  if (!stageRequiresDeadline || validDate) {
-    passedChecks.push(
-      stageRequiresDeadline
-        ? `Verified deadline/window (${closing})`
-        : 'Stage does not require an application closing deadline'
-    );
-  } else {
-    failedChecks.push(`Missing verified closing deadline for ${candidate.noticeCategoryLabel || candidate.stage} (check date or expiry) notice`);
+  const v8ManualOnly = [candidate.sourceId, candidate.sourceName, candidate.org, candidate.title, candidate.category, candidate.stage, candidate.canonicalType, candidate.noticeType, candidate.noticeCategoryLabel, candidate.officialNotificationUrl, candidate.officialLink].join(" ").replace(/[_-]/g," ");
+  if (candidate.rrbRegionTag || /\b(?:rrb[a-z0-9]*|railway recruitment boards?|(?:join\s*)?indian\s*army|jobs?|recruitment|vacancies|vacancy|hiring|apprenticeships?|apprentices?|for the posts? of)\b/i.test(v8ManualOnly)) {
+    failedChecks.push("Manual approval required for RRB, Indian Army and jobs");
+  }
+  const policy = timing({ ...candidate, canonicalType: strictCls.canonicalType, stage: strictCls.stage });
+  failedChecks.push(...policy.issues);
+  if (!policy.issues.length) passedChecks.push('Notice timing checked');
+  if (!candidate.v8VerifiedDetail || candidate.ocrUsed || candidate.ocrError ||
+      !['result','answer_key','exam_schedule','admit_card'].includes(strictCls.canonicalType) ||
+      strictCls.stage !== candidate.stage || strictCls.recommendedCategory !== candidate.category ||
+      strictCls.isAmendmentOrExtension || evalRes.decision !== 'publish_new') {
+    failedChecks.push('Selective publishing requires a fresh verified document and a matching, new result, key, schedule or admit card');
   }
 
   // 8. Complete, original article
@@ -2962,11 +2961,11 @@ export async function auditExistingAutoSyncDrafts(options?: {
       isAmbiguous: auditRes.classification.isAmbiguous,
       ambiguityReason: auditRes.classification.ambiguityReason,
     };
-    const categoryMismatch =
+    const categoryMismatch = !procurementCheck.isProcurement && !fpCheck.reject && (
       auditRes.needsCorrection ||
       classified.category !== draft.category ||
       ((draft as any).noticeCategoryLabel &&
-        (draft as any).noticeCategoryLabel !== classified.noticeCategoryLabel);
+        (draft as any).noticeCategoryLabel !== classified.noticeCategoryLabel));
     if (categoryMismatch) {
       issues.push(
         auditRes.correctionReasons.length > 0
@@ -2983,17 +2982,9 @@ export async function auditExistingAutoSyncDrafts(options?: {
     }
 
     // 4. Stage-aware deadline check (required only for active application/recruitment/admission/correction stages)
-    const needsDeadline =
-      (classified.stage === 'recruitment' ||
-        classified.stage === 'admission' ||
-        classified.stage === 'exam_form' ||
-        classified.stage === 're_registration' || classified.stage === 'correction') &&
-      auditRes.classification.canonicalType !== 'general_notice' &&
-      auditRes.classification.canonicalType !== 'syllabus';
-    if(draft.lastDate && (isoDay(draft.lastDate)||'')<istDay(new Date()))issues.push('Past or invalid deadline — review before publication');
-    if (needsDeadline && !draft.lastDate && !(classified.stage === 'correction' && draft.correctionWindow)) {
-      issues.push(`Missing verified closing deadline for ${classified.noticeCategoryLabel}`);
-    }
+    const policy = timing({ ...draft, stage: classified.stage, canonicalType: auditRes.classification.canonicalType,
+      verifiedDates: (draft as any).verifiedDates });
+    issues.push(...policy.issues);
 
     // 5. Duplicate check against published articles & earlier drafts
     let duplicateOfId: string | undefined;
@@ -3062,16 +3053,19 @@ export async function auditExistingAutoSyncDrafts(options?: {
           const res = await safeFetchOfficialResource({
             url: officialUrl,
             allowedHosts,
-            maxBytes: expectPdf ? getAutoSyncMaxPdfBytes() : MAX_HTML_BYTES,
+            maxBytes: expectPdf ? pdfPreviewBytes() : MAX_HTML_BYTES,
             expectBinary: expectPdf,
             maxAttempts: 1,
             timeoutMs: 10000,
             fetchImpl: options.fetchImpl,
           });
+          if (res.ok && res.buffer && res.buffer.length > getAutoSyncMaxPdfBytes()) {
+            issues.push('Oversized PDF reachable. Only a limited preview is available. Verify all pages.');
+          }
           liveLinkStatus = res.status || (res.ok ? 200 : res.errorCategory || 'error');
           if (!res.ok || res.restricted) {
             liveLinkStatus = res.restricted ? 'restricted' : res.errorCategory || res.status || 'unverified';
-            linkBroken = true;
+            linkBroken = res.errorCategory !== 'pdf_size_limit';
             issues.push(`Official link check failed (${res.errorCategory || 'error'}): ${res.error || `HTTP ${res.status || 'error'}`}`);
           }
         }
@@ -3083,6 +3077,7 @@ export async function auditExistingAutoSyncDrafts(options?: {
     }
 
     // 7. Thin content check
+    if (!linkBroken && liveLinkStatus === undefined) issues.push('Live official URL verification required');
     const bodyWordCount = `${draft.shortInfo || ''} ${draft.summary || ''}`
       .split(/\s+/)
       .filter(Boolean).length;
@@ -4010,6 +4005,7 @@ async function scanPortalInner(params: {
       }
       const raw = detailQueue[detailCursor++];
       let fetchedText = raw.snippet || '';
+      let verifiedDetail=false;
       let limitedPreview=false;
       let pdfSha256: string | undefined;
       let pdfCreationDate: string | undefined;
@@ -4035,7 +4031,7 @@ async function scanPortalInner(params: {
 
       if (shouldFetchDetail) {
         const cachedHttpRecord = normNoticeUrl ? sharedCtx?.httpCache[normNoticeUrl] : undefined;
-        const maxPdfBytes = Math.max(getAutoSyncMaxPdfBytes(),setting('CSC_PDF_PREVIEW_MB',24,10,32)*1048576);
+        const maxPdfBytes = pdfPreviewBytes();
         const loadDetail = () =>
           safeFetchOfficialResource({
             url: raw.noticeUrl,
@@ -4080,11 +4076,20 @@ async function scanPortalInner(params: {
               limitedPreview=large;
               const start=Date.now();
               const limit=large?setting('CSC_PDF_PREVIEW_PAGES',2,1,3):undefined;
-              const parsedPdf = await extractTextAndHashFromPdfBuffer(detailRes.buffer,limit);
-              const url=publicUrl(raw.noticeUrl);
-              scans.getStore()?.pdfs.push({url,elapsedMs:Date.now()-start,confidence:parsedPdf.ocrConfidence??null,
+              const buffer = detailRes.buffer;
+              const read = async () => {
+                const parsedPdf = await extractTextAndHashFromPdfBuffer(buffer,limit);
+                const url=publicUrl(raw.noticeUrl);
+                scans.getStore()?.pdfs.push({url,elapsedMs:Date.now()-start,confidence:parsedPdf.ocrConfidence??null,
                 method:parsedPdf.extractionMethod,previewLimit:limit,oversized:large,ocr:parsedPdf.metrics??null,
                 pagesProcessed:parsedPdf.metrics?.pagesProcessed??(parsedPdf.extractionMethod==='pdfjs'?Math.min(parsedPdf.pages,limit??15):0)});
+                return parsedPdf;
+              };
+              const parsedPdf = sharedCtx ? await oncePerScan(sharedCtx.pdfReads,
+                createHash('sha256').update(buffer).digest('hex'), read) : await read();
+              const url=publicUrl(raw.noticeUrl);
+              verifiedDetail = !large && parsedPdf.extractionMethod === 'pdfjs' && !!parsedPdf.text.trim() &&
+                parsedPdf.pages > 0 && parsedPdf.completeText === true;
               if(large){
                 sharedCtx?.sharedDetailCache.delete(raw.noticeUrl);
                 brokenLinks.push({sourceId:src.id,sourceName:src.name,title:raw.title,url:raw.noticeUrl,statusCode:200,
@@ -4197,6 +4202,12 @@ async function scanPortalInner(params: {
         now,
       });
 
+      candidate.v8VerifiedDetail = verifiedDetail;
+      if (verifiedDetail && candidate.postDate && AUTHORITATIVE_AUTO_PUBLISH_DATE_SOURCES.has(candidate.publishedDateSource)
+          && !candidate.isAmbiguous && !candidate.isProcurementOrVendor) {
+        const lead = verifiedSummary(candidate, candidate.org, now);
+        if (lead) candidate.summary = [lead, candidate.summary].filter(Boolean).join(' ');
+      }
       if(limitedPreview){
         candidate.lastDate=undefined;
         if(candidate.verifiedDates)Object.assign(candidate.verifiedDates,{selected:null,deadline:null,status:'unverified'});
@@ -4424,14 +4435,20 @@ async function runDeferredLinkRetryPass(params: {
     const res = await safeFetchOfficialResource({
       url: item.url,
       allowedHosts,
-      maxBytes: itemIsPdf ? getAutoSyncMaxPdfBytes() : MAX_HTML_BYTES,
+      maxBytes: itemIsPdf ? pdfPreviewBytes() : MAX_HTML_BYTES,
       expectBinary: itemIsPdf,
       forceFreshSocket: true,
       maxAttempts: 1,
       timeoutMs: 14_000,
       fetchImpl,
     });
-    if (res.ok) {
+    if (res.ok && res.buffer && res.buffer.length > getAutoSyncMaxPdfBytes()) {
+      for (const b of brokenLinks) if (normalizeOfficialUrl(b.url) === normalizeOfficialUrl(item.url)) {
+        b.errorCategory = 'pdf_size_limit';
+        b.error = 'Oversized PDF recovered. Verify all pages manually.';
+        b.deferredRetryQueued = false;
+      }
+    } else if (res.ok) {
       recoveredCount++;
       const normKey = normalizeOfficialUrl(item.url);
       for (let i = brokenLinks.length - 1; i >= 0; i--) {
@@ -4710,8 +4727,8 @@ async function finalizeAutoSyncRun(params: {
   const loginOnlySources = reconcileLoginOnly(runId, sourceHealth ?? {}, loginLogs);
   const sourcesLoginOnly = Math.max(reportedLoginCount, loginOnlySources.length);
   const {ocrIssues, sizeIssues, brokenLinks} = splitScanDiagnostics(diagnostics);
-  // V7 review lock also covers update-in-place and legacy smart settings.
-  const activePublishMode = (settings.publishMode==='paused'?'paused':'draft_only') as AutoSyncPublishMode;
+  // A saved preference alone cannot activate V8. Amendments remain manual.
+  const activePublishMode = effectiveMode(settings.publishMode);
   const oversizedUrls = new Set(sizeIssues.map(b => normalizeOfficialUrl(b.url)).filter(Boolean));
   const brokenLinkUrlSet = new Set(brokenLinks.map((b) => normalizeOfficialUrl(b.url)).filter(Boolean));
 
@@ -6759,7 +6776,7 @@ export async function previewDraftMetadataRepair(
     const res = await safeFetchOfficialResource({
       url: officialUrl,
       allowedHosts,
-      maxBytes: expectPdf ? Math.max(getAutoSyncMaxPdfBytes(),setting('CSC_PDF_PREVIEW_MB',24,10,32)*1048576) : MAX_HTML_BYTES,
+      maxBytes: expectPdf ? pdfPreviewBytes() : MAX_HTML_BYTES,
       expectBinary: expectPdf,
       maxAttempts: 1,
       timeoutMs: 14_000,
@@ -6892,21 +6909,15 @@ export async function previewDraftMetadataRepair(
     unresolvedIssues.push(`Verified publication date (${resolvedPubDate}) precedes active cutoff (11/12/2026)`);
   }
 
-  const stageNeedsDeadline =
-    (strictCls.stage === 'recruitment' ||
-      strictCls.stage === 'admission' ||
-      strictCls.stage === 'exam_form' ||
-      strictCls.stage === 're_registration' || strictCls.stage === 'correction') &&
-    strictCls.canonicalType !== 'general_notice' &&
-    strictCls.canonicalType !== 'syllabus';
-
-  if (stageNeedsDeadline && !proposedMetadata.lastDate && !(strictCls.stage === 'correction' && proposedMetadata.correctionWindow)) {
-    unresolvedIssues.push(`Missing verified closing deadline for ${strictCls.noticeCategoryLabel}`);
-  }
+  const policy = timing({ ...proposedMetadata, title: sanitizedTitle, stage: strictCls.stage,
+    canonicalType: strictCls.canonicalType, verifiedDates: noticeDates(sanitizedTitle+' '+analyzedText,
+      new Date(), limitedPreview || !liveFetchOk ? 0 : isImageOnlyPdf ? ocrConfidence ?? 0 : undefined) });
+  const stageNeedsDeadline = policy.requires;
+  unresolvedIssues.push(...policy.issues);
 
   if (isImageOnlyPdf && (!ocrUsed || Boolean(ocrError))) {
     unresolvedIssues.push(ocrError || 'Source PDF is scanned/image-only — printed values require manual verification');
-  } else if (isImageOnlyPdf && typeof ocrConfidence === 'number' && ocrConfidence < 65) {
+  } else if (isImageOnlyPdf && typeof ocrConfidence === 'number' && ocrConfidence < 85) {
     unresolvedIssues.push(`Scanned PDF OCR confidence is low (${ocrConfidence}%) — verify dates manually`);
   }
 

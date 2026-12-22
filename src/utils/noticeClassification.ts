@@ -386,7 +386,7 @@ function hasCleanSelectionListTitle(titleLower: string): boolean {
  */
 export function classifySarkariNotice(input: NoticeClassificationInput): NoticeClassificationResult {
   const title = String(input.title || '').trim();
-  const titleLower = title.toLowerCase();
+  const titleLower = title.toLowerCase().replace(/\bshorlisted candidates\b/g, 'shortlisted candidates');
   const bodySnippet = `${input.shortInfo || ''} ${input.summary || ''} ${input.sourceExcerpt || ''}`
     .slice(0, 900)
     .toLowerCase();
@@ -756,7 +756,8 @@ export function classifySarkariNotice(input: NoticeClassificationInput): NoticeC
       stage: isGradeCard ? 'grade_card' : 'result',
       noticeType: isGradeCard ? 'grade_card' : 'result',
       structuredType: 'result',
-      recommendedCategory: input.defaultCategory && !input.category ? 'results' : preservedResultCat,
+      recommendedCategory: (input.defaultCategory && !input.category) || /\bshortlisted candidates\b/i.test(titleLower)
+        ? 'results' : preservedResultCat,
       noticeCategoryLabel: isDateExtensionTitle ? 'Existing Article Update' : 'Results',
       postType: 'Result',
       isGenuineAdmitCard: false,
